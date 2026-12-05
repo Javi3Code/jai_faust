@@ -1,0 +1,635 @@
+// Package service owns the runtime lifecycle of declared services (T34/S10):
+// pidfiles with command fingerprint, detached spawn via sh -c (invariant 11:
+// sh exists only to run a manifest's own cmd string, verbatim, once),
+// readiness probes (port/http/log), stop with signal escalation, and status
+// inspection. No daemon and no supervisor: up forks children and returns;
+// the pidfile is the handle (invariant 11).
+//
+// It may import internal/manifest and internal/atomicfs; it imports no other
+// internal package, so the runtime layer stays testable.
+package service
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Javi3Code/faust/internal/atomicfs"
+	"github.com/Javi3Code/faust/internal/manifest"
+)
+
+// ── state layout ──────────────────────────────────────────────────────────
+
+// ServicesDir is the directory under the state dir that holds pidfiles and
+// service logs. T33 records that runtime pidfiles live under the --state
+// dir, separate from the index.
+func ServicesDir(stateDir string) string {
+	return filepath.Join(stateDir, "services")
+}
+
+// Key is the state-dir key of one service: the first 12 hex digits of
+// sha256(resolved repo root) plus the sanitized service name. The repo-root
+// hash makes the key unique per repository without needing the index (which
+// is a cache, invariant 10); service names are sanitized so a hostile name
+// cannot escape the services dir.
+func Key(repoRoot, name string) string {
+	sum := sha256.Sum256([]byte(repoRoot))
+	return hex.EncodeToString(sum[:])[:12] + "-" + sanitize(name) + ".pid"
+}
+
+func sanitize(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			r == '.' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	// Dots survive sanitization, but a ".." run must never reach the path:
+	// collapse it so no key can contain a traversal element.
+	out := strings.ReplaceAll(b.String(), "..", "_")
+	if out == "" {
+		return "service"
+	}
+	return out
+}
+
+// PidPath is the full path of a service pidfile.
+func PidPath(stateDir, key string) string {
+	return filepath.Join(ServicesDir(stateDir), key)
+}
+
+// LogPath is the full path of a service log stream file.
+func LogPath(stateDir, key, stream string) string {
+	return filepath.Join(ServicesDir(stateDir), key+"."+stream+".log")
+}
+
+// ── pidfile ───────────────────────────────────────────────────────────────
+
+// PidFile tracks one detached child: its pid plus the command fingerprint
+// that was active when it was started (invariant 11). Cmd is the manifest's
+// verbatim cmd string, kept for identity verification before signalling.
+type PidFile struct {
+	PID         int    `json:"pid"`
+	Fingerprint string `json:"fingerprint"`
+	Cmd         string `json:"cmd"`
+}
+
+// ReadPidFile reads the pidfile. A missing file yields (nil, nil): an
+// absent pidfile means "not running", never an error.
+func ReadPidFile(stateDir, key string) (*PidFile, error) {
+	data, err := os.ReadFile(PidPath(stateDir, key))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var pf PidFile
+	if err := json.Unmarshal(data, &pf); err != nil {
+		return nil, fmt.Errorf("cannot parse pidfile %s: %w", key, err)
+	}
+	return &pf, nil
+}
+
+// WritePidFile writes the pidfile atomically via internal/atomicfs (temp +
+// fsync + rename, serialized by the advisory lock): a concurrent status or
+// down never observes a half-written pidfile. Pidfiles are runtime handles,
+// not manifests, but invariant 3's mechanism is the right one for them.
+func WritePidFile(stateDir, key string, pf *PidFile) error {
+	if err := os.MkdirAll(ServicesDir(stateDir), 0o755); err != nil {
+		return err
+	}
+	b, err := json.Marshal(pf)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	return atomicfs.Write(PidPath(stateDir, key), b, 0o644, nil)
+}
+
+// RemovePidFile deletes a pidfile.
+func RemovePidFile(stateDir, key string) error {
+	err := os.Remove(PidPath(stateDir, key))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// ── resolution + fingerprint ──────────────────────────────────────────────
+
+// Options locates everything a runtime operation needs.
+type Options struct {
+	RepoRoot string            // resolved absolute repo root
+	StateDir string            // --state dir (or the machine default)
+	Vars     map[string]string // resolved ${VAR} values (SPEC §3.4)
+}
+
+// Resolved is one service with every ${VAR} expanded.
+type Resolved struct {
+	Name string
+	Cmd  string
+	Cwd  string
+	Env  map[string]string
+}
+
+// Resolve expands ${VAR} in the service's cwd and env values (REPO_ROOT is
+// provided by the caller's Vars map). Unresolved names are an error: up
+// cannot run what it cannot locate.
+func Resolve(svc manifest.Service, o Options) (*Resolved, error) {
+	r := &Resolved{Name: svc.Name, Cmd: svc.Cmd}
+	cwd := svc.Cwd
+	if cwd == "" {
+		cwd = "."
+	}
+	resolved, unresolved := manifest.ResolveVars(cwd, o.Vars)
+	if len(unresolved) > 0 {
+		return nil, fmt.Errorf("services.%s.cwd: unresolved ${%s}", svc.Name, strings.Join(unresolved, ", ${"))
+	}
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(o.RepoRoot, resolved)
+	}
+	r.Cwd = resolved
+	r.Env = make(map[string]string, len(svc.Env))
+	for k, v := range svc.Env {
+		ev, un := manifest.ResolveVars(v, o.Vars)
+		if len(un) > 0 {
+			return nil, fmt.Errorf("services.%s.env.%s: unresolved ${%s}", svc.Name, k, strings.Join(un, ", ${"))
+		}
+		r.Env[k] = ev
+	}
+	return r, nil
+}
+
+// Fingerprint is the sha256 hex digest of the service's effective definition
+// (cmd, resolved cwd, resolved env), JSON-encoded with sorted map keys: the
+// command fingerprint of invariant 11. It changes when any of those change,
+// which is exactly when a running child must not be trusted as "matching".
+func Fingerprint(r *Resolved) string {
+	doc := struct {
+		Cmd string            `json:"cmd"`
+		Cwd string            `json:"cwd"`
+		Env map[string]string `json:"env"`
+	}{r.Cmd, r.Cwd, r.Env}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// ── liveness ──────────────────────────────────────────────────────────────
+
+// Alive reports whether pid currently exists (kill -0). EPERM means the
+// process exists but is owned by another user: still alive.
+func Alive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// IdentityVerified checks that pid really runs the recorded cmd string
+// (ps -p <pid> -o args= must contain it). This is the pid-reuse guard that
+// precedes any signal: a recycled pid runs something else, and faust never
+// signals what it cannot identify. Spawning ps is allowed here because down
+// is a write/execute command (invariant 9 covers reads only).
+func IdentityVerified(pid int, cmd string) bool {
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), cmd)
+}
+
+// ── spawn ─────────────────────────────────────────────────────────────────
+
+// Handle is a started child: the pidfile fields plus a Done channel closed
+// when the process exits (reaped by faust while it lives).
+type Handle struct {
+	PID      int
+	FP       string
+	Done     <-chan struct{}
+	LogStd   string
+	LogErr   string
+	Cmd      string
+}
+
+// Start forks the service's cmd verbatim via sh -c as a detached child
+// (setsid), wires stdout/stderr to per-service log files in the state dir,
+// and writes the pidfile. On any failure after spawn the child is killed
+// and the logs removed: up never leaves an orphan behind a failure (v2
+// acceptance criterion 1).
+func Start(svc manifest.Service, o Options) (*Handle, error) {
+	r, err := Resolve(svc, o)
+	if err != nil {
+		return nil, err
+	}
+	fp := Fingerprint(r)
+	key := Key(o.RepoRoot, svc.Name)
+	if err := os.MkdirAll(ServicesDir(o.StateDir), 0o755); err != nil {
+		return nil, err
+	}
+	logStd := LogPath(o.StateDir, key, "stdout")
+	logErr := LogPath(o.StateDir, key, "stderr")
+	fStd, err := os.OpenFile(logStd, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open stdout log %s: %w", logStd, err)
+	}
+	fErr, err := os.OpenFile(logErr, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		fStd.Close()
+		os.Remove(logStd)
+		return nil, fmt.Errorf("cannot open stderr log %s: %w", logErr, err)
+	}
+
+	// The service env overrides the inherited environment for its keys.
+	override := make(map[string]bool, len(r.Env))
+	for k := range r.Env {
+		override[k] = true
+	}
+	env := make([]string, 0, len(os.Environ())+len(r.Env))
+	for _, e := range os.Environ() {
+		k, _, _ := strings.Cut(e, "=")
+		if !override[k] {
+			env = append(env, e)
+		}
+	}
+	keys := make([]string, 0, len(r.Env))
+	for k := range r.Env {
+		keys = append(keys, k)
+	}
+	// Sorted for determinism of the child environment.
+	sortStrings(keys)
+	for _, k := range keys {
+		env = append(env, k+"="+r.Env[k])
+	}
+
+	cmd := exec.Command("sh", "-c", svc.Cmd) // invariant 11: sh runs the manifest's own cmd string, verbatim, once
+	cmd.Dir = r.Cwd
+	cmd.Env = env
+	cmd.Stdout = fStd
+	cmd.Stderr = fErr
+	// nil Stdin connects the child to the null device: a background service
+	// must never wait on a TTY.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // detached: no controlling terminal, own process group
+	if err := cmd.Start(); err != nil {
+		fStd.Close()
+		fErr.Close()
+		os.Remove(logStd)
+		os.Remove(logErr)
+		return nil, fmt.Errorf("cannot start service %s: %w", svc.Name, err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait() // reaps the child so faust never leaves a zombie behind
+		fStd.Close()
+		fErr.Close()
+		close(done)
+	}()
+
+	pf := &PidFile{PID: cmd.Process.Pid, Fingerprint: fp, Cmd: svc.Cmd}
+	if err := WritePidFile(o.StateDir, key, pf); err != nil {
+		killChild(cmd, done)
+		return nil, fmt.Errorf("cannot write pidfile for %s: %w", svc.Name, err)
+	}
+	return &Handle{
+		PID:    cmd.Process.Pid,
+		FP:     fp,
+		Done:   done,
+		LogStd: logStd,
+		LogErr: logErr,
+		Cmd:    svc.Cmd,
+	}, nil
+}
+
+func killChild(cmd *exec.Cmd, done <-chan struct{}) {
+	if cmd.Process != nil {
+		cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-done:
+			return
+		case <-time.After(2 * time.Second):
+			cmd.Process.Signal(syscall.SIGKILL)
+			<-done
+		}
+	}
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}
+
+// ── readiness probes (SPEC §3.3) ──────────────────────────────────────────
+
+// ProbeResult is the outcome of one readiness check, reported in the
+// envelope ("the probe that decided it", v2 acceptance criterion 6).
+type ProbeResult struct {
+	Type   string `json:"type"` // port | http | log
+	Ready  bool   `json:"ready"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// ProbeOnce runs the service's declared probe a single time (status).
+func ProbeOnce(svc manifest.Service, o Options) ProbeResult {
+	d := svc.Readiness
+	switch {
+	case d.Port != nil:
+		err := dialPort(*d.Port, time.Second)
+		if err != nil {
+			return ProbeResult{Type: "port", Detail: fmt.Sprintf("TCP connect to 127.0.0.1:%d failed: %v", *d.Port, err)}
+		}
+		return ProbeResult{Type: "port", Ready: true}
+	case d.HTTP != nil:
+		return probeHTTP(d.HTTP)
+	case d.Log != nil:
+		key := Key(o.RepoRoot, svc.Name)
+		return probeLog(svc, o, key)
+	}
+	return ProbeResult{Detail: "service declares no readiness probe"}
+}
+
+// ProbeWait polls the declared probe until deadline. It also watches the
+// started child's Done channel: a child that exits before readiness is a
+// crash, not a timeout (v2 acceptance criterion 1).
+func ProbeWait(svc manifest.Service, o Options, deadline time.Time, h *Handle) ProbeResult {
+	const pollInterval = 200 * time.Millisecond
+	var last ProbeResult
+	for {
+		select {
+		case <-h.Done:
+			return ProbeResult{Type: probeType(svc), Detail: "service exited before readiness"}
+		default:
+		}
+		last = ProbeOnce(svc, o)
+		if last.Ready {
+			return last
+		}
+		if !time.Now().Before(deadline) {
+			return last
+		}
+		time.Sleep(pollInterval)
+	}
+}
+
+func probeType(svc manifest.Service) string {
+	switch {
+	case svc.Readiness.Port != nil:
+		return "port"
+	case svc.Readiness.HTTP != nil:
+		return "http"
+	case svc.Readiness.Log != nil:
+		return "log"
+	}
+	return ""
+}
+
+func dialPort(port int, timeout time.Duration) error {
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), timeout)
+	if err != nil {
+		return err
+	}
+	conn.Close()
+	return nil
+}
+
+func probeHTTP(p *manifest.HTTPProbe) ProbeResult {
+	expect := p.ExpectStatus
+	if len(expect) == 0 {
+		// SPEC §3.3 default: 200-399.
+		expect = []any{"200-399"}
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(p.URL)
+	if err != nil {
+		return ProbeResult{Type: "http", Detail: fmt.Sprintf("GET %s failed: %v", p.URL, err)}
+	}
+	defer resp.Body.Close()
+	for _, e := range expect {
+		if statusMatches(e, resp.StatusCode) {
+			return ProbeResult{Type: "http", Ready: true}
+		}
+	}
+	return ProbeResult{Type: "http", Detail: fmt.Sprintf("GET %s returned %d, not in expected set", p.URL, resp.StatusCode)}
+}
+
+// statusMatches accepts an exact code (int, float64 from JSON, or numeric
+// string) or a "lo-hi" range string (SPEC §3.3: expect_status is a list of
+// ranges or codes).
+func statusMatches(expected any, actual int) bool {
+	switch v := expected.(type) {
+	case int:
+		return v == actual
+	case float64:
+		return int(v) == actual
+	case string:
+		if lo, hi, ok := strings.Cut(v, "-"); ok {
+			l, e1 := strconv.Atoi(strings.TrimSpace(lo))
+			h, e2 := strconv.Atoi(strings.TrimSpace(hi))
+			if e1 == nil && e2 == nil {
+				return actual >= l && actual <= h
+			}
+		}
+		n, err := strconv.Atoi(v)
+		return err == nil && n == actual
+	}
+	return false
+}
+
+func probeLog(svc manifest.Service, o Options, key string) ProbeResult {
+	d := svc.Readiness.Log
+	re, err := regexp.Compile(d.Pattern)
+	if err != nil {
+		return ProbeResult{Type: "log", Detail: fmt.Sprintf("invalid readiness pattern %q: %v", d.Pattern, err)}
+	}
+	stream := d.Stream
+	if stream == "" {
+		stream = "stdout"
+	}
+	data, err := os.ReadFile(LogPath(o.StateDir, key, stream))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ProbeResult{Type: "log", Detail: fmt.Sprintf("no %s log yet", stream)}
+		}
+		return ProbeResult{Type: "log", Detail: err.Error()}
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if re.MatchString(line) {
+			return ProbeResult{Type: "log", Ready: true}
+		}
+	}
+	return ProbeResult{Type: "log", Detail: fmt.Sprintf("no line matching %q on %s yet", d.Pattern, stream)}
+}
+
+// ── stop ──────────────────────────────────────────────────────────────────
+
+// StopAction is what one down attempt did to one service.
+type StopAction string
+
+const (
+	StopStopped        StopAction = "stopped"          // signalled and reaped
+	StopAlreadyStopped StopAction = "already_stopped"  // no pidfile, or dead pid
+	StopNotSignalled   StopAction = "not_signalled"    // fingerprint mismatch: pid reuse protection
+)
+
+// StopResult reports one stop attempt.
+type StopResult struct {
+	Action StopAction
+	PID    int
+	Detail string
+}
+
+// Stop stops one service: it reads the pidfile, refuses to signal a pid
+// whose recorded command fingerprint does not match the current manifest
+// (v2 acceptance criterion 4: pid reuse protection), sends sig, waits
+// timeout, then escalates to SIGKILL. A stale pidfile (dead pid) is removed
+// and reported as already_stopped.
+func Stop(stateDir, key string, currentFP string, sig syscall.Signal, timeout time.Duration) StopResult {
+	pf, err := ReadPidFile(stateDir, key)
+	if err != nil {
+		return StopResult{Action: StopNotSignalled, Detail: "cannot read pidfile: " + err.Error()}
+	}
+	if pf == nil {
+		return StopResult{Action: StopAlreadyStopped}
+	}
+	if !Alive(pf.PID) {
+		// Dead pid: stale handle, safe to remove.
+		RemovePidFile(stateDir, key)
+		return StopResult{Action: StopAlreadyStopped, PID: pf.PID, Detail: "pid was already dead; stale pidfile removed"}
+	}
+	if pf.Fingerprint != currentFP {
+		// The manifest's command changed since this child started. Signalling
+		// is refused: the pid may have been reused, and faust never signals a
+		// process whose fingerprint does not match (criterion 4).
+		return StopResult{
+			Action: StopNotSignalled,
+			PID:    pf.PID,
+			Detail: "recorded command fingerprint does not match the manifest; process not signalled (pid reuse protection)",
+		}
+	}
+	if !IdentityVerified(pf.PID, pf.Cmd) {
+		// Fingerprint matches but the pid does not run the recorded command:
+		// the pid was reused. Never signal.
+		return StopResult{
+			Action: StopNotSignalled,
+			PID:    pf.PID,
+			Detail: fmt.Sprintf("pid %d does not run the recorded command; not signalled (pid reuse protection)", pf.PID),
+		}
+	}
+	if err := syscall.Kill(pf.PID, sig); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			RemovePidFile(stateDir, key)
+			return StopResult{Action: StopAlreadyStopped, PID: pf.PID, Detail: "pid was already dead; stale pidfile removed"}
+		}
+		return StopResult{Action: StopNotSignalled, PID: pf.PID, Detail: fmt.Sprintf("cannot send %s to pid %d: %v", sig, pf.PID, err)}
+	}
+	// Wait for exit, then escalate.
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if !Alive(pf.PID) {
+			RemovePidFile(stateDir, key)
+			return StopResult{Action: StopStopped, PID: pf.PID}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	syscall.Kill(pf.PID, syscall.SIGKILL)
+	killDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(killDeadline) {
+		if !Alive(pf.PID) {
+			RemovePidFile(stateDir, key)
+			return StopResult{Action: StopStopped, PID: pf.PID, Detail: "escalated to SIGKILL after timeout"}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return StopResult{Action: StopNotSignalled, PID: pf.PID, Detail: fmt.Sprintf("pid %d survived SIGKILL", pf.PID)}
+}
+
+// ── status inspection ─────────────────────────────────────────────────────
+
+// InspectState is one of the four states of v2 acceptance criterion 6.
+type InspectState string
+
+const (
+	StateReady    InspectState = "ready"
+	StateStarting InspectState = "starting"
+	StateFailed   InspectState = "failed"
+	StateStopped  InspectState = "stopped"
+)
+
+// InspectResult is the status of one service.
+type InspectResult struct {
+	Name        string       `json:"name"`
+	State       InspectState `json:"state"`
+	PID         int          `json:"pid,omitempty"`
+	Fingerprint string       `json:"fingerprint,omitempty"`
+	Probe       *ProbeResult `json:"probe,omitempty"`
+	Detail      string       `json:"detail,omitempty"`
+}
+
+// Inspect reads the state dir and probes one service. It is a pure read: it
+// spawns nothing and never removes a pidfile (status does not write; a stale
+// pidfile is cleaned by the next up/down). currentFP is the fingerprint the
+// manifest currently resolves to; "" skips the fingerprint comparison.
+func Inspect(svc manifest.Service, o Options, currentFP string) InspectResult {
+	res := InspectResult{Name: svc.Name, State: StateStopped}
+	key := Key(o.RepoRoot, svc.Name)
+	pf, err := ReadPidFile(o.StateDir, key)
+	if err != nil {
+		res.State = StateFailed
+		res.Detail = "cannot read pidfile: " + err.Error()
+		return res
+	}
+	if pf == nil {
+		return res
+	}
+	res.PID = pf.PID
+	res.Fingerprint = pf.Fingerprint
+	if !Alive(pf.PID) {
+		res.Detail = "pidfile present but the process is gone"
+		return res
+	}
+	if currentFP != "" && pf.Fingerprint != currentFP {
+		res.State = StateFailed
+		res.Detail = "recorded command fingerprint does not match the manifest"
+		return res
+	}
+	probe := ProbeOnce(svc, o)
+	res.Probe = &probe
+	if probe.Ready {
+		res.State = StateReady
+	} else {
+		res.State = StateStarting
+	}
+	return res
+}
+
+// DefaultUpTimeout is the default --timeout for up: the readiness budget in
+// seconds when the flag is absent. SPEC §4.3 lists --timeout without a
+// default; 30s is recorded as the resolved value in T34.
+const DefaultUpTimeout = 30 * time.Second
+
+// DefaultStopTimeout is the fallback stop.timeout_s when a service declares
+// none (SPEC §3.3 default: 10).
+const DefaultStopTimeout = 10 * time.Second

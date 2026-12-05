@@ -95,6 +95,15 @@ type flags struct {
 	// rm-only flags (rejected by every other command, SPEC §4.3)
 	RmYes      bool
 	RmIfExists bool
+
+	// runtime-only flags (up/down/status; rejected by every other command)
+	RtAll         bool
+	RtTimeout     int
+	RtTimeoutStr  string
+	RtFollow      bool
+	RtSignal      string
+	RtWatch       string
+	RtServiceName string
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
@@ -163,9 +172,17 @@ Scan flags:
   --depth <n>        directory levels below each root to descend (default 3, minimum 1)
   --prune            prune junk directories (.git, node_modules, vendor, ...); pruning is unconditional
 
+Runtime flags (up/down/status):
+  --all              up/down: act on every declared service (the bare form acts on all too)
+  --timeout <s>      up: readiness budget in seconds (default 30); down: stop timeout in seconds (default: the service's stop.timeout_s)
+  --follow           up: stream the started services' logs to stdout until they exit (mutually exclusive with --json and --dry-run)
+  --signal <name>    down: stop signal (default SIGTERM; TERM, KILL, INT, HUP, QUIT, USR1, USR2, with or without the SIG prefix)
+  --watch <dur>      status: re-print the text status every <dur> until interrupted (mutually exclusive with --json)
+  --service <name>   status: report only the named service
+
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; other commands exit 1 (usage).
+validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime, no grants yet). Other commands exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
@@ -233,6 +250,12 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runEdit(f, prog, stdout, stderr, positional)
 	case "rm":
 		return runRm(f, prog, stdout, stderr, positional)
+	case "up":
+		return runUp(f, prog, stdout, stderr, positional)
+	case "down":
+		return runDown(f, prog, stdout, stderr, positional)
+	case "status":
+		return runStatus(f, prog, stdout, stderr, positional)
 	case "help":
 		fmt.Fprint(stdout, helpText)
 		return 0
@@ -249,6 +272,7 @@ var valueFlagNames = map[string]bool{
 	"--manifest": true, "--config": true, "--index": true, "--state": true,
 	"--name": true, "--short": true, "--purpose": true, "--path": true, "--stack": true,
 	"--root": true, "--depth": true, "--set": true, "--unset": true,
+	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -285,11 +309,24 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	scanCmd := cmdName == "scan"
 	editCmd := cmdName == "edit"
 	rmCmd := cmdName == "rm"
+	upCmd := cmdName == "up"
+	downCmd := cmdName == "down"
+	statusCmd := cmdName == "status"
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
 		"--config":   &f.Config,
 		"--index":    &f.Index,
 		"--state":    &f.State,
+	}
+	if upCmd || downCmd {
+		valueFlags["--timeout"] = &f.RtTimeoutStr
+	}
+	if downCmd {
+		valueFlags["--signal"] = &f.RtSignal
+	}
+	if statusCmd {
+		valueFlags["--watch"] = &f.RtWatch
+		valueFlags["--service"] = &f.RtServiceName
 	}
 	if initCmd {
 		valueFlags["--name"] = &f.InitName
@@ -350,6 +387,16 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.RmIfExists = true
+			case "--all":
+				if !upCmd && !downCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.RtAll = true
+			case "--follow":
+				if !upCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.RtFollow = true
 			case "--print", "--force":
 				if !initCmd && !editCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
@@ -410,6 +457,13 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 			continue
 		}
 		positional = append(positional, a)
+	}
+	if f.RtTimeoutStr != "" {
+		n, cerr := strconv.Atoi(f.RtTimeoutStr)
+		if cerr != nil || n <= 0 {
+			return f, positional, fmt.Errorf("invalid value for --timeout: %s (must be a positive integer number of seconds)", f.RtTimeoutStr)
+		}
+		f.RtTimeout = n
 	}
 	return f, positional, nil
 }
