@@ -58,6 +58,7 @@ func hermeticEnv(t *testing.T) []string {
 		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_STATE_HOME="+filepath.Join(home, ".local", "state"),
 		"FAUST_CONFIG_DIR="+cfg,
+		"FAUST_STATE_DIR="+filepath.Join(home, ".local", "state", "faust"),
 	)
 }
 

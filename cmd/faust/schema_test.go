@@ -173,6 +173,7 @@ func TestSchemaOKJSONEnvelope(t *testing.T) {
 		"service_name_dup", "readiness_missing", "readiness_ambiguous",
 		"mcp_name_dup", "mcp_transport_fields", "containment_violation",
 		"unknown_field", "symlinked_manifest", "unsupported_version",
+		"name_not_unique", "short_not_unique",
 	} {
 		if rule, ok := violations[code].(string); !ok || rule == "" {
 			t.Fatalf("violation code %q missing from registry: %v", code, violations)

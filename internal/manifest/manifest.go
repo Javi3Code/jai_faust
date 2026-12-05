@@ -356,6 +356,7 @@ var DefaultWhitelist = []string{"HOME", "USER", "REPO_ROOT", "FAUST_STATE"}
 
 type config struct {
 	EnvAllowed []string `yaml:"env_allowed"`
+	Roots      []string `yaml:"roots"`
 }
 
 // ConfigDir returns the machine config directory: $FAUST_CONFIG_DIR when
@@ -402,6 +403,30 @@ func LoadWhitelist(configPath string) (map[string]bool, error) {
 	}
 	allowed["REPO_ROOT"] = true
 	return allowed, nil
+}
+
+// LoadRoots reads the optional scan roots from the machine config.
+// When the config file is absent, the caller falls back to $HOME.
+func LoadRoots(configPath string) ([]string, error) {
+	path := configPath
+	if path == "" {
+		path = filepath.Join(ConfigDir(), "config.yml")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("cannot read %s: %w", path, err)
+	}
+	var cfg config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("cannot parse %s: %w", path, err)
+	}
+	if len(cfg.Roots) == 0 {
+		return nil, nil
+	}
+	return cfg.Roots, nil
 }
 
 // ── encode path ─────────────────────────────────────────────────────────

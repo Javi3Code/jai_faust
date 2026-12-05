@@ -99,7 +99,7 @@ func commandTree() []Command {
 			Description: "remove an entry; a second identical call exits 3 with no write, or 0 with --if-exists; never deletes the manifest without --yes"},
 		{Name: "scan", Class: "write",
 			Flags:       []string{"--root", "--depth", "--prune", "--json", "--dry-run"},
-			Description: "rebuild the disposable machine-wide index (a cache, never the source of truth); sorted by short, no timestamps, byte-identical on re-run"},
+			Description: "rebuild the disposable machine-wide index (a cache, never the source of truth): walk --root (default: configured roots, then $HOME) up to --depth (default 3), decode and validate every faust.yml, write index.json atomically only when all are valid; exit 0, 2 on an invalid discovered manifest (no write), 3 on a missing --root; sorted by short, no timestamps, byte-identical on re-run"},
 		{Name: "up", Class: "write",
 			Flags:       []string{"--all", "--timeout", "--follow", "--json", "--dry-run"},
 			Description: "start declared services behind grants; a matching running service is left alone, an ungranted capability exits 5 with no spawn"},
@@ -138,7 +138,7 @@ func globalFlags() []GlobalFlag {
 		{Flag: "--json", AppliesTo: "all commands", Description: "stdout becomes exactly one faust/v1 JSON envelope; no banner, no color, nothing else on stdout; logs go to stderr"},
 		{Flag: "--dry-run", AppliesTo: "all commands", Description: "no state change; print the effect that would apply; a documented no-op on read-only commands"},
 		{Flag: "--manifest <path>", AppliesTo: "all", Description: "manifest location (default ./faust.yml)"},
-		{Flag: "--index <path>", AppliesTo: "read commands", Description: "index location"},
+		{Flag: "--index <path>", AppliesTo: "read commands; scan writes the index there", Description: "index location"},
 		{Flag: "--config <path>", AppliesTo: "all", Description: "machine config location"},
 		{Flag: "--state <path>", AppliesTo: "runtime commands", Description: "state directory"},
 		{Flag: "--no-color", AppliesTo: "all", Description: "disable ANSI; implied by --json and by a non-TTY stdout"},
@@ -172,9 +172,10 @@ func envelopeCodes() map[string]string {
 
 // violationCodes is the stable registry of codes faust validate reports
 // (SPEC §3.5 codes as implemented, plus the decode and §3.4 whitelist
-// additions). Uniqueness codes that need the machine index
-// (name_not_unique, short_not_unique, short_changed) belong to commands that
-// consume the index and are not emitted by this build's validate.
+// additions). The index-level uniqueness codes name_not_unique and
+// short_not_unique are emitted by validate/ls when the machine index exists
+// and skipped when it does not (invariant 10); short_changed belongs to
+// `faust edit --force` (T33) and is not emitted by this build.
 func violationCodes() map[string]string {
 	return map[string]string{
 		"decode_error":             "Manifest YAML syntax or type error at decode time.",
@@ -204,5 +205,7 @@ func violationCodes() map[string]string {
 		"deny_overflow":            "A token appears in both permissions.allow and permissions.deny (§3.5).",
 		"containment_violation":    "A skills/subagents/context.docs path is absolute, escapes the repo, resolves outside via symlink, or does not exist (§3.5).",
 		"invalid_link_url":         "A context link url is not http://, https:// or file://.",
+		"name_not_unique":          "name collides with another manifest in the index at a different repo root (§3.5); emitted by validate/ls when the index exists.",
+		"short_not_unique":         "short collides with another manifest in the index; short addresses a workspace globally (§3.5); emitted by validate/ls when the index exists.",
 	}
 }

@@ -47,6 +47,10 @@ func runLs(f flags, positional []string, stdout io.Writer) int {
 	if code := manifestFailure("ls", f, res, stdout); code != 0 {
 		return code
 	}
+	applyIndexUniqueness(f, res)
+	if code := manifestFailure("ls", f, res, stdout); code != 0 {
+		return code
+	}
 	m := res.Manifest
 	if f.JSON {
 		writeJSON(stdout, Envelope{

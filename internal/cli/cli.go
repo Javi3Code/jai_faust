@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/Javi3Code/faust/internal/manifest"
@@ -73,6 +74,11 @@ type flags struct {
 	Index    string
 	State    string
 
+	// scan-only flags (rejected by every other command, SPEC §4.3)
+	ScanRoots  []string
+	ScanDepth  int
+	ScanPrune  bool
+
 	// init-only flags (rejected by every other command, SPEC §4.3)
 	InitName    string
 	InitShort   string
@@ -105,7 +111,7 @@ Commands:
   add <section> ...            add an entry to the manifest
   edit <key> --set k=v         edit a manifest key
   rm <section>[.<name>]        remove an entry from the manifest
-  scan                         rebuild the machine-wide index
+  scan                         rebuild the disposable machine-wide index (--root, --depth, --prune, --json, --dry-run)
   up [service...]              start declared services
   down [service...]            stop running services
   status                       show service status
@@ -118,7 +124,7 @@ Global flags:
   --json             stdout becomes one JSON envelope (faust/v1)
   --dry-run          no state change; print the effect that would apply
   --manifest <path>  manifest location (default ./faust.yml)
-  --index <path>     index location (read commands)
+  --index <path>     index location (read commands; scan writes the index there)
   --config <path>    machine config location
   --state <path>     state directory (runtime commands)
   --no-color         disable ANSI (implied by --json and non-TTY)
@@ -137,9 +143,14 @@ Init flags:
   --force            replace an existing manifest
   --agents-md        also install the AGENTS.md delivery block (atomic, idempotent)
 
+Scan flags:
+  --root <dir>       workspace root to scan (repeatable; default: configured roots, then $HOME)
+  --depth <n>        directory levels below each root to descend (default 3, minimum 1)
+  --prune            prune junk directories (.git, node_modules, vendor, ...); pruning is unconditional
+
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-validate, ls, show, schema and init are implemented in this build; other commands exit 1 (usage).
+validate, ls, show, schema, init and scan are implemented in this build; other commands exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
@@ -170,6 +181,11 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
 		}
 		return runValidate(f, positional[1:], stdout)
+	case "scan":
+		if len(positional) > 1 {
+			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		return runScan(f, stdout)
 	case "schema":
 		if len(positional) > 1 {
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
@@ -211,6 +227,7 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 var valueFlagNames = map[string]bool{
 	"--manifest": true, "--config": true, "--index": true, "--state": true,
 	"--name": true, "--short": true, "--purpose": true, "--path": true, "--stack": true,
+	"--root": true, "--depth": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -244,6 +261,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	var f flags
 	var positional []string
 	initCmd := cmdName == "init"
+	scanCmd := cmdName == "scan"
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
 		"--config":   &f.Config,
@@ -304,6 +322,33 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				f.AgentsMD = true
 			case "--strict":
 				f.Strict = true
+			case "--root":
+				if !scanCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.ScanRoots = append(f.ScanRoots, args[i])
+			case "--depth":
+				if !scanCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				n, cerr := strconv.Atoi(args[i])
+				if cerr != nil || n < 1 {
+					return f, positional, fmt.Errorf("invalid value for --depth: %s (must be an integer >= 1)", args[i])
+				}
+				f.ScanDepth = n
+			case "--prune":
+				if !scanCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.ScanPrune = true
 			case "--help", "-h":
 				f.Help = true
 			case "--version":
@@ -427,6 +472,10 @@ func runValidate(f flags, positional []string, stdout io.Writer) int {
 	mp := resolveManifestPath(f, positional)
 	res := validate.Run(validate.Options{ManifestPath: mp, Strict: f.Strict, ConfigPath: f.Config})
 
+	if code := manifestFailure("validate", f, res, stdout); code != 0 {
+		return code
+	}
+	applyIndexUniqueness(f, res)
 	if code := manifestFailure("validate", f, res, stdout); code != 0 {
 		return code
 	}
