@@ -106,6 +106,10 @@ func manifestSchema() map[string]any {
 					},
 					"description": "Defaults to {signal: SIGTERM, timeout_s: 10}. Never targets a process without this service's pidfile and command fingerprint.",
 				},
+				"check_input": map[string]any{
+					"type":        "boolean",
+					"description": "Output-liveness gate (T44/S11): when true, faust verifies the service ACTED — at least 1 byte on stdout or stderr since spawn — before reporting ready. Combined with the declared readiness probe, ready = probe ready AND output bytes > 0. Absent or false → no output check (behavior unchanged). Default: false.",
+				},
 			},
 		},
 	}

@@ -224,12 +224,12 @@ func IdentityVerified(pid int, cmd string) bool {
 // Handle is a started child: the pidfile fields plus a Done channel closed
 // when the process exits (reaped by faust while it lives).
 type Handle struct {
-	PID      int
-	FP       string
-	Done     <-chan struct{}
-	LogStd   string
-	LogErr   string
-	Cmd      string
+	PID    int
+	FP     string
+	Done   <-chan struct{}
+	LogStd string
+	LogErr string
+	Cmd    string
 }
 
 // Start forks the service's cmd verbatim via sh -c as a detached child
@@ -344,16 +344,50 @@ func sortStrings(s []string) {
 
 // ── readiness probes (SPEC §3.3) ──────────────────────────────────────────
 
+// logSize returns the size in bytes of a log stream file, or 0 if the file
+// does not exist. Used by the check_input output-liveness gate.
+func logSize(stateDir, key, stream string) int64 {
+	info, err := os.Stat(LogPath(stateDir, key, stream))
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+// CheckInputActed reports whether a service with check_input:true has acted:
+// its stdout or stderr log has received at least 1 byte since spawn. Logs
+// are truncated at spawn (os.O_TRUNC), so any byte present is a byte since
+// spawn. Services without check_input always pass (behavior unchanged).
+func CheckInputActed(svc manifest.Service, o Options) bool {
+	if !svc.CheckInput {
+		return true
+	}
+	key := Key(o.RepoRoot, svc.Name)
+	return logSize(o.StateDir, key, "stdout")+logSize(o.StateDir, key, "stderr") > 0
+}
+
 // ProbeResult is the outcome of one readiness check, reported in the
 // envelope ("the probe that decided it", v2 acceptance criterion 6).
 type ProbeResult struct {
-	Type   string `json:"type"` // port | http | log
+	Type   string `json:"type"` // port | http | log | check_input
 	Ready  bool   `json:"ready"`
 	Detail string `json:"detail,omitempty"`
 }
 
 // ProbeOnce runs the service's declared probe a single time (status).
+// When the service declares check_input:true, the output-liveness gate is
+// checked first: if no byte has been produced on stdout or stderr since
+// spawn, the probe fails with type "check_input" and the service is not
+// ready, regardless of the declared probe's outcome.
 func ProbeOnce(svc manifest.Service, o Options) ProbeResult {
+	// check_input output-liveness gate (T44/S11).
+	if svc.CheckInput && !CheckInputActed(svc, o) {
+		return ProbeResult{
+			Type:   "check_input",
+			Detail: "no output on stdout or stderr since spawn",
+		}
+	}
+
 	d := svc.Readiness
 	switch {
 	case d.Port != nil:
@@ -489,9 +523,9 @@ func probeLog(svc manifest.Service, o Options, key string) ProbeResult {
 type StopAction string
 
 const (
-	StopStopped        StopAction = "stopped"          // signalled and reaped
-	StopAlreadyStopped StopAction = "already_stopped"  // no pidfile, or dead pid
-	StopNotSignalled   StopAction = "not_signalled"    // fingerprint mismatch: pid reuse protection
+	StopStopped        StopAction = "stopped"         // signalled and reaped
+	StopAlreadyStopped StopAction = "already_stopped" // no pidfile, or dead pid
+	StopNotSignalled   StopAction = "not_signalled"   // fingerprint mismatch: pid reuse protection
 )
 
 // StopResult reports one stop attempt.

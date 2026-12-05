@@ -99,6 +99,15 @@ type Service struct {
 	Env       map[string]string `yaml:"env,omitempty"`
 	Readiness Readiness         `yaml:"readiness"`
 	Stop      *Stop             `yaml:"stop,omitempty"`
+	// CheckInput enables the output-liveness gate (T44/S11, improvement 5
+	// from L26 — RECEIPT arXiv:2611.01930: 11.5% of CLI invocations return
+	// status 0 without performing the requested action). When true, faust
+	// verifies the service ACTED (produced at least 1 byte on stdout or
+	// stderr since spawn) before reporting ready. The concrete mechanism:
+	// require the service's stdout/stderr log files to have received at
+	// least 1 byte within the readiness window. Absent or false → behavior
+	// byte-identical to today (no output-liveness check). Default: false.
+	CheckInput bool `yaml:"check_input,omitempty"`
 }
 
 // Readiness carries exactly one of port, http or log (enforced by validate).

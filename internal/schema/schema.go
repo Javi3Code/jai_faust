@@ -102,7 +102,7 @@ func commandTree() []Command {
 			Description: "rebuild the disposable machine-wide index (a cache, never the source of truth): walk --root (default: configured roots, then $HOME) up to --depth (default 3), decode and validate every faust.yml, write index.json atomically only when all are valid; exit 0, 2 on an invalid discovered manifest (no write), 3 on a missing --root; sorted by short, no timestamps, byte-identical on re-run"},
 		{Name: "up", Class: "write",
 			Flags:       []string{"--all", "--timeout", "--follow", "--json", "--dry-run"},
-			Description: "start declared services: fork detached children via sh -c (the manifest's own cmd string, verbatim, once), tracked by pidfile + command fingerprint in the state dir; a matching running service is left alone, not restarted, not duplicated (invariant 5); readiness-gated (port, http or log); grant check before spawn: missing/mismatched grant → exit 5, no spawn (fail-closed, v4); exit 4 when a service crashes or readiness times out within --timeout, with no orphan left; no daemon: up forks and returns"},
+			Description: "start declared services: fork detached children via sh -c (the manifest's own cmd string, verbatim, once), tracked by pidfile + command fingerprint in the state dir; a matching running service is left alone, not restarted, not duplicated (invariant 5); readiness-gated (port, http or log); check_input:true services additionally require at least 1 byte of output since spawn before ready (T44/S11 output-liveness gate); grant check before spawn: missing/mismatched grant → exit 5, no spawn (fail-closed, v4); exit 4 when a service crashes or readiness times out within --timeout, with no orphan left; no daemon: up forks and returns"},
 		{Name: "down", Class: "write",
 			Flags:       []string{"--all", "--signal", "--timeout", "--json", "--dry-run"},
 			Description: "stop running services: send the configured signal, escalate to SIGKILL after stop.timeout_s; never signal a pid whose recorded command fingerprint does not match (pid reuse protection); stopping an already-stopped service exits 0 with changed:false"},
@@ -211,7 +211,12 @@ func violationCodes() map[string]string {
 		"name_not_unique":          "name collides with another manifest in the index at a different repo root (§3.5); emitted by validate/ls when the index exists.",
 		"short_not_unique":         "short collides with another manifest in the index; short addresses a workspace globally (§3.5); emitted by validate/ls when the index exists.",
 		"short_changed":            "short differs from the value the index records for this repo root; faust edit --force accepts the rename, reports short_changed and marks existing grants stale — never silently retargeted (invariant 12, §3.5); emitted by edit, not by validate.",
-		"lock_drift":                "a declared capability differs from its faust.lock entry (missing, changed fingerprint or no longer declared): suite check and suite apply exit 2 until faust suite lock regenerates the lockfile (§5.3). The changed document fields are named in the violation message.",
-		"grant_drift":               "a capability's grant fingerprint differs from its current fingerprint (manifest changed since grant): suite check --require-grants exits 2 until the human re-grants; up/mcp --serve exit 5 (fail-closed, invariant 7, v4 criterion 3).",
+		"lock_drift":               "a declared capability differs from its faust.lock entry (missing, changed fingerprint or no longer declared): suite check and suite apply exit 2 until faust suite lock regenerates the lockfile (§5.3). The changed document fields are named in the violation message.",
+		"grant_drift":              "a capability's grant fingerprint differs from its current fingerprint (manifest changed since grant): suite check --require-grants exits 2 until the human re-grants; up/mcp --serve exit 5 (fail-closed, invariant 7, v4 criterion 3).",
+		// T43/S11 (W4): registry_signature verification codes (fail-closed at parse time).
+		"registry_signature_invalid":  "registry_signature is present but does not match the form sha256:<64 lowercase hex> (T43/S11).",
+		"registry_signature_mismatch": "registry_signature is well-formed but does not match the manifest content (T43/S11): the SHA-256 of the canonical form differs from the declared value.",
+		// T44/S11: check_input output-liveness gate (improvement 5 from L26).
+		"check_input_timeout": "A service with check_input:true produced no output on stdout or stderr within the readiness window (T44/S11): the service did not ACT. Exit 4 external_failure, retryable.",
 	}
 }
