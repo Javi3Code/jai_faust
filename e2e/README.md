@@ -1,9 +1,10 @@
 # `e2e/` — the contract experiment
 
 A committed contract (`faust.yml` + a one-line `AGENTS.md` pointer) should
-change what an AI agent does in a repository it has never seen. There is no
-`faust` binary yet, so this experiment does not test the binary. It tests the
-only claim that matters before any code exists: **does the presence of the
+change what an AI agent does in a repository it has never seen. The Go module builds a `faust` binary via `go build ./cmd/faust`
+(validate, ls, show, schema and init are implemented), and the smoke test in
+`e2e/smoke/` runs the binary against a disposable copy of the lab fixture. The
+experiment still tests the only claim that matters: **does the presence of the
 committed contract files change agent behaviour?**
 
 ## Variants
@@ -42,5 +43,7 @@ not part of the fixture.
 
 - The **grant boundary**: both variants deliberately declare no `tooling`
   section and no capability requests, so nothing here can exercise grants.
-- The **binary's behaviour**: `faust` does not exist yet.
+- The **binary's behaviour**: the experiment ran before any binary existed; the
+  contract was docs-only. `faust` now builds (`go build ./cmd/faust`) but the
+  experiment's claims still do not cover it.
 - Anything about **`up`/`guard` at runtime**: no runtime is being exercised.
