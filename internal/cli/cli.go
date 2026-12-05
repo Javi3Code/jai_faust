@@ -109,6 +109,7 @@ type flags struct {
 	GuardStage string
 	GuardStdin bool
 	GuardPaths bool
+	GuardHook  string // --hook <git|ci>: print an integration script (read-only)
 
 	// suite-only flags (rejected by every other command)
 	SuiteLock         string // --lock <path> (plan/check/lock/apply)
@@ -155,7 +156,7 @@ Commands:
   up [service...]              start declared services
   down [service...]            stop running services
   status                       show service status
-  guard                        check boundaries (advisory)
+  guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
   suite plan|apply|check|lock  capability plan/apply/check/lock (v3 expander)
   grant --list|--add|--allow|--revoke|--all  manage machine grants (v4 grant boundary)
   mcp --list|--serve                 list or serve capabilities over MCP (v4)
@@ -207,6 +208,11 @@ Guard flags:
   --stdin            read a command line from stdin, check against deny_commands
   --paths            read file paths from stdin (one per line), check against deny_paths
   --stage <stage>    shorthand: pre-commit auto-selects --paths, pre-push auto-selects --stdin
+  --hook <kind>      guard: print an integration script wiring faust guard into git or CI
+                     (kind: git = POSIX sh pre-commit hook, ci = CI pre-job fragment).
+                     Read-only generator: the script is the entire stdout in text mode;
+                     --json wraps it in the envelope (data.hook, data.kind, data.body).
+                     Exit 0 ok, 1 usage (unknown kind), 2 config_invalid, 3 not_found.
 
 Suite flags (suite plan|apply|check|lock):
   --lock <path>      lockfile location (default faust.lock at the repository root)
@@ -227,7 +233,7 @@ MCP flags:
 
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime), guard (advisory boundary check), suite plan|check|lock|apply (v3 expander), and grant, mcp (v4 grant boundary). Other commands exit 1 (usage).
+validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime), guard (advisory boundary check, plus the --hook git|ci script generator), suite plan|check|lock|apply (v3 expander), and grant, mcp (v4 grant boundary). Other commands exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
@@ -330,6 +336,7 @@ var valueFlagNames = map[string]bool{
 	"--root": true, "--depth": true, "--set": true, "--unset": true,
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
 	"--stage": true, "--lock": true, "--allow": true, "--revoke": true,
+	"--hook": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -410,6 +417,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	}
 	if guardCmd {
 		valueFlags["--stage"] = &f.GuardStage
+		valueFlags["--hook"] = &f.GuardHook
 	}
 	if suiteCmd {
 		valueFlags["--lock"] = &f.SuiteLock
