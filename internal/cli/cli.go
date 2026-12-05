@@ -87,6 +87,14 @@ type flags struct {
 	InitStack   []string
 	Print       bool
 	Force       bool
+
+	// edit-only flags (rejected by every other command, SPEC §4.3)
+	EditSet   []string
+	EditUnset []string
+
+	// rm-only flags (rejected by every other command, SPEC §4.3)
+	RmYes      bool
+	RmIfExists bool
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
@@ -143,6 +151,13 @@ Init flags:
   --force            replace an existing manifest
   --agents-md        also install the AGENTS.md delivery block (atomic, idempotent)
 
+Add/edit/rm flags:
+  --set k=v          edit: set a field of the addressed key (repeatable)
+  --unset k          edit: remove a field of the addressed key (repeatable)
+  --force            edit: required to rename short (invariant 12: short_changed)
+  --yes              rm: required to remove a whole section
+  --if-exists        rm: exit 0 with no write when the key is absent
+
 Scan flags:
   --root <dir>       workspace root to scan (repeatable; default: configured roots, then $HOME)
   --depth <n>        directory levels below each root to descend (default 3, minimum 1)
@@ -150,7 +165,7 @@ Scan flags:
 
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-validate, ls, show, schema, init and scan are implemented in this build; other commands exit 1 (usage).
+validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; other commands exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
@@ -212,6 +227,12 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
 		}
 		return runInit(f, prog, stdout, stderr)
+	case "add":
+		return runAdd(f, prog, stdout, stderr, positional)
+	case "edit":
+		return runEdit(f, prog, stdout, stderr, positional)
+	case "rm":
+		return runRm(f, prog, stdout, stderr, positional)
 	case "help":
 		fmt.Fprint(stdout, helpText)
 		return 0
@@ -227,7 +248,7 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 var valueFlagNames = map[string]bool{
 	"--manifest": true, "--config": true, "--index": true, "--state": true,
 	"--name": true, "--short": true, "--purpose": true, "--path": true, "--stack": true,
-	"--root": true, "--depth": true,
+	"--root": true, "--depth": true, "--set": true, "--unset": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -262,6 +283,8 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	var positional []string
 	initCmd := cmdName == "init"
 	scanCmd := cmdName == "scan"
+	editCmd := cmdName == "edit"
+	rmCmd := cmdName == "rm"
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
 		"--config":   &f.Config,
@@ -299,8 +322,36 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				}
 				i++
 				f.InitStack = append(f.InitStack, args[i])
+			case "--set":
+				if !editCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.EditSet = append(f.EditSet, args[i])
+			case "--unset":
+				if !editCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.EditUnset = append(f.EditUnset, args[i])
+			case "--yes":
+				if !rmCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.RmYes = true
+			case "--if-exists":
+				if !rmCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.RmIfExists = true
 			case "--print", "--force":
-				if !initCmd {
+				if !initCmd && !editCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				if a == "--print" {

@@ -90,13 +90,13 @@ func commandTree() []Command {
 			Description: "create faust.yml (and optionally the AGENTS.md block); atomic temp+validate+rename, idempotent, byte-identical on re-run with identical inputs"},
 		{Name: "add", Class: "write",
 			Flags:       []string{"--json", "--dry-run"},
-			Description: "add an entry to the manifest; an entry identical to an existing one is a no-op (changed:false, exit 0)"},
+			Description: "add an entry to the manifest, addressed by section and name/short/key/token (never list position); an entry identical to an existing one is a no-op (changed:false, exit 0); a mutation that would produce an invalid manifest exits 2 with no write"},
 		{Name: "edit", Class: "write",
 			Flags:       []string{"--json", "--force", "--dry-run"},
-			Description: "edit a manifest key with --set k=v / --unset k; --unset of an absent key is not_found (exit 3) and writes nothing"},
+			Description: "edit a manifest key with --set k=v / --unset k; setting a key to its current value is a no-op; --unset of an absent key is not_found (exit 3) and writes nothing; --force is required to rename short (invariant 12: reported as short_changed, marks existing grants stale)"},
 		{Name: "rm", Class: "write",
 			Flags:       []string{"--yes", "--if-exists", "--json", "--dry-run"},
-			Description: "remove an entry; a second identical call exits 3 with no write, or 0 with --if-exists; never deletes the manifest without --yes"},
+			Description: "remove an entry addressed by name/key/token (never list position); a second identical call exits 3 with no write, or 0 with --if-exists; never deletes the manifest; removing a whole section requires --yes"},
 		{Name: "scan", Class: "write",
 			Flags:       []string{"--root", "--depth", "--prune", "--json", "--dry-run"},
 			Description: "rebuild the disposable machine-wide index (a cache, never the source of truth): walk --root (default: configured roots, then $HOME) up to --depth (default 3), decode and validate every faust.yml, write index.json atomically only when all are valid; exit 0, 2 on an invalid discovered manifest (no write), 3 on a missing --root; sorted by short, no timestamps, byte-identical on re-run"},
@@ -174,8 +174,10 @@ func envelopeCodes() map[string]string {
 // (SPEC §3.5 codes as implemented, plus the decode and §3.4 whitelist
 // additions). The index-level uniqueness codes name_not_unique and
 // short_not_unique are emitted by validate/ls when the machine index exists
-// and skipped when it does not (invariant 10); short_changed belongs to
-// `faust edit --force` (T33) and is not emitted by this build.
+// and skipped when it does not (invariant 10); short_changed is emitted by
+// `faust edit --force` when the manifest's short differs from the value the
+// index records for this repo root (invariant 12: the rename is reported,
+// never silent, and marks existing grants stale).
 func violationCodes() map[string]string {
 	return map[string]string{
 		"decode_error":             "Manifest YAML syntax or type error at decode time.",
@@ -207,5 +209,6 @@ func violationCodes() map[string]string {
 		"invalid_link_url":         "A context link url is not http://, https:// or file://.",
 		"name_not_unique":          "name collides with another manifest in the index at a different repo root (§3.5); emitted by validate/ls when the index exists.",
 		"short_not_unique":         "short collides with another manifest in the index; short addresses a workspace globally (§3.5); emitted by validate/ls when the index exists.",
+		"short_changed":            "short differs from the value the index records for this repo root; faust edit --force accepts the rename, reports short_changed and marks existing grants stale — never silently retargeted (invariant 12, §3.5); emitted by edit, not by validate.",
 	}
 }
