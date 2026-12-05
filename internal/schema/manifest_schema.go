@@ -1,0 +1,230 @@
+package schema
+
+// manifestSchema is the JSON Schema (draft 2020-12) of faust.yml. It describes
+// the schema as implemented by internal/manifest's strict decoder and stays
+// honest with it: additionalProperties false at every level, version enum [1],
+// commands.<key> as the string-or-object union the decoder accepts, any key in
+// the commands map (the build/test/lint/run restriction is a validate rule,
+// invalid_command_key, not a decoder rule). Rules a JSON Schema cannot express
+// (SPEC §3.5) are named in descriptions and carried by the violation registry,
+// not faked here.
+func manifestSchema() map[string]any {
+	const varNote = "May contain ${NAME} substitutions from the machine whitelist " +
+		"(env_allowed in ~/.config/faust/config.yml; ${REPO_ROOT} always allowed). " +
+		"No $NAME, no defaults, no command substitution (SPEC §3.4)."
+
+	strMap := func(valueDesc string) map[string]any {
+		return map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"patternProperties": map[string]any{
+				"^.+$": map[string]any{"type": "string", "description": valueDesc},
+			},
+		}
+	}
+
+	commandObject := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"cmd"},
+		"properties": map[string]any{
+			"cmd":       map[string]any{"type": "string", "description": "Run as sh -lc <cmd>, verbatim; the one place a shell exists."},
+			"cwd":       map[string]any{"type": "string", "description": "Defaults to \".\" (repo root). " + varNote},
+			"timeout_s": map[string]any{"type": "integer", "minimum": float64(1), "description": "Defaults to 600."},
+			"env":       strMap(varNote),
+			"stdin_mode": map[string]any{
+				"type": "string", "enum": []string{"inherit", "close", "null"},
+				"description": "Defaults to close: an agent runs commands unattended; an inherited stdin that fills with nothing is a silent hang.",
+			},
+			"max_output_bytes": map[string]any{"type": "integer", "minimum": float64(1024), "description": "Caps combined stdout+stderr; defaults to 65536. Truncation is always reported, never silent."},
+			"require_tools":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Executables the command needs on PATH; missing tools are warnings, errors under --strict."},
+		},
+	}
+
+	commandsSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"description":          "Build/test/lint/run drivers. Canonical keys are build, test, lint, run; other keys must start with x- (faust validate: invalid_command_key).",
+		"patternProperties": map[string]any{
+			"^.+$": map[string]any{
+				"oneOf": []any{
+					map[string]any{"type": "string", "description": "Shorthand for {cmd: <string>}."},
+					commandObject,
+				},
+			},
+		},
+	}
+
+	portProbe := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"port"},
+		"properties": map[string]any{
+			"port": map[string]any{"type": "integer", "minimum": float64(1), "maximum": float64(65535), "description": "Ready when a TCP connect to 127.0.0.1:<port> succeeds."},
+		},
+	}
+	httpProbe := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"url"},
+		"properties": map[string]any{
+			"url":           map[string]any{"type": "string", "description": "Probed with GET."},
+			"expect_status": map[string]any{"type": "array", "description": "Status codes or ranges; defaults to [200-399]."},
+		},
+	}
+	logProbe := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"pattern"},
+		"properties": map[string]any{
+			"pattern": map[string]any{"type": "string", "description": "RE2 pattern; ready when a matching line appears."},
+			"stream":  map[string]any{"type": "string", "enum": []string{"stdout", "stderr"}, "description": "Defaults to stdout."},
+		},
+	}
+
+	servicesSchema := map[string]any{
+		"type": "array",
+		"items": map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"name", "cmd", "readiness"},
+			"properties": map[string]any{
+				"name": map[string]any{"type": "string", "description": "Stable identity; duplicates are service_name_dup."},
+				"cmd":  map[string]any{"type": "string"},
+				"cwd":  map[string]any{"type": "string", "description": "Defaults to \".\". " + varNote},
+				"env":  strMap(varNote),
+				"readiness": map[string]any{
+					"anyOf":       []any{portProbe, httpProbe, logProbe},
+					"description": "Exactly one of port, http, log. The schema requires at least one; exactly-one is faust validate (readiness_missing / readiness_ambiguous, SPEC §3.5).",
+				},
+				"stop": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"properties": map[string]any{
+						"signal":    map[string]any{"type": "string", "description": "Defaults to SIGTERM; faust down then waits and sends SIGKILL."},
+						"timeout_s": map[string]any{"type": "integer", "minimum": float64(0), "description": "Defaults to 10."},
+					},
+					"description": "Defaults to {signal: SIGTERM, timeout_s: 10}. Never targets a process without this service's pidfile and command fingerprint.",
+				},
+			},
+		},
+	}
+
+	boundariesSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"deny_paths": map[string]any{
+				"type":  "array",
+				"items": map[string]any{"type": "string", "description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5)."},
+			},
+			"deny_commands": map[string]any{
+				"type":  "array",
+				"items": map[string]any{"type": "string", "description": "Command-token prefixes matched against whitespace-normalized token sequences; advisory (faust guard)."},
+			},
+		},
+	}
+
+	toolingSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"mcp": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"name", "transport"},
+					"properties": map[string]any{
+						"name":      map[string]any{"type": "string"},
+						"transport": map[string]any{"type": "string", "enum": []string{"stdio", "http"}, "description": "stdio requires command; http requires url (mcp_transport_fields, §3.5)."},
+						"command":   map[string]any{"type": "string"},
+						"args":      map[string]any{"type": "array", "items": map[string]any{"type": "string", "description": varNote}},
+						"url":       map[string]any{"type": "string"},
+						"env_allow": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit variable names passed through; unlisted variables are not passed."},
+					},
+				},
+			},
+			"skills": map[string]any{
+				"type":  "array",
+				"items": map[string]any{"type": "string", "description": "Repo-relative skill documents; must exist inside the repo (containment_violation, §3.5)."},
+			},
+			"subagents": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"name", "path", "description"},
+					"properties": map[string]any{
+						"name":        map[string]any{"type": "string"},
+						"path":        map[string]any{"type": "string", "description": "Repo-relative agent definition; same containment rules as skills."},
+						"description": map[string]any{"type": "string"},
+					},
+				},
+			},
+			"permissions": map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"allow": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"deny":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "A token in both allow and deny is deny_overflow (§3.5)."},
+				},
+			},
+			"model": map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"hint":   map[string]any{"type": "string", "description": "Free-form capability hint, e.g. long-context. Advisory only."},
+					"reason": map[string]any{"type": "string"},
+				},
+			},
+		},
+		"description": "Capability requests. Any field that can activate something needs a fingerprint, a lockfile entry and a grant before it can run.",
+	}
+
+	contextSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"links": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"title", "url"},
+					"properties": map[string]any{
+						"title": map[string]any{"type": "string"},
+						"url":   map[string]any{"type": "string", "description": "Must be http://, https:// or file:// (invalid_link_url)."},
+					},
+				},
+			},
+			"docs": map[string]any{
+				"type":  "array",
+				"items": map[string]any{"type": "string", "description": "Repo-relative paths an agent should read first (containment_violation, §3.5)."},
+			},
+		},
+	}
+
+	return map[string]any{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"title":   "faust.yml",
+		"description": "The contract between a repository and your agent (SPEC §3). Strict decode: unknown fields are errors at every level. " +
+			"The only substitution is ${NAME} from the machine whitelist (SPEC §3.4); the manifest is data, not an expression.",
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"version", "name", "short", "purpose", "path"},
+		"properties": map[string]any{
+			"version":    map[string]any{"type": "integer", "enum": []int{1}, "description": "Manifest schema version; must be 1 (unsupported_version otherwise). Bumped only for a breaking change."},
+			"name":       map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,62}$", "description": "Human-readable identity; unique per machine index."},
+			"short":      map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,15}$", "description": "Stable handle: the primary key of the index, grants and commands. Renaming requires --force and marks grants stale."},
+			"purpose":    map[string]any{"type": "string", "description": "One paragraph, 1-1000 characters: what this repo is for and what an agent must not assume (faust validate enforces the length)."},
+			"path":       map[string]any{"type": "string", "description": "Where the repo lives. \".\" means the directory containing this manifest. " + varNote},
+			"stack":      map[string]any{"type": "array", "items": map[string]any{"type": "string", "description": "Lowercase toolchain tokens (go, node, python, postgres, docker); unknown tokens must be prefixed x- (warning; error under --strict)."}},
+			"commands":   commandsSchema,
+			"services":   servicesSchema,
+			"boundaries": boundariesSchema,
+			"tooling":    toolingSchema,
+			"context":    contextSchema,
+		},
+	}
+}

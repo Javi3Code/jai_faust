@@ -1,0 +1,208 @@
+// Package schema owns the contract document that `faust schema --json`
+// serves (SPEC §4.3): the command tree with flags and read/write class, the
+// exit-code registry, the stable error/violation-code registry, and the JSON
+// Schema of faust.yml. The document is computed from the binary itself: it
+// reads no manifest, needs no repository, spawns no process and makes no
+// network call, so repeated invocations are byte-identical.
+//
+// The JSON Schema must stay honest with internal/manifest's strict decoder:
+// additionalProperties is false at every level, version is enum [1], and
+// commands.<key> is the string-or-object union the decoder implements. Rules
+// a JSON Schema cannot express (SPEC §3.5: exactly-one readiness, uniqueness
+// against the index, containment on disk) stay with faust validate and are
+// named in the registry and in descriptions, not faked in the schema.
+package schema
+
+// Document is the data payload of the schema envelope.
+type Document struct {
+	ManifestVersion int            `json:"manifest_version"`
+	Commands        []Command      `json:"commands"`
+	GlobalFlags     []GlobalFlag   `json:"global_flags"`
+	ExitCodes       []ExitCode     `json:"exit_codes"`
+	ErrorCodes      ErrorCodes     `json:"error_codes"`
+	ManifestSchema  map[string]any `json:"manifest_schema"`
+}
+
+// Command is one entry of the SPEC §4.3 tree. Class is "read" or "write".
+type Command struct {
+	Name        string   `json:"name"`
+	Class       string   `json:"class"`
+	Flags       []string `json:"flags"`
+	Description string   `json:"description"`
+}
+
+// GlobalFlag is one SPEC §4.1 flag accepted by every command.
+type GlobalFlag struct {
+	Flag        string `json:"flag"`
+	AppliesTo   string `json:"applies_to"`
+	Description string `json:"description"`
+}
+
+// ExitCode is one entry of the SPEC §4.4 registry. Codes never change meaning
+// inside a major version and none is ever added inside 0-5.
+type ExitCode struct {
+	Code    int    `json:"code"`
+	Name    string `json:"name"`
+	Meaning string `json:"meaning"`
+}
+
+// ErrorCodes is the stable code registry: envelope codes (error.code of the
+// faust/v1 envelope, SPEC §4.2/§4.4) and violation codes as implemented by
+// internal/validate and internal/manifest (SPEC §3.5 plus the decode and
+// whitelist additions).
+type ErrorCodes struct {
+	Envelope   map[string]string `json:"envelope"`
+	Violations map[string]string `json:"violations"`
+}
+
+// Build returns the whole contract document. Deterministic: maps marshal
+// with sorted keys and every slice is in contract order.
+func Build() Document {
+	return Document{
+		ManifestVersion: 1,
+		Commands:        commandTree(),
+		GlobalFlags:     globalFlags(),
+		ExitCodes:       exitCodes(),
+		ErrorCodes: ErrorCodes{
+			Envelope:   envelopeCodes(),
+			Violations: violationCodes(),
+		},
+		ManifestSchema: manifestSchema(),
+	}
+}
+
+func commandTree() []Command {
+	return []Command{
+		{Name: "validate", Class: "read",
+			Flags:       []string{"--strict", "--json"},
+			Description: "check faust.yml against the contract; exit 0 ok, 2 config_invalid, 3 not_found; read-only, repeat is identical"},
+		{Name: "schema", Class: "read",
+			Flags:       []string{"--json"},
+			Description: "serve the contract itself as JSON: command tree, exit-code and error-code registries, and the JSON Schema of faust.yml; reads no manifest, spawns nothing, byte-identical on repeat; without --json exits 1 (usage)"},
+		{Name: "ls", Class: "read",
+			Flags:       []string{"--json", "--all", "--stale", "--short"},
+			Description: "list the contract surfaces of faust.yml"},
+		{Name: "show", Class: "read",
+			Flags:       []string{"--json", "--field <path>", "--section <name>", "--agents-md"},
+			Description: "render faust.yml (text, --json, or the AGENTS.md delivery block); --agents-md and --json are mutually exclusive (exit 1)"},
+		{Name: "init", Class: "write",
+			Flags:       []string{"--name", "--short", "--purpose", "--path", "--stack", "--print", "--force", "--json", "--dry-run", "--agents-md"},
+			Description: "create faust.yml (and optionally the AGENTS.md block); atomic temp+validate+rename, idempotent, byte-identical on re-run with identical inputs"},
+		{Name: "add", Class: "write",
+			Flags:       []string{"--json", "--dry-run"},
+			Description: "add an entry to the manifest; an entry identical to an existing one is a no-op (changed:false, exit 0)"},
+		{Name: "edit", Class: "write",
+			Flags:       []string{"--json", "--force", "--dry-run"},
+			Description: "edit a manifest key with --set k=v / --unset k; --unset of an absent key is not_found (exit 3) and writes nothing"},
+		{Name: "rm", Class: "write",
+			Flags:       []string{"--yes", "--if-exists", "--json", "--dry-run"},
+			Description: "remove an entry; a second identical call exits 3 with no write, or 0 with --if-exists; never deletes the manifest without --yes"},
+		{Name: "scan", Class: "write",
+			Flags:       []string{"--root", "--depth", "--prune", "--json", "--dry-run"},
+			Description: "rebuild the disposable machine-wide index (a cache, never the source of truth); sorted by short, no timestamps, byte-identical on re-run"},
+		{Name: "up", Class: "write",
+			Flags:       []string{"--all", "--timeout", "--follow", "--json", "--dry-run"},
+			Description: "start declared services behind grants; a matching running service is left alone, an ungranted capability exits 5 with no spawn"},
+		{Name: "down", Class: "write",
+			Flags:       []string{"--all", "--signal", "--timeout", "--json", "--dry-run"},
+			Description: "stop running services; stopping an already-stopped service exits 0 with changed:false"},
+		{Name: "status", Class: "read",
+			Flags:       []string{"--json", "--watch <dur>", "--service <name>"},
+			Description: "show service status; read-only"},
+		{Name: "guard", Class: "read",
+			Flags:       []string{"--stage pre-commit|pre-push", "--stdin", "--paths", "--json"},
+			Description: "advisory boundary check (deny_paths, deny_commands by normalized token prefix); same input, same verdict"},
+		{Name: "suite plan", Class: "read",
+			Flags:       []string{"--json", "--lock <path>"},
+			Description: "deterministic diff of declared vs granted vs locked capabilities"},
+		{Name: "suite apply", Class: "write",
+			Flags:       []string{"--yes", "--json", "--dry-run"},
+			Description: "apply a capability plan; applying an already-applied plan writes nothing (changed:false, exit 0)"},
+		{Name: "suite check", Class: "read",
+			Flags:       []string{"--json", "--lock <path>"},
+			Description: "check the lockfile; exit 2 on lock drift, 5 on a missing grant"},
+		{Name: "suite lock", Class: "write",
+			Flags:       []string{"--update", "--json", "--dry-run"},
+			Description: "regenerate the lockfile; sorted and timestamp-free, byte-identical from unchanged inputs"},
+		{Name: "grant", Class: "write",
+			Flags:       []string{"--list", "--allow <cap>", "--revoke <cap>", "--all", "--json", "--dry-run"},
+			Description: "manage machine grants in ~/.config/faust/grants.yml (0600, never committed); the repo requests, the machine grants; granting an already-granted capability is a no-op"},
+		{Name: "mcp", Class: "read",
+			Flags:       []string{"--list", "--serve", "--json"},
+			Description: "list or serve capabilities over MCP; --list is read-only, --serve is a long-lived stdio server that mutates nothing and exits 5 for an ungranted server"},
+	}
+}
+
+func globalFlags() []GlobalFlag {
+	return []GlobalFlag{
+		{Flag: "--json", AppliesTo: "all commands", Description: "stdout becomes exactly one faust/v1 JSON envelope; no banner, no color, nothing else on stdout; logs go to stderr"},
+		{Flag: "--dry-run", AppliesTo: "all commands", Description: "no state change; print the effect that would apply; a documented no-op on read-only commands"},
+		{Flag: "--manifest <path>", AppliesTo: "all", Description: "manifest location (default ./faust.yml)"},
+		{Flag: "--index <path>", AppliesTo: "read commands", Description: "index location"},
+		{Flag: "--config <path>", AppliesTo: "all", Description: "machine config location"},
+		{Flag: "--state <path>", AppliesTo: "runtime commands", Description: "state directory"},
+		{Flag: "--no-color", AppliesTo: "all", Description: "disable ANSI; implied by --json and by a non-TTY stdout"},
+		{Flag: "-q, --quiet", AppliesTo: "all", Description: "suppress human progress on stderr"},
+		{Flag: "-v, --verbose", AppliesTo: "all", Description: "extra diagnostics on stderr; never on stdout"},
+		{Flag: "--version, --help", AppliesTo: "all", Description: "print and exit 0"},
+	}
+}
+
+func exitCodes() []ExitCode {
+	return []ExitCode{
+		{Code: 0, Name: "ok", Meaning: "Success, including a converged no-op."},
+		{Code: 1, Name: "usage", Meaning: "Bad invocation: unknown command or flag, missing required argument, conflicting flags."},
+		{Code: 2, Name: "config_invalid", Meaning: "Manifest, machine config, index or lockfile is invalid or drifted."},
+		{Code: 3, Name: "not_found", Meaning: "The addressed object does not exist."},
+		{Code: 4, Name: "external_failure", Meaning: "A tool faust invoked failed or timed out: sh, a child service, a probe target."},
+		{Code: 5, Name: "capability_not_granted", Meaning: "The operation requires a capability the machine has not granted."},
+	}
+}
+
+func envelopeCodes() map[string]string {
+	return map[string]string{
+		"usage":                  "Bad invocation; exit 1. Never retryable.",
+		"config_invalid":         "Manifest, machine config, index or lockfile is invalid or drifted; exit 2. Never retryable.",
+		"not_found":              "The addressed object does not exist; exit 3.",
+		"external_failure":       "An invoked tool failed or timed out; exit 4. Retryable only while the failure is transient.",
+		"capability_not_granted": "The operation requires a capability the machine has not granted; exit 5. Never retryable without a grant.",
+		"internal":               "An unexpected faust defect; report it.",
+	}
+}
+
+// violationCodes is the stable registry of codes faust validate reports
+// (SPEC §3.5 codes as implemented, plus the decode and §3.4 whitelist
+// additions). Uniqueness codes that need the machine index
+// (name_not_unique, short_not_unique, short_changed) belong to commands that
+// consume the index and are not emitted by this build's validate.
+func violationCodes() map[string]string {
+	return map[string]string{
+		"decode_error":             "Manifest YAML syntax or type error at decode time.",
+		"unknown_field":            "Strict decode rejects an unknown key at every level (§3.5): a typo must not silently drop a boundary.",
+		"unsupported_version":      "version is not 1 (§3.5).",
+		"symlinked_manifest":       "faust.yml is a symlink; the manifest must be a regular file inside the repo (§3.5).",
+		"config_invalid":           "Machine config (~/.config/faust/config.yml) is unreadable or malformed.",
+		"missing_field":            "A required field is absent.",
+		"invalid_name":             "name does not match ^[a-z0-9][a-z0-9._-]{1,62}$.",
+		"invalid_short":            "short does not match ^[a-z0-9][a-z0-9-]{0,15}$.",
+		"invalid_purpose":          "purpose is not 1-1000 characters.",
+		"env_var_invalid":          "${VAR} is malformed or outside the machine whitelist env_allowed (SPEC §3.4): only ${NAME}, no $NAME, no defaults, no substitution.",
+		"path_missing":             "path does not exist after interpolation (§3.5).",
+		"path_not_dir":             "path exists but is not a directory (§3.5).",
+		"path_not_repo_root":       "path does not contain .git, go.mod, or the manifest (§3.5).",
+		"invalid_command_key":      "commands key is not build/test/lint/run and does not start with x-.",
+		"invalid_enum":             "An enum field (stdin_mode, readiness stream) holds a value outside its enumeration.",
+		"invalid_max_output_bytes": "max_output_bytes is below the 1024 minimum.",
+		"invalid_port":             "readiness port is outside 1-65535.",
+		"service_name_dup":         "Two services share a name (§3.5).",
+		"readiness_missing":        "A service declares none of port, http, log (§3.5).",
+		"readiness_ambiguous":      "A service declares more than one readiness probe (§3.5): exactly one.",
+		"mcp_name_dup":             "Two MCP servers share a name (§3.5).",
+		"mcp_transport_fields":     "stdio without command, http without url, or url on a stdio entry (§3.5).",
+		"deny_path_absolute":       "A deny_paths entry is absolute; boundary globs are repo-relative by construction (§3.5).",
+		"deny_path_escape":         "A deny_paths entry contains .. or resolves outside the repo root (§3.5).",
+		"deny_overflow":            "A token appears in both permissions.allow and permissions.deny (§3.5).",
+		"containment_violation":    "A skills/subagents/context.docs path is absolute, escapes the repo, resolves outside via symlink, or does not exist (§3.5).",
+		"invalid_link_url":         "A context link url is not http://, https:// or file://.",
+	}
+}

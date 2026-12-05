@@ -59,25 +59,25 @@ type validateData struct {
 }
 
 type flags struct {
-	JSON      bool
-	DryRun    bool
-	NoColor   bool
-	Quiet     bool
-	Verbose   bool
-	Strict    bool
-	Help      bool
-	Version   bool
-	AgentsMD  bool
-	Manifest  string
-	Config    string
-	Index     string
-	State     string
+	JSON     bool
+	DryRun   bool
+	NoColor  bool
+	Quiet    bool
+	Verbose  bool
+	Strict   bool
+	Help     bool
+	Version  bool
+	AgentsMD bool
+	Manifest string
+	Config   string
+	Index    string
+	State    string
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
 // build exit 1 (usage) rather than pretending to work.
 var contractCommands = map[string]bool{
-	"schema": true, "ls": true, "show": true, "init": true, "add": true,
+	"ls": true, "show": true, "init": true, "add": true,
 	"edit": true, "rm": true, "scan": true, "up": true, "down": true,
 	"status": true, "guard": true, "suite": true, "grant": true, "mcp": true,
 }
@@ -89,7 +89,7 @@ Usage:
 
 Commands:
   validate [path]              check faust.yml against the contract (exit 0/2/3)
-  schema                       emit the contract as JSON (--json mandatory)
+  schema                       serve the contract as JSON: command tree, exit/error codes, faust.yml schema (--json mandatory)
   ls                           list the contract surfaces of faust.yml
   show [path]                  render faust.yml (text, --json, or --agents-md)
   init                         create a manifest in this repository
@@ -120,7 +120,7 @@ Global flags:
 
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-validate, ls and show are implemented in this build; other commands exit 1 (usage).
+validate, ls, show and schema are implemented in this build; other commands exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
@@ -149,6 +149,14 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
 		}
 		return runValidate(f, positional[1:], stdout)
+	case "schema":
+		if len(positional) > 1 {
+			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		if !f.JSON {
+			return usageError(prog, f, "schema requires --json: the contract is served as one JSON document", cmdName, stdout, stderr)
+		}
+		return runSchema(stdout)
 	case "ls":
 		if len(positional) > 1 {
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
