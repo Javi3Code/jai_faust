@@ -109,6 +109,11 @@ type flags struct {
 	GuardStage string
 	GuardStdin bool
 	GuardPaths bool
+
+	// suite-only flags (rejected by every other command)
+	SuiteLock   string // --lock <path> (plan/check/lock/apply)
+	SuiteUpdate bool   // --update (lock)
+	SuiteYes    bool   // --yes (apply)
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
@@ -138,7 +143,7 @@ Commands:
   down [service...]            stop running services
   status                       show service status
   guard                        check boundaries (advisory)
-  suite plan|apply|check|lock  capability plan/apply/check/lock
+  suite plan|apply|check|lock  capability plan/apply/check/lock (v3 expander)
   grant                        manage machine grants
   mcp                          list or serve capabilities over MCP
 
@@ -190,9 +195,14 @@ Guard flags:
   --paths            read file paths from stdin (one per line), check against deny_paths
   --stage <stage>    shorthand: pre-commit auto-selects --paths, pre-push auto-selects --stdin
 
+Suite flags (suite plan|apply|check|lock):
+  --lock <path>      lockfile location (default faust.lock at the repository root)
+  --update           lock: regenerate the lockfile (same semantics as plain lock: it is a pure function of the manifest)
+  --yes              apply: required to record resolutions (or use --dry-run to preview)
+
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime, no grants yet), and guard (advisory boundary check). Other commands exit 1 (usage).
+validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime, no grants yet), guard (advisory boundary check), and suite plan|check|lock|apply (v3 expander). Other commands exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
@@ -271,6 +281,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
 		}
 		return runGuard(f, prog, stdout, stderr)
+	case "suite":
+		return runSuite(f, prog, stdout, stderr, positional)
 	case "help":
 		fmt.Fprint(stdout, helpText)
 		return 0
@@ -288,7 +300,7 @@ var valueFlagNames = map[string]bool{
 	"--name": true, "--short": true, "--purpose": true, "--path": true, "--stack": true,
 	"--root": true, "--depth": true, "--set": true, "--unset": true,
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
-	"--stage": true,
+	"--stage": true, "--lock": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -314,6 +326,34 @@ func commandToken(args []string) string {
 	return ""
 }
 
+// suiteSubcommand returns the positional token right after "suite" (the
+// subcommand), so subcommand-scoped flags (--update for lock, --yes for
+// apply) can be accepted only by the command that owns them. Returns "" when
+// there is no suite subcommand in argv.
+func suiteSubcommand(args []string) string {
+	seenSuite := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return ""
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			if valueFlagNames[a] {
+				i++
+			}
+			continue
+		}
+		if !seenSuite {
+			if a == "suite" {
+				seenSuite = true
+			}
+			continue
+		}
+		return a
+	}
+	return ""
+}
+
 // parseFlags parses argv. Init-only flags (--name, --short, --purpose, --path,
 // --stack, --print, --force) are accepted only when the command is init;
 // every other command rejects them as unknown flags (usage, exit 1), so a
@@ -329,6 +369,8 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	downCmd := cmdName == "down"
 	statusCmd := cmdName == "status"
 	guardCmd := cmdName == "guard"
+	suiteCmd := cmdName == "suite"
+	suiteSub := suiteSubcommand(args)
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
 		"--config":   &f.Config,
@@ -337,6 +379,9 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	}
 	if guardCmd {
 		valueFlags["--stage"] = &f.GuardStage
+	}
+	if suiteCmd {
+		valueFlags["--lock"] = &f.SuiteLock
 	}
 	if upCmd || downCmd {
 		valueFlags["--timeout"] = &f.RtTimeoutStr
@@ -398,10 +443,28 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				i++
 				f.EditUnset = append(f.EditUnset, args[i])
 			case "--yes":
-				if !rmCmd {
+				if rmCmd {
+					f.RmYes = true
+				} else if suiteCmd && suiteSub == "apply" {
+					f.SuiteYes = true
+				} else {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
-				f.RmYes = true
+			case "--update":
+				if !(suiteCmd && suiteSub == "lock") {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.SuiteUpdate = true
+			case "--lock":
+				if !suiteCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				// handled via valueFlags above; unreachable
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.SuiteLock = args[i]
 			case "--if-exists":
 				if !rmCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)

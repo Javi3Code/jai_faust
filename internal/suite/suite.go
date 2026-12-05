@@ -1,0 +1,582 @@
+// Package suite resolves capabilities from a manifest and diffs them against
+// faust.lock (SPEC §4.3, §5.1, §7 v3). It imports manifest and atomicfs only.
+//
+// A capability is one declared thing the repo wants enabled: a service, an MCP
+// server, a skill, a subagent, a permission token set, or the model hint. Each
+// gets a stable id (<type>/<name>, SPEC §5.4) and a fingerprint: sha256 of the
+// canonical JSON encoding of its document (deterministic across runs and
+// machines — v3 criterion 5). T37 (grant) consumes these fingerprints; T38
+// (mcp) exposes the granted ones as tools.
+//
+// The lockfile (faust.lock) stores version, short and the resolved
+// capabilities sorted by id, each with its fingerprint and document. It has no
+// timestamps: regenerating from an unchanged manifest is byte-identical
+// (SPEC §4.3 lock row, invariant 5).
+package suite
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/Javi3Code/faust/internal/atomicfs"
+	"github.com/Javi3Code/faust/internal/manifest"
+)
+
+// FileName is the lockfile name at the repository root (SPEC §1.3).
+const FileName = "faust.lock"
+
+// ── capability ─────────────────────────────────────────────────────────────
+
+// Capability is one declared capability with its resolved identity.
+type Capability struct {
+	ID          string           `json:"id"`
+	Type        string           `json:"type"`
+	Name        string           `json:"name"`
+	Fingerprint string           `json:"fingerprint"`
+	Doc         map[string]any   `json:"doc"`
+}
+
+// Fingerprint hashes the canonical document: sha256 over the JSON encoding
+// (map keys sorted by encoding/json), prefixed "sha256:". Deterministic across
+// runs, machines and restarts.
+func Fingerprint(doc map[string]any) string {
+	b, err := json.Marshal(doc)
+	if err != nil {
+		// Doc values are JSON-serialisable by construction; unreachable.
+		panic("suite: non-serialisable capability doc")
+	}
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// Resolve returns every capability the manifest declares, sorted by id. The
+// repo root is used to hash skill and subagent file content (§5.3: content
+// changes produce new fingerprints). An unreadable file yields an empty
+// content hash rather than an error: validate already gates containment, and
+// the fingerprint stays deterministic either way.
+func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
+	var caps []Capability
+
+	add := func(id, typ, name string, doc map[string]any) {
+		caps = append(caps, Capability{
+			ID: id, Type: typ, Name: name,
+			Fingerprint: Fingerprint(doc), Doc: doc,
+		})
+	}
+
+	// services/<name>
+	for _, svc := range m.Services {
+		add("services/"+svc.Name, "services", svc.Name, map[string]any{
+			"type":      "services",
+			"name":      svc.Name,
+			"cmd":       svc.Cmd,
+			"cwd":       svc.Cwd,
+			"env":       svc.Env,
+			"readiness": readinessDoc(svc.Readiness),
+			"stop":      stopDoc(svc.Stop),
+		})
+	}
+
+	if t := m.Tooling; t != nil {
+		// mcp/<name> (§5.4 identity fields: transport, command, args, url,
+		// env_allow)
+		for _, srv := range t.MCP {
+			doc := map[string]any{"type": "mcp", "name": srv.Name, "transport": srv.Transport}
+			if srv.Transport == "stdio" {
+				doc["command"] = srv.Command
+				doc["args"] = srv.Args
+			} else {
+				doc["url"] = srv.URL
+			}
+			doc["env_allow"] = srv.EnvAllow
+			add("mcp/"+srv.Name, "mcp", srv.Name, doc)
+		}
+
+		// skills/<path>: fingerprint covers the file content (§5.1, §5.3).
+		for _, sk := range t.Skills {
+			add("skills/"+sk, "skills", sk, map[string]any{
+				"type":          "skills",
+				"path":          sk,
+				"content_hash":  contentHash(repoRoot, sk),
+			})
+		}
+
+		// subagents/<name>
+		for _, sa := range t.Subagents {
+			add("subagents/"+sa.Name, "subagents", sa.Name, map[string]any{
+				"type":         "subagents",
+				"name":         sa.Name,
+				"path":         sa.Path,
+				"description":  sa.Description,
+				"content_hash": contentHash(repoRoot, sa.Path),
+			})
+		}
+
+		// permissions/allow and permissions/deny (§5.4: "permissions.allow").
+		if p := t.Permissions; p != nil {
+			if len(p.Allow) > 0 {
+				add("permissions/allow", "permissions", "allow", map[string]any{
+					"type": "permissions", "tokens": sortedCopy(p.Allow),
+				})
+			}
+			if len(p.Deny) > 0 {
+				add("permissions/deny", "permissions", "deny", map[string]any{
+					"type": "permissions", "tokens": sortedCopy(p.Deny),
+				})
+			}
+		}
+
+		// model (§5.1 capability_type includes model).
+		if mo := t.Model; mo != nil {
+			add("model", "model", "model", map[string]any{
+				"type": "model", "hint": mo.Hint, "reason": mo.Reason,
+			})
+		}
+	}
+
+	sort.Slice(caps, func(i, j int) bool { return caps[i].ID < caps[j].ID })
+	return caps
+}
+
+func contentHash(repoRoot, rel string) string {
+	data, err := os.ReadFile(filepath.Join(repoRoot, rel))
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func readinessDoc(r manifest.Readiness) map[string]any {
+	d := map[string]any{}
+	if r.Port != nil {
+		d["port"] = *r.Port
+	}
+	if r.HTTP != nil {
+		d["http"] = map[string]any{"url": r.HTTP.URL, "expect_status": r.HTTP.ExpectStatus}
+	}
+	if r.Log != nil {
+		d["log"] = map[string]any{"pattern": r.Log.Pattern, "stream": r.Log.Stream}
+	}
+	return d
+}
+
+func stopDoc(s *manifest.Stop) map[string]any {
+	if s == nil {
+		return map[string]any{}
+	}
+	d := map[string]any{}
+	if s.Signal != "" {
+		d["signal"] = s.Signal
+	}
+	if s.TimeoutS != nil {
+		d["timeout_s"] = *s.TimeoutS
+	}
+	return d
+}
+
+func sortedCopy(s []string) []string {
+	out := append([]string(nil), s...)
+	sort.Strings(out)
+	return out
+}
+
+// ── lockfile ───────────────────────────────────────────────────────────────
+
+// LockEntry is one locked capability: identity + fingerprint + document. The
+// document lets `check` name the changed field when fingerprints differ
+// (§5.3: "names the changed field").
+type LockEntry struct {
+	ID          string         `yaml:"id"`
+	Type        string         `yaml:"type"`
+	Name        string         `yaml:"name"`
+	Fingerprint string         `yaml:"fingerprint"`
+	Doc         map[string]any `yaml:"doc"`
+}
+
+// Lockfile is faust.lock: version, short, capabilities sorted by id. No
+// timestamps anywhere (SPEC §4.3, invariant 5).
+type Lockfile struct {
+	Version      int         `yaml:"version"`
+	Short        string      `yaml:"short"`
+	Capabilities []LockEntry `yaml:"capabilities"`
+}
+
+// Marshal renders the lockfile deterministically: yaml.v3 sorts mapping keys,
+// struct fields marshal in declaration order, and capabilities are sorted by
+// id here, so unchanged inputs produce byte-identical bytes.
+func (lf *Lockfile) Marshal() ([]byte, error) {
+	entries := make([]LockEntry, len(lf.Capabilities))
+	copy(entries, lf.Capabilities)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	out := &Lockfile{Version: lf.Version, Short: lf.Short, Capabilities: entries}
+	return yaml.Marshal(out)
+}
+
+// ReadLock parses faust.lock with strict decoding: unknown fields and wrong
+// versions are errors (the lockfile is config: exit 2, config_invalid).
+func ReadLock(path string) (*Lockfile, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var lf Lockfile
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&lf); err != nil {
+		return nil, fmt.Errorf("cannot parse %s: %w", filepath.Base(path), err)
+	}
+	if lf.Version != 1 {
+		return nil, fmt.Errorf("%s: unsupported lockfile version %d (want 1)", filepath.Base(path), lf.Version)
+	}
+	for _, e := range lf.Capabilities {
+		if e.ID == "" || e.Fingerprint == "" {
+			return nil, fmt.Errorf("%s: capability entry missing id or fingerprint", filepath.Base(path))
+		}
+	}
+	return &lf, nil
+}
+
+// WriteLock atomically persists the lockfile (invariant 3): temp + fsync +
+// re-read/validate + rename, serialized by the per-path advisory lock.
+func WriteLock(path string, lf *Lockfile) error {
+	data, err := lf.Marshal()
+	if err != nil {
+		return err
+	}
+	return atomicfs.Write(path, data, 0o644, func(staged string) error {
+		stagedLF, serr := ReadLock(staged)
+		if serr != nil {
+			return serr
+		}
+		if len(stagedLF.Capabilities) != len(lf.Capabilities) {
+			return fmt.Errorf("staged lockfile has %d entries, want %d",
+				len(stagedLF.Capabilities), len(lf.Capabilities))
+		}
+		return nil
+	})
+}
+
+// ── plan ───────────────────────────────────────────────────────────────────
+
+// State is one capability's position in the diff.
+type State string
+
+const (
+	StateAdded     State = "added"     // declared, not locked
+	StateChanged   State = "changed"   // locked, fingerprint differs
+	StateRemoved   State = "removed"   // locked, no longer declared
+	StateUnchanged State = "unchanged" // locked and matching
+)
+
+// Diff is one entry of the plan: the capability id, its state, and (for
+// changed) the document fields that differ.
+type Diff struct {
+	ID          string   `json:"id"`
+	Type        string   `json:"type"`
+	Name        string   `json:"name"`
+	State       State    `json:"state"`
+	Fingerprint string   `json:"fingerprint"`
+	Fields      []string `json:"fields,omitempty"` // changed doc fields (§5.3)
+}
+
+// Plan is the full diff result. Capabilities is sorted by id; the whole
+// document is a pure function of (manifest, lockfile) with no map iteration
+// leaking (v3 criterion 5).
+type Plan struct {
+	ManifestPath string  `json:"manifest_path"`
+	LockPath     string  `json:"lock_path"`
+	HasLock      bool    `json:"lock_exists"`
+	Capabilities []Diff  `json:"capabilities"`
+	Added        int     `json:"added"`
+	Changed      int     `json:"changed"`
+	Removed      int     `json:"removed"`
+	Unchanged    int     `json:"unchanged"`
+}
+
+// Pending is true when the plan has anything to act on: on an untouched repo
+// every declared capability is an add; on an applied repo there is nothing
+// pending and text output is empty (v3 criterion 1).
+func (p *Plan) Pending() bool {
+	return p.Added > 0 || p.Changed > 0 || p.Removed > 0
+}
+
+// Plan computes the deterministic diff between declared capabilities and the
+// lockfile. A missing lockfile is not an error: every declared capability is
+// an add (v3 criterion 1). A malformed lockfile is an error (config_invalid).
+func Compute(m *manifest.Manifest, repoRoot, manifestPath, lockPath string) (*Plan, error) {
+	declared := Resolve(m, repoRoot)
+	declMap := map[string]Capability{}
+	for _, c := range declared {
+		declMap[c.ID] = c
+	}
+
+	p := &Plan{ManifestPath: manifestPath, LockPath: lockPath, Capabilities: []Diff{}}
+
+	lf, err := ReadLock(lockPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			for _, c := range declared {
+				p.Capabilities = append(p.Capabilities, Diff{
+					ID: c.ID, Type: c.Type, Name: c.Name,
+					State: StateAdded, Fingerprint: c.Fingerprint,
+				})
+				p.Added++
+			}
+			return p, nil
+		}
+		return nil, err // malformed lockfile: config_invalid
+	}
+	p.HasLock = true
+
+	lockMap := map[string]LockEntry{}
+	for _, e := range lf.Capabilities {
+		lockMap[e.ID] = e
+	}
+
+	for _, c := range declared {
+		e, ok := lockMap[c.ID]
+		switch {
+		case !ok:
+			p.Capabilities = append(p.Capabilities, Diff{
+				ID: c.ID, Type: c.Type, Name: c.Name,
+				State: StateAdded, Fingerprint: c.Fingerprint,
+			})
+			p.Added++
+		case e.Fingerprint != c.Fingerprint:
+			fields := diffFields(e.Doc, c.Doc)
+			p.Capabilities = append(p.Capabilities, Diff{
+				ID: c.ID, Type: c.Type, Name: c.Name,
+				State: StateChanged, Fingerprint: c.Fingerprint, Fields: fields,
+			})
+			p.Changed++
+		default:
+			p.Capabilities = append(p.Capabilities, Diff{
+				ID: c.ID, Type: c.Type, Name: c.Name,
+				State: StateUnchanged, Fingerprint: c.Fingerprint,
+			})
+			p.Unchanged++
+		}
+	}
+	// Locked entries the manifest no longer declares (§5.3 row 3 is a warning
+	// for grants; for the lockfile it is drift).
+	for id, e := range lockMap {
+		if _, ok := declMap[id]; !ok {
+			p.Capabilities = append(p.Capabilities, Diff{
+				ID: e.ID, Type: e.Type, Name: e.Name,
+				State: StateRemoved, Fingerprint: e.Fingerprint,
+			})
+			p.Removed++
+		}
+	}
+	sort.Slice(p.Capabilities, func(i, j int) bool {
+		return p.Capabilities[i].ID < p.Capabilities[j].ID
+	})
+	return p, nil
+}
+
+// diffFields names the top-level document keys whose values differ (sorted).
+func diffFields(old, updated map[string]any) []string {
+	var fields []string
+	for k, nv := range updated {
+		ov, ok := old[k]
+		if !ok || !jsonEqual(ov, nv) {
+			fields = append(fields, k)
+		}
+	}
+	for k := range old {
+		if _, ok := updated[k]; !ok {
+			fields = append(fields, k)
+		}
+	}
+	sort.Strings(fields)
+	return fields
+}
+
+func jsonEqual(a, b any) bool {
+	ab, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return bytes.Equal(ab, bb)
+}
+
+// ── lock command ───────────────────────────────────────────────────────────
+
+// LockResult reports what `suite lock` did.
+type LockResult struct {
+	LockPath string `json:"lock_path"`
+	Changed  bool   `json:"changed"`  // lockfile bytes differ from disk before
+	Wrote    bool   `json:"wrote"`    // false under --dry-run
+	Count    int    `json:"capabilities"`
+}
+
+// Lock regenerates faust.lock from the manifest. It is idempotent: when the
+// existing file is already byte-identical to the regeneration, nothing is
+// written and Changed is false (invariant 5).
+func Lock(m *manifest.Manifest, repoRoot, lockPath string, dryRun bool) (*LockResult, error) {
+	caps := Resolve(m, repoRoot)
+	lf := &Lockfile{Version: 1, Short: m.Short, Capabilities: lockEntriesOf(caps)}
+
+	before, readErr := os.ReadFile(lockPath)
+	data, err := lf.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	changed := readErr != nil || !bytes.Equal(before, data)
+
+	res := &LockResult{LockPath: lockPath, Changed: changed, Count: len(caps)}
+	if !changed || dryRun {
+		return res, nil
+	}
+	if err := WriteLock(lockPath, lf); err != nil {
+		return nil, err
+	}
+	res.Wrote = true
+	return res, nil
+}
+
+func lockEntriesOf(caps []Capability) []LockEntry {
+	entries := make([]LockEntry, 0, len(caps))
+	for _, c := range caps {
+		entries = append(entries, LockEntry{
+			ID: c.ID, Type: c.Type, Name: c.Name,
+			Fingerprint: c.Fingerprint, Doc: c.Doc,
+		})
+	}
+	return entries
+}
+
+// ── apply ──────────────────────────────────────────────────────────────────
+
+// Resolution is the local record `suite apply` writes into the state dir:
+// which capabilities of this repo are resolved, pinned by manifest hash and
+// capability fingerprints. It records, never executes (SPEC §5.4), and
+// carries no timestamp so the record is deterministic.
+type Resolution struct {
+	Version        int              `json:"version"`
+	Short          string           `json:"short"`
+	ManifestHash   string           `json:"manifest_hash"`
+	Capabilities   []ResolvedCap    `json:"capabilities"`
+}
+
+// ResolvedCap is one recorded capability.
+type ResolvedCap struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// ApplyResult reports what `suite apply` did.
+type ApplyResult struct {
+	LockPath    string `json:"lock_path"`
+	ResolutionPath string `json:"resolution_path"`
+	Changed     bool   `json:"changed"`
+	Wrote       bool   `json:"wrote"` // false under --dry-run
+	Count       int    `json:"capabilities"`
+}
+
+// ApplyError is a refusal: code is the envelope code, exit the exit code.
+type ApplyError struct {
+	Exit int
+	Code string
+	Msg  string
+}
+
+func (e *ApplyError) Error() string { return e.Msg }
+
+// Apply records the locked resolutions locally. Refusals (§5.3: "suite apply
+// refuses until suite lock"): missing lockfile or a drifted lockfile both
+// exit 2. Without --yes (and without --dry-run) it is a usage error, exit 1.
+// Idempotent: an identical resolution already on disk means no write,
+// changed:false, exit 0.
+func Apply(m *manifest.Manifest, repoRoot, lockPath, stateDir string, manifestHash string, yes, dryRun bool) (*ApplyResult, error) {
+	if !yes && !dryRun {
+		return nil, &ApplyError{Exit: 1, Code: "usage", Msg: "suite apply requires --yes (or --dry-run to preview)"}
+	}
+
+	lf, err := ReadLock(lockPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, &ApplyError{Exit: 2, Code: "config_invalid",
+				Msg: "faust.lock not found; run faust suite lock first"}
+		}
+		return nil, &ApplyError{Exit: 2, Code: "config_invalid",
+			Msg: "cannot read lockfile: " + err.Error()}
+	}
+
+	// Stale plan check: the lock must match the manifest exactly.
+	declared := Resolve(m, repoRoot)
+	declMap := map[string]Capability{}
+	for _, c := range declared {
+		declMap[c.ID] = c
+	}
+	lockMap := map[string]LockEntry{}
+	for _, e := range lf.Capabilities {
+		lockMap[e.ID] = e
+	}
+	for id, dc := range declMap {
+		e, ok := lockMap[id]
+		if !ok || e.Fingerprint != dc.Fingerprint {
+			return nil, &ApplyError{Exit: 2, Code: "config_invalid",
+				Msg: "plan is stale: " + id + " is not locked as declared; run faust suite lock"}
+		}
+	}
+	for id := range lockMap {
+		if _, ok := declMap[id]; !ok {
+			return nil, &ApplyError{Exit: 2, Code: "config_invalid",
+				Msg: "plan is stale: " + id + " is locked but no longer declared; run faust suite lock"}
+		}
+	}
+
+	res := &Resolution{Version: 1, Short: m.Short, ManifestHash: manifestHash}
+	for _, c := range declared {
+		res.Capabilities = append(res.Capabilities, ResolvedCap{
+			ID: c.ID, Type: c.Type, Name: c.Name, Fingerprint: c.Fingerprint,
+		})
+	}
+	data, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return nil, &ApplyError{Exit: 4, Code: "internal", Msg: "cannot encode resolution: " + err.Error()}
+	}
+	data = append(data, '\n')
+
+	resDir := filepath.Join(stateDir, "resolutions")
+	resFile := filepath.Join(resDir, m.Short+".json")
+
+	out := &ApplyResult{
+		LockPath:       lockPath,
+		ResolutionPath: resFile,
+		Count:          len(declared),
+	}
+
+	before, _ := os.ReadFile(resFile)
+	out.Changed = !bytes.Equal(before, data)
+	if !out.Changed || dryRun {
+		return out, nil
+	}
+	if err := os.MkdirAll(resDir, 0o755); err != nil {
+		return nil, &ApplyError{Exit: 4, Code: "external_failure",
+			Msg: "cannot create " + resDir + ": " + err.Error()}
+	}
+	if err := atomicfs.Write(resFile, data, 0o644, func(staged string) error {
+		var check Resolution
+		b, rerr := os.ReadFile(staged)
+		if rerr != nil {
+			return rerr
+		}
+		return json.Unmarshal(b, &check)
+	}); err != nil {
+		return nil, &ApplyError{Exit: 4, Code: "external_failure",
+			Msg: "cannot write resolution: " + err.Error()}
+	}
+	out.Wrote = true
+	return out, nil
+}
