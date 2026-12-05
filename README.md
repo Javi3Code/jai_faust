@@ -28,12 +28,14 @@ manifest is `faust.yml` and the lockfile is `faust.lock`.
 
 ## Status
 
-**v1 in progress: contract, module, and v1 CLI.** This repository contains the
-specification and the migration record under `docs/ai/`, plus the Go module
-with the v1 command surface (`validate`, `ls --json`, `show --json`,
-`show --agents-md`, `init` with `--agents-md`/`--dry-run`, `schema --json`).
-`add`, `edit`, `rm` and `scan` continue v1; v2 (runtime), v3 (expander) and
-the v4 grant boundary follow. No release yet.
+**v1-v4 complete: contract, runtime, expander, grant boundary — plus the S11
+improvement batch.** The Go module ships the full command surface: v1
+(`validate`, `ls`, `show`, `init`, `add`, `edit`, `rm`, `scan`, `schema`),
+v2 (`up`, `down`, `status`, `guard` incl. the `--hook git|ci` script
+generator), v3 (`suite plan|apply|check|lock`), v4 (`grant`, `mcp`). The S11
+batch adds the `setup:`/`verification:` manifest sections, `init --pack <lang>`,
+`registry_signature:` integrity verification, and the `check_input`
+output-liveness gate. No release yet.
 
 The committed A/B contract experiment lives under `e2e/` (see
 [`e2e/README.md`](e2e/README.md)); the end-to-end smoke over it is in

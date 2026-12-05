@@ -122,6 +122,9 @@ written only by an explicit human-run command.
 | `boundaries` | object | no | `deny_paths` ([]string, repo-relative globs) and `deny_commands` ([]string, command-token prefixes). Enforced by `faust guard` (advisory; see below). |
 | `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `permissions`, `model`. See 3.3. |
 | `context` | object | no | `links` ([]object `{title, url}`) and `docs` ([]string, repo-relative paths) that an agent should read first. |
+| `setup` | object | no | Dependencies, environment expectations, and validation commands that `faust up` runs after services are ready (3.3). A failing validation command exits 4 (`external_failure`); the declared commands are surfaced in the `up` envelope as `data.setup_commands`. |
+| `verification` | object | no | Lightweight state-check commands (3.3). Surfaced declaratively by `faust suite check` in `data.verification`; faust never executes them (invariant 9: reads never execute). |
+| `registry_signature` | string | no | Optional integrity attestation, `sha256:<64 lowercase hex>`, over the canonical form of this manifest (3.3). Verified fail-closed at parse time by every manifest reader. |
 
 No field is a shell expression. Strings are data; the only substitution is the
 `${VAR}` whitelist of 3.4.
@@ -194,6 +197,7 @@ not execution and stays inside the reads-never-execute rule.
 | `env` | map[string]string | no | `{}` |
 | `readiness` | object | yes | — |
 | `stop` | object | no | `{signal: SIGTERM, timeout_s: 10}` |
+| `check_input` | bool | no | `false` |
 
 **`services[].readiness`** — exactly one of the three keys:
 
@@ -206,6 +210,17 @@ not execution and stays inside the reads-never-execute rule.
 **`services[].stop`** — `{signal, timeout_s}`. `faust down` sends `signal`, waits
 `timeout_s`, then sends `SIGKILL`. `stop` never targets a process that does not
 carry this service's pidfile and command fingerprint.
+
+**`services[].check_input`** — output-liveness gate. When `true`, `faust up`
+requires the service to have ACTED — at least 1 byte on its stdout or stderr
+since spawn (the logs are truncated at spawn, so any byte present is a byte
+since spawn) — before reporting ready. A service that produces no output fails
+with `external_failure` (exit 4, retryable; the failure is registered in the
+stable code registry as `check_input_timeout`, 3.5), the child is killed, and
+the deciding probe is reported as type `check_input`.
+Absent or `false`: behavior byte-identical to before (no output-liveness check).
+Closes the exit-0-without-action class (RECEIPT, arXiv:2611.01930: 11.5% of
+commands return status 0 without performing the requested action).
 
 **`tooling`**
 
@@ -221,6 +236,57 @@ carry this service's pidfile and command fingerprint.
 
 **`context`** — `links[]` `{title, url}` where `url` must be `http://`, `https://`
 or `file://`; `docs[]` repo-relative paths.
+
+**`setup`** — dependencies, environment expectations, and deterministic
+validation commands.
+
+| Field | Type | Req | Default |
+|---|---|---|---|
+| `dependencies.language` | string | no | — |
+| `dependencies.version` | string | no | — |
+| `dependencies.package_manager` | string | no | — |
+| `environment` | []string | no | `[]` |
+| `validation_commands` | []string | no | `[]` |
+
+`faust up` consumes `setup.validation_commands` after all services are ready:
+each command runs via `sh -lc` (the same single shell as `commands.*.cmd`), in
+order. Any failure is `external_failure` (exit 4, retryable). The declared list
+is surfaced in the `up` envelope as `data.setup_commands`; under `--dry-run` the
+commands are reported without being executed. `environment` and
+`validation_commands` entries are subject to the same `${VAR}` whitelist
+validation as the rest of the manifest (3.4). Closes the measured setup-failure
+class (SetupBench, arXiv:2507.09063: 38-57% of agent failures are setup).
+
+**`verification`** — lightweight state-check commands that assert the repo/task
+state independently.
+
+| Field | Type | Req | Default |
+|---|---|---|---|
+| `checks` | []string | no | `[]` |
+
+Declarative only: `faust suite check` surfaces the section in
+`data.verification` (`declared`, `checks` count). faust never executes
+verification commands — invariant 9 (reads never execute); execution belongs
+to the consumer/harness. Lightweight state-checks close the false-success class
+(arXiv:2606.09863: 45-48% of failures are false success; LLM judges AUROC
+<0.65, light detectors 4-8×).
+
+**`registry_signature`** — optional top-level string
+`sha256:<64 lowercase hex>`. Canonicalization: split the manifest bytes on
+`\n`, drop every line whose first bytes are exactly `registry_signature:`
+(column-0 anchored; indented/nested keys never match), rejoin the remaining
+lines with `\n`, and take the SHA-256 of the result. Verification is fail-closed
+at parse time by ALL manifest readers (validate, grant, mcp, and every other
+reader): a value outside the form is `registry_signature_invalid`, a
+well-formed but mismatching value is `registry_signature_mismatch`, both exit 2
+(`config_invalid`). Re-sign after any edit; faust's own encoder canonicalizes,
+so canonical-form manifests survive tool rewrites byte-identically. Keyless
+limitation, stated honestly: this is an integrity pin, not a signature — an
+attacker with full write access can recompute it, exactly like faust's own
+grant fingerprints (same class as the L26 no-PKI boundary); it detects any
+content drift that does not update the signature (tampering, stale edits, tool
+mutations). Closes the capability-attestation class (MCPSec, arXiv:2601.17549:
+attestation lowers attack success rate 52.8% → 12.4% at 8.3ms overhead).
 
 ### 3.4 The only substitution: `${VAR}` from a machine whitelist
 
@@ -271,6 +337,13 @@ after decoding, and each is reported with a stable error code:
 
 `faust validate` exits 2 on any of these and prints every violation it found, not
 just the first. `--json` returns them as an array.
+
+Batch S11 additions to the stable code registry (served by `schema --json`):
+`registry_signature_invalid` and `registry_signature_mismatch` (3.3; validate
+exit 2, fail-closed at parse time by every manifest reader), and
+`check_input_timeout` — a service with `check_input: true` produced no output on
+stdout or stderr within the readiness window; emitted by `up` as exit 4
+`external_failure`, retryable, not by validate.
 
 ### 3.6 Complete example
 
@@ -450,7 +523,7 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust schema` | read | `--json` (mandatory) | Read-only. Emits, from the binary itself and offline, with no process spawn and no network call: the command tree with flags, the exit-code registry, the stable error-code registry, and the JSON Schema (draft 2020-12) of `faust.yml`. Repeated invocation is byte-identical. It reads no manifest and needs no repository. `schema` without `--json` exits 1 (usage). Purpose: an agent learns the contract without reading this document. |
 | `faust ls` | read | `--json`, `--all`, `--stale`, `--short` | Read-only. |
 | `faust show [short]` | read | `--json`, `--field <path>`, `--section <name>`, `--agents-md` | Read-only. No argument = current manifest. `--agents-md` and `--json` are mutually exclusive (together exit 1, usage); see 4.3.1. |
-| `faust init` | write | `--name`, `--short`, `--purpose`, `--path`, `--stack`, `--print`, `--force`, `--json`, `--dry-run`, `--agents-md` | Re-running with identical inputs produces a byte-identical file (stable key order, no timestamps). Existing valid manifest without `--force`: no write, exit 0. `--agents-md` installs the AGENTS.md block (4.3.1): atomic, idempotent, `--dry-run` prints the block and writes nothing. |
+| `faust init` | write | `--name`, `--short`, `--purpose`, `--path`, `--stack`, `--pack <lang>`, `--print`, `--force`, `--json`, `--dry-run`, `--agents-md` | Re-running with identical inputs produces a byte-identical file (stable key order, no timestamps). Existing valid manifest without `--force`: no write, exit 0. `--agents-md` installs the AGENTS.md block (4.3.1): atomic, idempotent, `--dry-run` prints the block and writes nothing. `--pack <lang>` (`go`, `python`, `node`, `rust`) scaffolds the language pack's stack token and build/test commands: the pack's marker file(s) must exist in the repo root (any one is sufficient: `go.mod`; `pyproject.toml`/`requirements.txt`/`setup.py`; `package.json`; `Cargo.toml`), else exit 2 `config_invalid` with nothing written; an unknown pack is exit 1 `usage`; `--pack go` in a Go repo is byte-identical to auto-detection. |
 | `faust add <section> ...` | write | `--json`, `--dry-run` | Adding an entry identical to an existing one is a no-op: `changed:false`, exit 0. |
 | `faust edit <key> --set k=v` / `--unset k` | write | `--json`, `--force`, `--dry-run` | Setting a key to its current value is a no-op; `--unset` of an absent key is `not_found` (exit 3) and writes nothing. |
 | `faust rm <section>[.<name>] ` | write | `--yes`, `--if-exists`, `--json`, `--dry-run` | Second identical call exits 3 with no write; with `--if-exists` exits 0 with no write. Never deletes the manifest itself without `--yes`. |
@@ -458,7 +531,7 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust up [service...]` | write (runtime) | `--all`, `--timeout`, `--follow`, `--json`, `--dry-run` | A service already running with the same command fingerprint is left alone, not restarted, not duplicated. |
 | `faust down [service...]` | write (runtime) | `--all`, `--signal`, `--timeout`, `--json`, `--dry-run` | Stopping an already-stopped service exits 0 with `changed:false`. Repeated `down` converges. |
 | `faust status` | read | `--json`, `--watch <dur>`, `--service <name>` | Read-only. |
-| `faust guard` | read | `--stage pre-commit\|pre-push`, `--stdin`, `--paths`, `--json` | Read-only and deterministic: same input, same verdict. |
+| `faust guard` | read | `--stage pre-commit\|pre-push`, `--stdin`, `--paths`, `--hook <git\|ci>`, `--json` | Read-only and deterministic: same input, same verdict. `--hook git|ci` is a read-only generator: `git` emits a POSIX sh pre-commit hook, `ci` a CI pre-job fragment; in text mode the script is the entire stdout, `--json` wraps it in the envelope (`data.hook`, `data.kind`, `data.body`). Exit 0 ok, 1 usage (unknown kind), 2 config_invalid, 3 not_found. |
 | `faust suite plan` | read | `--json`, `--lock <path>` | Deterministic diff of declared vs granted vs locked capabilities. |
 | `faust suite apply` | write | `--yes`, `--json`, `--dry-run` | Applying an already-applied plan writes nothing (`changed:false`, exit 0). |
 | `faust suite check` | read | `--json`, `--lock <path>` | Read-only; exit 2 on lock drift, 5 on a missing grant. |
