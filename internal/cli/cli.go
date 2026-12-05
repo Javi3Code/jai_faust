@@ -1,0 +1,349 @@
+// Package cli owns the command tree, the faust/v1 JSON envelope and the
+// exit-code contract (SPEC §4). With --json, stdout is exactly one JSON
+// document and nothing else; logs and progress go to stderr.
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/faust/internal/validate"
+)
+
+// Envelope is the faust/v1 document. Every member is always present; the
+// shape never varies by command, result count or outcome.
+type Envelope struct {
+	Schema   string         `json:"schema"`
+	Command  string         `json:"command"`
+	OK       bool           `json:"ok"`
+	Data     any            `json:"data"`
+	Warnings []string       `json:"warnings"`
+	Error    *EnvelopeError `json:"error"`
+	Meta     Meta           `json:"meta"`
+	Next     []NextEntry    `json:"next"`
+}
+
+type Meta struct {
+	ExitCode int `json:"exit_code"`
+}
+
+// EnvelopeError.code is one of the exit-code names of SPEC §4.4 plus
+// internal. The stable §3.5 violation codes are carried additively in
+// Violations so machine consumers can switch on them while error.code
+// stays within the documented enumeration.
+type EnvelopeError struct {
+	Code       string           `json:"code"`
+	Message    string           `json:"message"`
+	Path       string           `json:"path,omitempty"`
+	Field      string           `json:"field,omitempty"`
+	Hint       string           `json:"hint,omitempty"`
+	Retryable  bool             `json:"retryable"`
+	Violations []manifest.Issue `json:"violations,omitempty"`
+}
+
+type NextEntry struct {
+	By          string  `json:"by"`
+	Command     *string `json:"command"`
+	Description string  `json:"description"`
+}
+
+type validateData struct {
+	Path  string `json:"path"`
+	Short string `json:"short"`
+	Name  string `json:"name"`
+}
+
+type flags struct {
+	JSON     bool
+	DryRun   bool
+	NoColor  bool
+	Quiet    bool
+	Verbose  bool
+	Strict   bool
+	Help     bool
+	Version  bool
+	Manifest string
+	Config   string
+	Index    string
+	State    string
+}
+
+// contractCommands is the SPEC §4.3 tree; commands not implemented in this
+// build exit 1 (usage) rather than pretending to work.
+var contractCommands = map[string]bool{
+	"schema": true, "ls": true, "show": true, "init": true, "add": true,
+	"edit": true, "rm": true, "scan": true, "up": true, "down": true,
+	"status": true, "guard": true, "suite": true, "grant": true, "mcp": true,
+}
+
+const helpText = `faust — the pact between a repo and your agent
+
+Usage:
+  faust <command> [flags] [path]
+
+Commands:
+  validate [path]              check faust.yml against the contract (exit 0/2/3)
+  schema                       emit the contract as JSON (--json mandatory)
+  ls                           list indexed workspaces
+  show [short]                 show a workspace manifest
+  init                         create a manifest in this repository
+  add <section> ...            add an entry to the manifest
+  edit <key> --set k=v         edit a manifest key
+  rm <section>[.<name>]        remove an entry from the manifest
+  scan                         rebuild the machine-wide index
+  up [service...]              start declared services
+  down [service...]            stop running services
+  status                       show service status
+  guard                        check boundaries (advisory)
+  suite plan|apply|check|lock  capability plan/apply/check/lock
+  grant                        manage machine grants
+  mcp                          list or serve capabilities over MCP
+
+Global flags:
+  --json             stdout becomes one JSON envelope (faust/v1)
+  --dry-run          no state change; print the effect that would apply
+  --manifest <path>  manifest location (default ./faust.yml)
+  --index <path>     index location (read commands)
+  --config <path>    machine config location
+  --state <path>     state directory (runtime commands)
+  --no-color         disable ANSI (implied by --json and non-TTY)
+  -q, --quiet        suppress human progress on stderr
+  -v, --verbose      extra diagnostics on stderr; never on stdout
+  --version          print version and exit
+  --help             print this help and exit
+
+Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
+
+Only validate is implemented in this build; other commands exit 1 (usage).
+`
+
+// Main runs the CLI and returns the process exit code. prog is the invoked
+// binary name (faust or ws — the alias is the same binary, SPEC §1.1).
+func Main(args []string, prog string, stdout, stderr io.Writer, version string) int {
+	f, positional, err := parseFlags(args)
+	if err != nil {
+		return usageError(prog, f, err.Error(), "", stdout, stderr)
+	}
+	if f.Help {
+		fmt.Fprint(stdout, helpText)
+		return 0
+	}
+	if f.Version {
+		fmt.Fprintf(stdout, "%s %s\n", prog, version)
+		return 0
+	}
+	if len(positional) == 0 {
+		fmt.Fprint(stdout, helpText)
+		return 0
+	}
+	cmdName := positional[0]
+	switch cmdName {
+	case "validate":
+		if len(positional) > 2 {
+			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		return runValidate(f, positional[1:], stdout)
+	case "help":
+		fmt.Fprint(stdout, helpText)
+		return 0
+	}
+	if contractCommands[cmdName] {
+		return usageError(prog, f, fmt.Sprintf("command %q is not implemented in this build", cmdName), cmdName, stdout, stderr)
+	}
+	return usageError(prog, f, fmt.Sprintf("unknown command %q", cmdName), cmdName, stdout, stderr)
+}
+
+func parseFlags(args []string) (flags, []string, error) {
+	var f flags
+	var positional []string
+	valueFlags := map[string]*string{
+		"--manifest": &f.Manifest,
+		"--config":   &f.Config,
+		"--index":    &f.Index,
+		"--state":    &f.State,
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			if dst, ok := valueFlags[a]; ok {
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				*dst = args[i]
+				continue
+			}
+			switch a {
+			case "--json":
+				f.JSON = true
+			case "--dry-run":
+				f.DryRun = true
+			case "--no-color":
+				f.NoColor = true
+			case "-q", "--quiet":
+				f.Quiet = true
+			case "-v", "--verbose":
+				f.Verbose = true
+			case "--strict":
+				f.Strict = true
+			case "--help", "-h":
+				f.Help = true
+			case "--version":
+				f.Version = true
+			default:
+				return f, positional, fmt.Errorf("unknown flag: %s", a)
+			}
+			continue
+		}
+		positional = append(positional, a)
+	}
+	return f, positional, nil
+}
+
+func usageError(prog string, f flags, msg, cmdName string, stdout, stderr io.Writer) int {
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema:   "faust/v1",
+			Command:  cmdName,
+			OK:       false,
+			Data:     nil,
+			Warnings: []string{},
+			Error:    &EnvelopeError{Code: "usage", Message: msg, Retryable: false},
+			Meta:     Meta{ExitCode: 1},
+			Next:     []NextEntry{},
+		})
+	} else {
+		fmt.Fprintf(stderr, "%s: %s\n", prog, msg)
+	}
+	return 1
+}
+
+func runValidate(f flags, positional []string, stdout io.Writer) int {
+	mp := f.Manifest
+	if mp == "" {
+		if len(positional) > 0 {
+			p := positional[0]
+			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+				mp = filepath.Join(p, "faust.yml")
+			} else {
+				mp = p
+			}
+		} else {
+			mp = "faust.yml"
+		}
+	}
+	// validate spawns nothing and makes no network call (invariant 9).
+	res := validate.Run(validate.Options{ManifestPath: mp, Strict: f.Strict, ConfigPath: f.Config})
+
+	switch {
+	case res.NotFound:
+		msg := fmt.Sprintf("faust.yml not found at %s", res.ManifestPath)
+		if f.JSON {
+			writeJSON(stdout, Envelope{
+				Schema:   "faust/v1",
+				Command:  "validate",
+				OK:       false,
+				Data:     nil,
+				Warnings: []string{},
+				Error:    &EnvelopeError{Code: "not_found", Message: msg, Path: res.ManifestPath, Retryable: false},
+				Meta:     Meta{ExitCode: 3},
+				Next: []NextEntry{{
+					By:          "user",
+					Command:     strPtr("faust init"),
+					Description: "create faust.yml at the repository root",
+				}},
+			})
+		} else {
+			fmt.Fprintf(stdout, "%s\n", msg)
+		}
+		return 3
+
+	case len(res.Violations) > 0:
+		msg := fmt.Sprintf("%d violation(s) in %s", len(res.Violations), filepath.Base(res.ManifestPath))
+		if f.JSON {
+			writeJSON(stdout, Envelope{
+				Schema:   "faust/v1",
+				Command:  "validate",
+				OK:       false,
+				Data:     nil,
+				Warnings: nonNil(res.Warnings),
+				Error: &EnvelopeError{
+					Code:       "config_invalid",
+					Message:    msg,
+					Path:       res.ManifestPath,
+					Retryable:  false,
+					Violations: res.Violations,
+				},
+				Meta: Meta{ExitCode: 2},
+				Next: []NextEntry{{
+					By:          "user",
+					Command:     nil,
+					Description: "fix the violations in faust.yml, then re-run faust validate",
+				}},
+			})
+		} else {
+			fmt.Fprintln(stdout, "faust.yml: INVALID")
+			for _, v := range res.Violations {
+				if v.Field != "" {
+					fmt.Fprintf(stdout, "%s: %s (field: %s)\n", v.Code, v.Message, v.Field)
+				} else {
+					fmt.Fprintf(stdout, "%s: %s\n", v.Code, v.Message)
+				}
+			}
+			for _, w := range res.Warnings {
+				fmt.Fprintf(stdout, "warning: %s\n", w)
+			}
+		}
+		return 2
+
+	default:
+		if f.JSON {
+			writeJSON(stdout, Envelope{
+				Schema:   "faust/v1",
+				Command:  "validate",
+				OK:       true,
+				Data:     validateData{Path: res.ManifestPath, Short: res.Manifest.Short, Name: res.Manifest.Name},
+				Warnings: nonNil(res.Warnings),
+				Error:    nil,
+				Meta:     Meta{ExitCode: 0},
+				Next:     []NextEntry{},
+			})
+		} else {
+			fmt.Fprintln(stdout, "faust.yml: OK")
+			for _, w := range res.Warnings {
+				fmt.Fprintf(stdout, "warning: %s\n", w)
+			}
+		}
+		return 0
+	}
+}
+
+func writeJSON(w io.Writer, env Envelope) {
+	b, err := json.Marshal(env)
+	if err != nil {
+		// The envelope is built from plain data; this cannot happen in
+		// practice. If it does, stdout stays empty and stderr carries it.
+		fmt.Fprintf(os.Stderr, "faust: internal envelope error: %v\n", err)
+		return
+	}
+	b = append(b, '\n')
+	w.Write(b)
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func strPtr(s string) *string { return &s }
