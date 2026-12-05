@@ -59,18 +59,19 @@ type validateData struct {
 }
 
 type flags struct {
-	JSON     bool
-	DryRun   bool
-	NoColor  bool
-	Quiet    bool
-	Verbose  bool
-	Strict   bool
-	Help     bool
-	Version  bool
-	Manifest string
-	Config   string
-	Index    string
-	State    string
+	JSON      bool
+	DryRun    bool
+	NoColor   bool
+	Quiet     bool
+	Verbose   bool
+	Strict    bool
+	Help      bool
+	Version   bool
+	AgentsMD  bool
+	Manifest  string
+	Config    string
+	Index     string
+	State     string
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
@@ -89,8 +90,8 @@ Usage:
 Commands:
   validate [path]              check faust.yml against the contract (exit 0/2/3)
   schema                       emit the contract as JSON (--json mandatory)
-  ls                           list indexed workspaces
-  show [short]                 show a workspace manifest
+  ls                           list the contract surfaces of faust.yml
+  show [path]                  render faust.yml (text, --json, or --agents-md)
   init                         create a manifest in this repository
   add <section> ...            add an entry to the manifest
   edit <key> --set k=v         edit a manifest key
@@ -119,7 +120,7 @@ Global flags:
 
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-Only validate is implemented in this build; other commands exit 1 (usage).
+validate, ls and show are implemented in this build; other commands exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
@@ -148,6 +149,19 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
 		}
 		return runValidate(f, positional[1:], stdout)
+	case "ls":
+		if len(positional) > 1 {
+			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		return runLs(f, positional[1:], stdout)
+	case "show":
+		if len(positional) > 2 {
+			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		if f.AgentsMD && f.JSON {
+			return usageError(prog, f, "flags --agents-md and --json are mutually exclusive", cmdName, stdout, stderr)
+		}
+		return runShow(f, positional[1:], stdout, stderr)
 	case "help":
 		fmt.Fprint(stdout, helpText)
 		return 0
@@ -193,6 +207,8 @@ func parseFlags(args []string) (flags, []string, error) {
 				f.Quiet = true
 			case "-v", "--verbose":
 				f.Verbose = true
+			case "--agents-md":
+				f.AgentsMD = true
 			case "--strict":
 				f.Strict = true
 			case "--help", "-h":
@@ -227,35 +243,41 @@ func usageError(prog string, f flags, msg, cmdName string, stdout, stderr io.Wri
 	return 1
 }
 
-func runValidate(f flags, positional []string, stdout io.Writer) int {
-	mp := f.Manifest
-	if mp == "" {
-		if len(positional) > 0 {
-			p := positional[0]
-			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
-				mp = filepath.Join(p, "faust.yml")
-			} else {
-				mp = p
-			}
-		} else {
-			mp = "faust.yml"
-		}
+func resolveManifestPath(f flags, positional []string) string {
+	if f.Manifest != "" {
+		return f.Manifest
 	}
-	// validate spawns nothing and makes no network call (invariant 9).
-	res := validate.Run(validate.Options{ManifestPath: mp, Strict: f.Strict, ConfigPath: f.Config})
+	if len(positional) > 0 {
+		p := positional[0]
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			return filepath.Join(p, "faust.yml")
+		}
+		return p
+	}
+	return "faust.yml"
+}
 
+// manifestFailure returns the exit code for not_found (3) or config_invalid
+// (2) and prints the appropriate envelope or text to stdout. Returns 0 if
+// the manifest is valid (caller should proceed to render).
+func manifestFailure(cmdName string, f flags, res *validate.Result, stdout io.Writer) int {
 	switch {
 	case res.NotFound:
 		msg := fmt.Sprintf("faust.yml not found at %s", res.ManifestPath)
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema:   "faust/v1",
-				Command:  "validate",
+				Command:  cmdName,
 				OK:       false,
 				Data:     nil,
 				Warnings: []string{},
-				Error:    &EnvelopeError{Code: "not_found", Message: msg, Path: res.ManifestPath, Retryable: false},
-				Meta:     Meta{ExitCode: 3},
+				Error: &EnvelopeError{
+					Code:      "not_found",
+					Message:   msg,
+					Path:      res.ManifestPath,
+					Retryable: false,
+				},
+				Meta: Meta{ExitCode: 3},
 				Next: []NextEntry{{
 					By:          "user",
 					Command:     strPtr("faust init"),
@@ -272,7 +294,7 @@ func runValidate(f flags, positional []string, stdout io.Writer) int {
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema:   "faust/v1",
-				Command:  "validate",
+				Command:  cmdName,
 				OK:       false,
 				Data:     nil,
 				Warnings: nonNil(res.Warnings),
@@ -304,27 +326,36 @@ func runValidate(f flags, positional []string, stdout io.Writer) int {
 			}
 		}
 		return 2
-
-	default:
-		if f.JSON {
-			writeJSON(stdout, Envelope{
-				Schema:   "faust/v1",
-				Command:  "validate",
-				OK:       true,
-				Data:     validateData{Path: res.ManifestPath, Short: res.Manifest.Short, Name: res.Manifest.Name},
-				Warnings: nonNil(res.Warnings),
-				Error:    nil,
-				Meta:     Meta{ExitCode: 0},
-				Next:     []NextEntry{},
-			})
-		} else {
-			fmt.Fprintln(stdout, "faust.yml: OK")
-			for _, w := range res.Warnings {
-				fmt.Fprintf(stdout, "warning: %s\n", w)
-			}
-		}
-		return 0
 	}
+	return 0
+}
+
+func runValidate(f flags, positional []string, stdout io.Writer) int {
+	mp := resolveManifestPath(f, positional)
+	res := validate.Run(validate.Options{ManifestPath: mp, Strict: f.Strict, ConfigPath: f.Config})
+
+	if code := manifestFailure("validate", f, res, stdout); code != 0 {
+		return code
+	}
+
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema:   "faust/v1",
+			Command:  "validate",
+			OK:       true,
+			Data:     validateData{Path: res.ManifestPath, Short: res.Manifest.Short, Name: res.Manifest.Name},
+			Warnings: nonNil(res.Warnings),
+			Error:    nil,
+			Meta:     Meta{ExitCode: 0},
+			Next:     []NextEntry{},
+		})
+	} else {
+		fmt.Fprintln(stdout, "faust.yml: OK")
+		for _, w := range res.Warnings {
+			fmt.Fprintf(stdout, "warning: %s\n", w)
+		}
+	}
+	return 0
 }
 
 func writeJSON(w io.Writer, env Envelope) {

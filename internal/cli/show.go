@@ -1,0 +1,497 @@
+package cli
+
+// show renders the manifest for humans (text) and agents (--json), and
+// emits the compact AGENTS.md delivery block (--agents-md) per SPEC §4.3.1.
+// Pure read: spawns nothing, no network call (invariant 9).
+
+import (
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/faust/internal/validate"
+)
+
+type showData struct {
+	ManifestPath string              `json:"manifest_path"`
+	Version      int                 `json:"version"`
+	Name         string              `json:"name"`
+	Short        string              `json:"short"`
+	Purpose      string              `json:"purpose"`
+	Path         string              `json:"path"`
+	Stack        []string            `json:"stack"`
+	Commands     map[string]showCmd  `json:"commands"`
+	Services     []showSvc           `json:"services"`
+	Boundaries   showBoundaries      `json:"boundaries"`
+	Tooling      *showTooling        `json:"tooling"`
+	Context      *showContext        `json:"context"`
+}
+
+type showCmd struct {
+	Cmd            string            `json:"cmd"`
+	Cwd            string            `json:"cwd"`
+	TimeoutS       int               `json:"timeout_s"`
+	Env            map[string]string `json:"env"`
+	StdinMode      string            `json:"stdin_mode"`
+	MaxOutputBytes int               `json:"max_output_bytes"`
+	RequireTools   []string          `json:"require_tools"`
+}
+
+type showSvc struct {
+	Name      string         `json:"name"`
+	Cmd       string         `json:"cmd"`
+	Cwd       string         `json:"cwd"`
+	Env       map[string]string `json:"env"`
+	Readiness showReadiness  `json:"readiness"`
+	Stop      showStop       `json:"stop"`
+}
+
+type showReadiness struct {
+	Port *int         `json:"port,omitempty"`
+	HTTP *showHTTP    `json:"http,omitempty"`
+	Log  *showLog     `json:"log,omitempty"`
+}
+
+type showHTTP struct {
+	URL          string `json:"url"`
+	ExpectStatus []any  `json:"expect_status,omitempty"`
+}
+
+type showLog struct {
+	Pattern string `json:"pattern"`
+	Stream  string `json:"stream"`
+}
+
+type showStop struct {
+	Signal   string `json:"signal"`
+	TimeoutS int    `json:"timeout_s"`
+}
+
+type showBoundaries struct {
+	DenyPaths    []string `json:"deny_paths"`
+	DenyCommands []string `json:"deny_commands"`
+}
+
+type showTooling struct {
+	MCP         []showMCP      `json:"mcp"`
+	Skills      []string       `json:"skills"`
+	Subagents   []showSubagent `json:"subagents"`
+	Permissions showPerms      `json:"permissions"`
+	Model       *showModel     `json:"model"`
+}
+
+type showMCP struct {
+	Name      string   `json:"name"`
+	Transport string   `json:"transport"`
+	Command   string   `json:"command,omitempty"`
+	Args      []string `json:"args,omitempty"`
+	URL       string   `json:"url,omitempty"`
+	EnvAllow  []string `json:"env_allow,omitempty"`
+}
+
+type showSubagent struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	Description string `json:"description,omitempty"`
+}
+
+type showPerms struct {
+	Allow []string `json:"allow"`
+	Deny  []string `json:"deny"`
+}
+
+type showModel struct {
+	Hint   string `json:"hint"`
+	Reason string `json:"reason"`
+}
+
+type showContext struct {
+	Links []showLink `json:"links"`
+	Docs  []string   `json:"docs"`
+}
+
+type showLink struct {
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
+func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
+	mp := resolveManifestPath(f, positional)
+	res := validate.Run(validate.Options{ManifestPath: mp, Strict: f.Strict, ConfigPath: f.Config})
+	if code := manifestFailure("show", f, res, stdout); code != 0 {
+		return code
+	}
+	m := res.Manifest
+	switch {
+	case f.AgentsMD:
+		renderAgentsMD(m, stdout)
+		for _, wmsg := range res.Warnings {
+			fmt.Fprintf(stderr, "faust: warning: %s\n", wmsg)
+		}
+		return 0
+	case f.JSON:
+		writeJSON(stdout, Envelope{
+			Schema:   "faust/v1",
+			Command:  "show",
+			OK:       true,
+			Data:     buildShowData(res),
+			Warnings: nonNil(res.Warnings),
+			Error:    nil,
+			Meta:     Meta{ExitCode: 0},
+			Next:     []NextEntry{},
+		})
+		return 0
+	default:
+		renderShowText(m, res.Warnings, stdout)
+		return 0
+	}
+}
+
+func buildShowData(res *validate.Result) showData {
+	m := res.Manifest
+	d := showData{
+		ManifestPath: res.ManifestPath,
+		Version:      m.Version,
+		Name:         m.Name,
+		Short:        m.Short,
+		Purpose:      m.Purpose,
+		Path:         m.Path,
+		Stack:        nonNil(m.Stack),
+		Commands:     map[string]showCmd{},
+		Services:     []showSvc{},
+		Boundaries: showBoundaries{
+			DenyPaths:    []string{},
+			DenyCommands: []string{},
+		},
+		Tooling: &showTooling{
+			MCP:       []showMCP{},
+			Skills:    []string{},
+			Subagents: []showSubagent{},
+			Permissions: showPerms{
+				Allow: []string{},
+				Deny:  []string{},
+			},
+		},
+		Context: &showContext{
+			Links: []showLink{},
+			Docs:  []string{},
+		},
+	}
+	for k, c := range m.Commands {
+		sc := showCmd{
+			Cmd:            commandString(c),
+			Cwd:            defaultStr(c.Cwd, "."),
+			TimeoutS:       defaultInt(c.TimeoutS, 600),
+			Env:            nonNilMap(c.Env),
+			StdinMode:      defaultStr(c.StdinMode, "close"),
+			MaxOutputBytes: defaultInt(c.MaxOutputBytes, 65536),
+			RequireTools:   nonNil(c.RequireTools),
+		}
+		d.Commands[k] = sc
+	}
+	for _, svc := range m.Services {
+		ss := showSvc{
+			Name: svc.Name,
+			Cmd:  svc.Cmd,
+			Cwd:  defaultStr(svc.Cwd, "."),
+			Env:  nonNilMap(svc.Env),
+		}
+		if svc.Readiness.Port != nil {
+			ss.Readiness.Port = svc.Readiness.Port
+		}
+		if svc.Readiness.HTTP != nil {
+			ss.Readiness.HTTP = &showHTTP{URL: svc.Readiness.HTTP.URL, ExpectStatus: svc.Readiness.HTTP.ExpectStatus}
+		}
+		if svc.Readiness.Log != nil {
+			ss.Readiness.Log = &showLog{Pattern: svc.Readiness.Log.Pattern, Stream: defaultStr(svc.Readiness.Log.Stream, "stdout")}
+		}
+		if svc.Stop != nil {
+			ss.Stop = showStop{
+				Signal:   defaultStr(svc.Stop.Signal, "SIGTERM"),
+				TimeoutS: defaultInt(svc.Stop.TimeoutS, 10),
+			}
+		} else {
+			ss.Stop = showStop{Signal: "SIGTERM", TimeoutS: 10}
+		}
+		d.Services = append(d.Services, ss)
+	}
+	if m.Boundaries != nil {
+		d.Boundaries.DenyPaths = nonNil(m.Boundaries.DenyPaths)
+		d.Boundaries.DenyCommands = nonNil(m.Boundaries.DenyCommands)
+	}
+	if t := m.Tooling; t != nil {
+		for _, s := range t.MCP {
+			d.Tooling.MCP = append(d.Tooling.MCP, showMCP{
+				Name:      s.Name,
+				Transport: s.Transport,
+				Command:   s.Command,
+				Args:      nonNil(s.Args),
+				URL:       s.URL,
+				EnvAllow:  nonNil(s.EnvAllow),
+			})
+		}
+		d.Tooling.Skills = nonNil(t.Skills)
+		for _, sa := range t.Subagents {
+			d.Tooling.Subagents = append(d.Tooling.Subagents, showSubagent{
+				Name:        sa.Name,
+				Path:        sa.Path,
+				Description: sa.Description,
+			})
+		}
+		if t.Permissions != nil {
+			d.Tooling.Permissions = showPerms{
+				Allow: nonNil(t.Permissions.Allow),
+				Deny:  nonNil(t.Permissions.Deny),
+			}
+		}
+		if t.Model != nil {
+			d.Tooling.Model = &showModel{Hint: t.Model.Hint, Reason: t.Model.Reason}
+		}
+	}
+	if ctx := m.Context; ctx != nil {
+		for _, l := range ctx.Links {
+			d.Context.Links = append(d.Context.Links, showLink{Title: l.Title, URL: l.URL})
+		}
+		d.Context.Docs = nonNil(ctx.Docs)
+	}
+	return d
+}
+
+func renderShowText(m *manifest.Manifest, warnings []string, w io.Writer) {
+	fmt.Fprintf(w, "%s (%s)\n", m.Short, m.Name)
+	fmt.Fprintf(w, "purpose: %s\n", m.Purpose)
+	fmt.Fprintf(w, "path: %s\n", m.Path)
+	if len(m.Stack) > 0 {
+		fmt.Fprintf(w, "stack: %s\n", strings.Join(m.Stack, ", "))
+	}
+	if len(m.Commands) > 0 {
+		fmt.Fprintln(w, "\ncommands:")
+		for _, k := range sortedKeys(m.Commands) {
+			c := m.Commands[k]
+			fmt.Fprintf(w, "  %s: %s\n", k, commandString(c))
+			if c.Cwd != "" {
+				fmt.Fprintf(w, "    cwd: %s\n", c.Cwd)
+			}
+			if c.TimeoutS != nil {
+				fmt.Fprintf(w, "    timeout_s: %d\n", *c.TimeoutS)
+			}
+			if len(c.Env) > 0 {
+				fmt.Fprintln(w, "    env:")
+				for _, ek := range sortedKeys(c.Env) {
+					fmt.Fprintf(w, "      %s: %s\n", ek, c.Env[ek])
+				}
+			}
+			if c.StdinMode != "" {
+				fmt.Fprintf(w, "    stdin_mode: %s\n", c.StdinMode)
+			}
+			if c.MaxOutputBytes != nil {
+				fmt.Fprintf(w, "    max_output_bytes: %d\n", *c.MaxOutputBytes)
+			}
+			if len(c.RequireTools) > 0 {
+				fmt.Fprintf(w, "    require_tools: %s\n", strings.Join(c.RequireTools, ", "))
+			}
+		}
+	}
+	if len(m.Services) > 0 {
+		fmt.Fprintln(w, "\nservices:")
+		for _, s := range m.Services {
+			fmt.Fprintf(w, "  %s\n", s.Name)
+			fmt.Fprintf(w, "    cmd: %s\n", s.Cmd)
+			if s.Cwd != "" {
+				fmt.Fprintf(w, "    cwd: %s\n", s.Cwd)
+			}
+			if len(s.Env) > 0 {
+				fmt.Fprintln(w, "    env:")
+				for _, ek := range sortedKeys(s.Env) {
+					fmt.Fprintf(w, "      %s: %s\n", ek, s.Env[ek])
+				}
+			}
+			fmt.Fprintf(w, "    readiness: %s\n", readinessDetail(s.Readiness))
+			if s.Stop != nil {
+				sig := s.Stop.Signal
+				if sig == "" {
+					sig = "SIGTERM"
+				}
+				to := 10
+				if s.Stop.TimeoutS != nil {
+					to = *s.Stop.TimeoutS
+				}
+				fmt.Fprintf(w, "    stop: %s after %ds\n", sig, to)
+			}
+		}
+	}
+	if m.Boundaries != nil && (len(m.Boundaries.DenyPaths) > 0 || len(m.Boundaries.DenyCommands) > 0) {
+		fmt.Fprintln(w, "\nboundaries:")
+		if len(m.Boundaries.DenyPaths) > 0 {
+			fmt.Fprintln(w, "  deny_paths:")
+			for _, p := range m.Boundaries.DenyPaths {
+				fmt.Fprintf(w, "    - %s\n", p)
+			}
+		}
+		if len(m.Boundaries.DenyCommands) > 0 {
+			fmt.Fprintln(w, "  deny_commands:")
+			for _, c := range m.Boundaries.DenyCommands {
+				fmt.Fprintf(w, "    - %s\n", c)
+			}
+		}
+	}
+	if t := m.Tooling; t != nil {
+		var toolingLines []string
+		if len(t.MCP) > 0 {
+			toolingLines = append(toolingLines, "  mcp:")
+			for _, s := range t.MCP {
+				toolingLines = append(toolingLines, fmt.Sprintf("    - name: %s", s.Name))
+				toolingLines = append(toolingLines, fmt.Sprintf("      transport: %s", s.Transport))
+				if s.Command != "" {
+					toolingLines = append(toolingLines, fmt.Sprintf("      command: %s", s.Command))
+					if len(s.Args) > 0 {
+						toolingLines = append(toolingLines, fmt.Sprintf("      args: %s", strings.Join(s.Args, " ")))
+					}
+				}
+				if s.URL != "" {
+					toolingLines = append(toolingLines, fmt.Sprintf("      url: %s", s.URL))
+				}
+				if len(s.EnvAllow) > 0 {
+					toolingLines = append(toolingLines, fmt.Sprintf("      env_allow: %s", strings.Join(s.EnvAllow, ", ")))
+				}
+			}
+		}
+		if len(t.Skills) > 0 {
+			toolingLines = append(toolingLines, "  skills:")
+			for _, sk := range t.Skills {
+				toolingLines = append(toolingLines, fmt.Sprintf("    - %s", sk))
+			}
+		}
+		if len(t.Subagents) > 0 {
+			toolingLines = append(toolingLines, "  subagents:")
+			for _, sa := range t.Subagents {
+				toolingLines = append(toolingLines, fmt.Sprintf("    - name: %s", sa.Name))
+				toolingLines = append(toolingLines, fmt.Sprintf("      path: %s", sa.Path))
+				if sa.Description != "" {
+					toolingLines = append(toolingLines, fmt.Sprintf("      description: %s", sa.Description))
+				}
+			}
+		}
+		if t.Permissions != nil && (len(t.Permissions.Allow) > 0 || len(t.Permissions.Deny) > 0) {
+			toolingLines = append(toolingLines, "  permissions:")
+			if len(t.Permissions.Allow) > 0 {
+				toolingLines = append(toolingLines, "    allow:")
+				for _, a := range t.Permissions.Allow {
+					toolingLines = append(toolingLines, fmt.Sprintf("      - %s", a))
+				}
+			}
+			if len(t.Permissions.Deny) > 0 {
+				toolingLines = append(toolingLines, "    deny:")
+				for _, d := range t.Permissions.Deny {
+					toolingLines = append(toolingLines, fmt.Sprintf("      - %s", d))
+				}
+			}
+		}
+		if t.Model != nil {
+			toolingLines = append(toolingLines, "  model:")
+			if t.Model.Hint != "" {
+				toolingLines = append(toolingLines, fmt.Sprintf("    hint: %s", t.Model.Hint))
+			}
+			if t.Model.Reason != "" {
+				toolingLines = append(toolingLines, fmt.Sprintf("    reason: %s", t.Model.Reason))
+			}
+		}
+		if len(toolingLines) > 0 {
+			fmt.Fprintln(w, "\ntooling:")
+			for _, l := range toolingLines {
+				fmt.Fprintln(w, l)
+			}
+		}
+	}
+	if ctx := m.Context; ctx != nil && (len(ctx.Links) > 0 || len(ctx.Docs) > 0) {
+		fmt.Fprintln(w, "\ncontext:")
+		if len(ctx.Links) > 0 {
+			fmt.Fprintln(w, "  links:")
+			for _, l := range ctx.Links {
+				fmt.Fprintf(w, "    - %s: %s\n", l.Title, l.URL)
+			}
+		}
+		if len(ctx.Docs) > 0 {
+			fmt.Fprintln(w, "  docs:")
+			for _, d := range ctx.Docs {
+				fmt.Fprintf(w, "    - %s\n", d)
+			}
+		}
+	}
+	for _, wmsg := range warnings {
+		fmt.Fprintf(w, "warning: %s\n", wmsg)
+	}
+}
+
+func readinessDetail(r manifest.Readiness) string {
+	switch {
+	case r.Port != nil:
+		return fmt.Sprintf("port %d", *r.Port)
+	case r.HTTP != nil:
+		return "http " + r.HTTP.URL
+	case r.Log != nil:
+		stream := r.Log.Stream
+		if stream == "" {
+			stream = "stdout"
+		}
+		return fmt.Sprintf("log %s (%s)", r.Log.Pattern, stream)
+	}
+	return "unknown"
+}
+
+func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
+	fmt.Fprintln(w, "<!-- faust:begin -->")
+	fmt.Fprintln(w, "## faust")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "`faust.yml` at the repository root is the contract. Read it before running commands.")
+	build, hasBuild := m.Commands["build"]
+	test, hasTest := m.Commands["test"]
+	buildStr := ""
+	testStr := ""
+	if hasBuild {
+		buildStr = commandString(build)
+	}
+	if hasTest {
+		testStr = commandString(test)
+	}
+	if buildStr != "" || testStr != "" {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Commands:")
+		if buildStr != "" {
+			fmt.Fprintf(w, "- build: `%s`\n", buildStr)
+		}
+		if testStr != "" {
+			fmt.Fprintf(w, "- test: `%s`\n", testStr)
+		}
+	}
+	if m.Boundaries != nil && len(m.Boundaries.DenyPaths) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Denied paths:")
+		for _, p := range m.Boundaries.DenyPaths {
+			fmt.Fprintf(w, "- `%s`\n", p)
+		}
+	}
+	fmt.Fprintln(w, "<!-- faust:end -->")
+}
+
+func defaultStr(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func defaultInt(p *int, def int) int {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+func nonNilMap(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
