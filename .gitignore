@@ -22,3 +22,5 @@ odd/
 /e2e/runs/
 # artifact trees from benchmark runs; results are committed as bench/results.md, never the trees
 /bench/runs/
+# wrapper build artifact; the command is committed, the binary never is
+/bench/wrapper/wrapper
