@@ -206,6 +206,7 @@ func violationCodes() map[string]string {
 		"deny_path_escape":         "A deny_paths entry contains .. or resolves outside the repo root (§3.5).",
 		"deny_overflow":            "A token appears in both permissions.allow and permissions.deny (§3.5).",
 		"containment_violation":    "A skills/subagents/context.docs path is absolute, escapes the repo, resolves outside via symlink, or does not exist (§3.5).",
+		"guard_violations":         "A command line or file path matched a boundary deny rule (deny_commands token-prefix, deny_paths glob). Advisory only; the real boundary is the grant (L9, invariant 6).",
 		"invalid_link_url":         "A context link url is not http://, https:// or file://.",
 		"name_not_unique":          "name collides with another manifest in the index at a different repo root (§3.5); emitted by validate/ls when the index exists.",
 		"short_not_unique":         "short collides with another manifest in the index; short addresses a workspace globally (§3.5); emitted by validate/ls when the index exists.",

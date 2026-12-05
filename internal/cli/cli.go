@@ -104,6 +104,11 @@ type flags struct {
 	RtSignal      string
 	RtWatch       string
 	RtServiceName string
+
+	// guard-only flags (rejected by every other command)
+	GuardStage string
+	GuardStdin bool
+	GuardPaths bool
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
@@ -180,9 +185,14 @@ Runtime flags (up/down/status):
   --watch <dur>      status: re-print the text status every <dur> until interrupted (mutually exclusive with --json)
   --service <name>   status: report only the named service
 
+Guard flags:
+  --stdin            read a command line from stdin, check against deny_commands
+  --paths            read file paths from stdin (one per line), check against deny_paths
+  --stage <stage>    shorthand: pre-commit auto-selects --paths, pre-push auto-selects --stdin
+
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime, no grants yet). Other commands exit 1 (usage).
+validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime, no grants yet), and guard (advisory boundary check). Other commands exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
@@ -256,6 +266,11 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runDown(f, prog, stdout, stderr, positional)
 	case "status":
 		return runStatus(f, prog, stdout, stderr, positional)
+	case "guard":
+		if len(positional) > 1 {
+			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		return runGuard(f, prog, stdout, stderr)
 	case "help":
 		fmt.Fprint(stdout, helpText)
 		return 0
@@ -273,6 +288,7 @@ var valueFlagNames = map[string]bool{
 	"--name": true, "--short": true, "--purpose": true, "--path": true, "--stack": true,
 	"--root": true, "--depth": true, "--set": true, "--unset": true,
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
+	"--stage": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -312,11 +328,15 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	upCmd := cmdName == "up"
 	downCmd := cmdName == "down"
 	statusCmd := cmdName == "status"
+	guardCmd := cmdName == "guard"
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
 		"--config":   &f.Config,
 		"--index":    &f.Index,
 		"--state":    &f.State,
+	}
+	if guardCmd {
+		valueFlags["--stage"] = &f.GuardStage
 	}
 	if upCmd || downCmd {
 		valueFlags["--timeout"] = &f.RtTimeoutStr
@@ -397,6 +417,16 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.RtFollow = true
+			case "--stdin":
+				if !guardCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GuardStdin = true
+			case "--paths":
+				if !guardCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GuardPaths = true
 			case "--print", "--force":
 				if !initCmd && !editCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
