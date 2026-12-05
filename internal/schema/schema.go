@@ -102,7 +102,7 @@ func commandTree() []Command {
 			Description: "rebuild the disposable machine-wide index (a cache, never the source of truth): walk --root (default: configured roots, then $HOME) up to --depth (default 3), decode and validate every faust.yml, write index.json atomically only when all are valid; exit 0, 2 on an invalid discovered manifest (no write), 3 on a missing --root; sorted by short, no timestamps, byte-identical on re-run"},
 		{Name: "up", Class: "write",
 			Flags:       []string{"--all", "--timeout", "--follow", "--json", "--dry-run"},
-			Description: "start declared services: fork detached children via sh -c (the manifest's own cmd string, verbatim, once), tracked by pidfile + command fingerprint in the state dir; a matching running service is left alone, not restarted, not duplicated (invariant 5); readiness-gated (port, http or log); exit 4 when a service crashes or readiness times out within --timeout, with no orphan left; no daemon: up forks and returns; grants are enforced from v4 (T37)"},
+			Description: "start declared services: fork detached children via sh -c (the manifest's own cmd string, verbatim, once), tracked by pidfile + command fingerprint in the state dir; a matching running service is left alone, not restarted, not duplicated (invariant 5); readiness-gated (port, http or log); grant check before spawn: missing/mismatched grant → exit 5, no spawn (fail-closed, v4); exit 4 when a service crashes or readiness times out within --timeout, with no orphan left; no daemon: up forks and returns"},
 		{Name: "down", Class: "write",
 			Flags:       []string{"--all", "--signal", "--timeout", "--json", "--dry-run"},
 			Description: "stop running services: send the configured signal, escalate to SIGKILL after stop.timeout_s; never signal a pid whose recorded command fingerprint does not match (pid reuse protection); stopping an already-stopped service exits 0 with changed:false"},
@@ -119,17 +119,17 @@ func commandTree() []Command {
 			Flags:       []string{"--yes", "--json", "--dry-run"},
 			Description: "record the locked resolutions locally in the state dir (no execution, no grant): refuses with exit 2 when faust.lock is missing or drifted until faust suite lock; without --yes (and without --dry-run) exits 1 (usage); an already-applied plan writes nothing (changed:false, exit 0)"},
 		{Name: "suite check", Class: "read",
-			Flags:       []string{"--json", "--lock <path>"},
-			Description: "verify faust.lock matches the manifest: exit 0 when every declared capability is locked and matches, exit 2 with code lock_drift naming each drifted capability and its changed fields, exit 2 when the lockfile is missing or malformed; read-only"},
+			Flags:       []string{"--json", "--lock <path>", "--require-grants"},
+			Description: "verify faust.lock matches the manifest: exit 0 when every declared capability is locked and matches, exit 2 with code lock_drift naming each drifted capability and its changed fields, exit 2 when the lockfile is missing or malformed; with --require-grants also checks grants; missing grant exits 5, drift exits 2 grant_drift; read-only"},
 		{Name: "suite lock", Class: "write",
 			Flags:       []string{"--update", "--json", "--dry-run"},
-			Description: "regenerate faust.lock (sorted by capability id, fingerprinted, no timestamps): byte-identical from unchanged inputs, changed:false and no write when already up to date; atomic temp+fsync+validate+rename; exit 2 on an invalid manifest; --update is the same pure regeneration"},
+			Description: "regenerate faust.lock (sorted by capability id, fingerprinted, no timestamps): byte-identical from unchanged inputs, changed:false and no write when already up to date; atomic temp+fsync+validate+rename; exit 2 on an invalid manifest; --update is the same pure regeneration. JSON output includes granted/missing capability counts."},
 		{Name: "grant", Class: "write",
-			Flags:       []string{"--list", "--allow <cap>", "--revoke <cap>", "--all", "--json", "--dry-run"},
-			Description: "manage machine grants in ~/.config/faust/grants.yml (0600, never committed); the repo requests, the machine grants; granting an already-granted capability is a no-op"},
+			Flags:       []string{"--list", "--allow <cap>", "--revoke <cap>", "--all", "--add", "--confirm", "--json", "--dry-run"},
+			Description: "manage machine grants in ~/.config/faust/grants.yml (0600, never committed); the repo requests, the machine grants; granting an already-granted capability is a no-op; drift fail-closed; exit 2 (wrong mode), 3 (not found), 5 (not granted)"},
 		{Name: "mcp", Class: "read",
 			Flags:       []string{"--list", "--serve", "--json"},
-			Description: "list or serve capabilities over MCP; --list is read-only, --serve is a long-lived stdio server that mutates nothing and exits 5 for an ungranted server"},
+			Description: "list or serve capabilities over MCP (stdio transport); --list is read-only; --serve is a long-lived resident process bounded by invocation; exposes exactly the granted MCP capabilities as tools; ungranted → exit 5 (fail-closed)"},
 	}
 }
 
@@ -212,5 +212,6 @@ func violationCodes() map[string]string {
 		"short_not_unique":         "short collides with another manifest in the index; short addresses a workspace globally (§3.5); emitted by validate/ls when the index exists.",
 		"short_changed":            "short differs from the value the index records for this repo root; faust edit --force accepts the rename, reports short_changed and marks existing grants stale — never silently retargeted (invariant 12, §3.5); emitted by edit, not by validate.",
 		"lock_drift":                "a declared capability differs from its faust.lock entry (missing, changed fingerprint or no longer declared): suite check and suite apply exit 2 until faust suite lock regenerates the lockfile (§5.3). The changed document fields are named in the violation message.",
+		"grant_drift":               "a capability's grant fingerprint differs from its current fingerprint (manifest changed since grant): suite check --require-grants exits 2 until the human re-grants; up/mcp --serve exit 5 (fail-closed, invariant 7, v4 criterion 3).",
 	}
 }

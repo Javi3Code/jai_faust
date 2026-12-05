@@ -32,9 +32,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Javi3Code/faust/internal/grant"
 	"github.com/Javi3Code/faust/internal/index"
 	"github.com/Javi3Code/faust/internal/manifest"
 	"github.com/Javi3Code/faust/internal/service"
+	"github.com/Javi3Code/faust/internal/suite"
 	"github.com/Javi3Code/faust/internal/validate"
 )
 
@@ -146,6 +148,14 @@ func runUp(f flags, prog string, stdout, stderr io.Writer, positional []string) 
 	timeout := service.DefaultUpTimeout
 	if f.RtTimeout > 0 {
 		timeout = time.Duration(f.RtTimeout) * time.Second
+	}
+
+	// Grant check (v4, invariant 7): verify all services are granted before spawning.
+	// Missing/mismatched grant → exit 5, no spawn (fail-closed).
+	if !f.DryRun {
+		if code := checkServiceGrants(f, ctx, m, svcs, stdout); code != 0 {
+			return code
+		}
 	}
 
 	data := upData{Path: ctx.mp, Services: []upServiceData{}, DryRun: f.DryRun}
@@ -587,4 +597,65 @@ func runtimeExternal(f flags, cmdName, msg string, retryable bool, stdout io.Wri
 	}
 	fmt.Fprintf(stdout, "%s: EXTERNAL FAILURE\n%s\n", cmdName, msg)
 	return 4
+}
+
+// checkServiceGrants verifies all services are granted before spawning.
+// Returns exit 5 if any service is ungranted (fail-closed, invariant 7).
+func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []manifest.Service, stdout io.Writer) int {
+	repoRoot := ctx.repoRoot
+	caps := suite.Resolve(m, repoRoot)
+	capMap := make(map[string]suite.Capability)
+	for _, cap := range caps {
+		capMap[cap.ID] = cap
+	}
+
+	store := grant.NewStore(grant.GrantsPath())
+	if err := store.Load(); err != nil {
+		// Missing grants file is OK (no grants → exit 5 below).
+		if _, ok := err.(*grant.ErrGrantsMode); ok {
+			// Wrong mode: hard error.
+			msg := err.Error() + "; grants file mode must be 0600"
+			if f.JSON {
+				writeJSON(stdout, Envelope{
+					Schema: "faust/v1", Command: "up", OK: false,
+					Error: &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
+					Meta:  Meta{ExitCode: 2}, Next: []NextEntry{},
+				})
+			} else {
+				fmt.Fprintln(stdout, msg)
+			}
+			return 2
+		}
+	}
+
+	var ungranted []string
+	for _, svc := range svcs {
+		id := "services/" + svc.Name
+		cap, ok := capMap[id]
+		if !ok {
+			// Service capability not declared (shouldn't happen, but fail-safe).
+			ungranted = append(ungranted, id)
+			continue
+		}
+		if !store.IsGranted(cap.Fingerprint) {
+			ungranted = append(ungranted, id)
+		}
+	}
+
+	if len(ungranted) > 0 {
+		msg := fmt.Sprintf("ungranted service(s): %s", strings.Join(ungranted, ", "))
+		if f.JSON {
+			writeJSON(stdout, Envelope{
+				Schema: "faust/v1", Command: "up", OK: false,
+				Error: &EnvelopeError{Code: "capability_not_granted", Message: msg, Retryable: false},
+				Meta:  Meta{ExitCode: 5},
+				Next: []NextEntry{{By: "user", Command: strPtr("faust grant --all"), Description: "grant all capabilities"}},
+			})
+		} else {
+			fmt.Fprintf(stdout, "up: %s\nrun 'faust grant --all' to grant\n", msg)
+		}
+		return 5
+	}
+
+	return 0
 }

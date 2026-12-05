@@ -111,9 +111,22 @@ type flags struct {
 	GuardPaths bool
 
 	// suite-only flags (rejected by every other command)
-	SuiteLock   string // --lock <path> (plan/check/lock/apply)
-	SuiteUpdate bool   // --update (lock)
-	SuiteYes    bool   // --yes (apply)
+	SuiteLock         string // --lock <path> (plan/check/lock/apply)
+	SuiteUpdate       bool   // --update (lock)
+	SuiteYes          bool   // --yes (apply)
+	SuiteRequireGrants bool  // --require-grants (check)
+
+	// grant-only flags (rejected by every other command)
+	GrantAllow  []string // --allow <cap> (repeatable)
+	GrantRevoke []string // --revoke <cap> (repeatable)
+	GrantAdd    bool     // --add
+	GrantConfirm bool    // --confirm
+	GrantAll    bool     // --all (grant)
+	GrantList   bool     // --list (grant)
+
+	// mcp-only flags (rejected by every other command)
+	McpList  bool // --list (mcp)
+	McpServe bool // --serve
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
@@ -144,8 +157,8 @@ Commands:
   status                       show service status
   guard                        check boundaries (advisory)
   suite plan|apply|check|lock  capability plan/apply/check/lock (v3 expander)
-  grant                        manage machine grants
-  mcp                          list or serve capabilities over MCP
+  grant --list|--add|--allow|--revoke|--all  manage machine grants (v4 grant boundary)
+  mcp --list|--serve                 list or serve capabilities over MCP (v4)
 
 Global flags:
   --json             stdout becomes one JSON envelope (faust/v1)
@@ -199,10 +212,22 @@ Suite flags (suite plan|apply|check|lock):
   --lock <path>      lockfile location (default faust.lock at the repository root)
   --update           lock: regenerate the lockfile (same semantics as plain lock: it is a pure function of the manifest)
   --yes              apply: required to record resolutions (or use --dry-run to preview)
+  --require-grants   check: also verify grants; missing grant exits 5, drift exits 2
+
+Grant flags:
+  --list              list grants with status
+  --add [--confirm]   present capabilities, --confirm writes or piped YAML must match
+  --allow <cap>       grant one capability by id (repeatable)
+  --all               grant all capabilities
+  --revoke <fp>       revoke a grant by fingerprint (repeatable)
+
+MCP flags:
+  --list   list declared MCP capabilities with granted state (read-only)
+  --serve  start an MCP server (stdio transport, resident)
 
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime, no grants yet), guard (advisory boundary check), and suite plan|check|lock|apply (v3 expander). Other commands exit 1 (usage).
+validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime), guard (advisory boundary check), suite plan|check|lock|apply (v3 expander), and grant, mcp (v4 grant boundary). Other commands exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
@@ -283,6 +308,10 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runGuard(f, prog, stdout, stderr)
 	case "suite":
 		return runSuite(f, prog, stdout, stderr, positional)
+	case "grant":
+		return runGrant(f, prog, stdout, stderr, positional)
+	case "mcp":
+		return runMcp(f, prog, stdout, stderr, positional)
 	case "help":
 		fmt.Fprint(stdout, helpText)
 		return 0
@@ -300,7 +329,7 @@ var valueFlagNames = map[string]bool{
 	"--name": true, "--short": true, "--purpose": true, "--path": true, "--stack": true,
 	"--root": true, "--depth": true, "--set": true, "--unset": true,
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
-	"--stage": true, "--lock": true,
+	"--stage": true, "--lock": true, "--allow": true, "--revoke": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -370,6 +399,8 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	statusCmd := cmdName == "status"
 	guardCmd := cmdName == "guard"
 	suiteCmd := cmdName == "suite"
+	grantCmd := cmdName == "grant"
+	mcpCmd := cmdName == "mcp"
 	suiteSub := suiteSubcommand(args)
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
@@ -382,6 +413,9 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	}
 	if suiteCmd {
 		valueFlags["--lock"] = &f.SuiteLock
+	}
+	if grantCmd {
+		// --allow and --revoke are repeatable; handled in the switch below
 	}
 	if upCmd || downCmd {
 		valueFlags["--timeout"] = &f.RtTimeoutStr
@@ -471,10 +505,13 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				}
 				f.RmIfExists = true
 			case "--all":
-				if !upCmd && !downCmd {
+				if upCmd || downCmd {
+					f.RtAll = true
+				} else if grantCmd {
+					f.GrantAll = true
+				} else {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
-				f.RtAll = true
 			case "--follow":
 				if !upCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
@@ -540,6 +577,52 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.ScanPrune = true
+			case "--allow":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.GrantAllow = append(f.GrantAllow, args[i])
+			case "--revoke":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.GrantRevoke = append(f.GrantRevoke, args[i])
+			case "--add":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GrantAdd = true
+			case "--confirm":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GrantConfirm = true
+			case "--require-grants":
+				if !(suiteCmd && suiteSub == "check") {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.SuiteRequireGrants = true
+			case "--serve":
+				if !mcpCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.McpServe = true
+			case "--list":
+				if grantCmd {
+					f.GrantList = true
+				} else if mcpCmd {
+					f.McpList = true
+				} else {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
 			case "--help", "-h":
 				f.Help = true
 			case "--version":

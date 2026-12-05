@@ -142,6 +142,7 @@ func TestUpStartsServiceReadyAndWritesPidfile(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	r := runIn(t, bin, repo, env, "up", "--all", "--json")
 	if r.exit != 0 {
@@ -200,6 +201,7 @@ func TestUpTwiceStartsExactlyOneProcess(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	first := runIn(t, bin, repo, env, "up", "--all", "--json")
 	if first.exit != 0 {
@@ -229,6 +231,7 @@ func TestUpDryRunSpawnsNothing(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	r := runIn(t, bin, repo, env, "up", "--all", "--dry-run", "--json")
 	if r.exit != 0 {
@@ -251,6 +254,7 @@ func TestUpUnknownServiceExit3(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 	r := runIn(t, bin, repo, env, "up", "nosuch", "--json")
 	if r.exit != 3 {
 		t.Fatalf("up nosuch exit = %d, want 3 (stdout: %q)", r.exit, r.stdout)
@@ -286,6 +290,7 @@ services:
 `, pidFile)
 	repo := fixtureRepo(t, manifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	r := runIn(t, bin, repo, env, "up", "--all", "--timeout", "2", "--json")
 	if r.exit != 4 {
@@ -329,6 +334,7 @@ services:
 `, pidFile)
 	repo := fixtureRepo(t, manifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	r := runIn(t, bin, repo, env, "up", "--all", "--timeout", "1", "--json")
 	if r.exit != 4 {
@@ -358,6 +364,7 @@ func TestDownStopsServiceAndSecondDownIsNoop(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	up := runIn(t, bin, repo, env, "up", "--all", "--json")
 	if up.exit != 0 {
@@ -401,6 +408,7 @@ func TestDownDryRunStopsNothing(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	up := runIn(t, bin, repo, env, "up", "--all", "--json")
 	pid := envelopeData(t, up)["services"].([]any)[0].(map[string]any)["pid"].(float64)
@@ -423,6 +431,7 @@ func TestDownUnknownServiceExit3(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 	r := runIn(t, bin, repo, env, "down", "nosuch", "--json")
 	if r.exit != 3 {
 		t.Fatalf("down nosuch exit = %d, want 3 (stdout: %q)", r.exit, r.stdout)
@@ -433,6 +442,7 @@ func TestDownFingerprintMismatchNotSignalled(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	up := runIn(t, bin, repo, env, "up", "--all", "--json")
 	if up.exit != 0 {
@@ -487,6 +497,7 @@ services:
 `, pidFile)
 	repo := fixtureRepo(t, manifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	up := runIn(t, bin, repo, env, "up", "--all", "--json")
 	if up.exit != 0 {
@@ -512,6 +523,7 @@ func TestStatusStoppedServices(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	r := runIn(t, bin, repo, env, "status", "--json")
 	if r.exit != 0 {
@@ -527,6 +539,7 @@ func TestStatusServiceFilterAndUnknown(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 
 	r := runIn(t, bin, repo, env, "status", "--service", "greeter", "--json")
 	if r.exit != 0 {
@@ -547,6 +560,7 @@ func TestStatusWatchAndJSONAreMutuallyExclusive(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, runtimeManifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 	r := runIn(t, bin, repo, env, "status", "--watch", "1s", "--json")
 	if r.exit != 1 {
 		t.Fatalf("--watch --json exit = %d, want 1 (usage): %+v", r.exit, r)
@@ -603,6 +617,7 @@ services:
 `
 	repo := fixtureRepo(t, manifest)
 	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
 	r := runIn(t, bin, repo, env, "up", "--all", "--follow")
 	if r.exit != 0 {
 		t.Fatalf("up --follow exit = %d (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
@@ -626,5 +641,14 @@ func TestRuntimeHelpFooter(t *testing.T) {
 		if !strings.Contains(h.stdout, want) {
 			t.Fatalf("help must document %q: %q", want, h.stdout)
 		}
+	}
+}
+// grantAll runs `faust grant --all` in the given repo/env, then locks.
+// This is required for v4 grant enforcement: up/down require grants.
+func grantAll(t *testing.T, bin, repo string, env []string) {
+	t.Helper()
+	r := runIn(t, bin, repo, env, "grant", "--all", "--json")
+	if r.exit != 0 {
+		t.Fatalf("grant --all failed: %s", r.stdout)
 	}
 }

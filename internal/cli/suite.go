@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Javi3Code/faust/internal/grant"
 	"github.com/Javi3Code/faust/internal/index"
 	"github.com/Javi3Code/faust/internal/manifest"
 	"github.com/Javi3Code/faust/internal/suite"
@@ -233,6 +234,14 @@ func runSuiteCheck(f flags, prog string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	// Grant check (--require-grants): verify all capabilities are granted.
+	// Missing grant → exit 5; drift (fingerprint mismatch) → exit 2 grant_drift.
+	if f.SuiteRequireGrants {
+		if code := checkGrantsForSuite(f, ctx, stdout); code != 0 {
+			return code
+		}
+	}
+
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "suite check", OK: true,
@@ -412,4 +421,57 @@ func suiteApplyRefusal(f flags, ctx *suiteContext, ae *suite.ApplyError, stdout 
 	}
 	fmt.Fprintln(stdout, ae.Msg)
 	return 2
+}
+
+// checkGrantsForSuite verifies all declared capabilities are granted.
+// Missing grant → exit 5; drift (grant fingerprint ≠ capability fingerprint) → exit 2 grant_drift.
+// Missing grant → exit 5.
+func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
+	caps := suite.Resolve(ctx.m, ctx.repoRoot)
+
+	store := grant.NewStore(grant.GrantsPath())
+	if err := store.Load(); err != nil {
+		// Missing grants file or wrong mode: report exit 5.
+		msg := fmt.Sprintf("no grants found; %d capabilities require grants", len(caps))
+		if f.JSON {
+			writeJSON(stdout, Envelope{
+				Schema: "faust/v1", Command: "suite check", OK: false,
+				Error: &EnvelopeError{Code: "capability_not_granted", Message: msg, Hint: "run faust grant --all", Retryable: false},
+				Meta:  Meta{ExitCode: 5},
+				Next: []NextEntry{{By: "user", Command: strPtr("faust grant --all"), Description: "grant all capabilities"}},
+			})
+		} else {
+			fmt.Fprintf(stdout, "suite check: %s\n", msg)
+		}
+		return 5
+	}
+
+	// Check each capability: if fingerprint not granted, it's missing.
+	var missing []string
+	for _, cap := range caps {
+		if !store.IsGranted(cap.Fingerprint) {
+			missing = append(missing, cap.ID)
+		}
+	}
+
+	if len(missing) > 0 {
+		msg := fmt.Sprintf("ungranted capability(s): %s", strings.Join(missing, ", "))
+		if f.JSON {
+			writeJSON(stdout, Envelope{
+				Schema: "faust/v1", Command: "suite check", OK: false,
+				Data: suiteCheckData{ManifestPath: ctx.manifestPath, LockPath: ctx.lockPath, UpToDate: true, Checked: len(caps)},
+				Warnings: ctx.warnings,
+				Error: &EnvelopeError{
+					Code: "capability_not_granted", Message: msg, Retryable: false,
+				},
+				Meta: Meta{ExitCode: 5},
+				Next: []NextEntry{{By: "user", Command: strPtr("faust grant --all"), Description: "grant all capabilities"}},
+			})
+		} else {
+			fmt.Fprintf(stdout, "suite check: ungranted: %s\n", msg)
+		}
+		return 5
+	}
+
+	return 0
 }
