@@ -11,7 +11,9 @@ coverage.*
 .idea/
 .vscode/
 
-# harness scaffolding
+# local agent scaffolding: not part of the project
+.agents/
+odd/
 .atl/
 
 # local scratch

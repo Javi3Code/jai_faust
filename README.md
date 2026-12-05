@@ -12,19 +12,22 @@ anything.
 ## Status
 
 **Pre-v1: contract only.** This repository currently contains the specification
-and the migration record. The Go implementation starts at v1 (`validate`, `ls`,
-`show`, `init`, `add`, `edit`, `rm`, `scan`) and continues through v2 (runtime),
-v3 (expander) and v4 (grant boundary). No binary, no module, no release yet.
-Nothing here is installable.
+and the migration record under `docs/ai/`. The Go implementation starts at v1
+(`validate`, `ls`, `show`, `init`, `add`, `edit`, `rm`, `scan`) and continues
+through v2 (runtime), v3 (expander) and v4 (grant boundary). No binary, no
+module, no release yet. Nothing here is installable.
+
+Local agent scaffolding — `.agents/` (skills) and `odd/` (task tracking) — is
+gitignored on purpose: it is harness state, not project content.
 
 ## Read this
 
-- [SPEC.md](SPEC.md) — the technical contract: data model, CLI surface, exit
-  codes, trust model, architecture, stages, risks.
-- [MIGRATION.md](MIGRATION.md) — the old-to-new mapping, function by function,
-  with what is kept and what is deliberately abandoned.
-- [skills/faust/SKILL.md](skills/faust/SKILL.md) — the operating rules for
-  anyone, human or model, changing this codebase.
+- [docs/ai/SPEC.md](docs/ai/SPEC.md) — the technical contract: data model, CLI
+  surface, exit codes, trust model, architecture, stages, risks.
+- [docs/ai/MIGRATION.md](docs/ai/MIGRATION.md) — the old-to-new mapping, function
+  by function, with what is kept and what is deliberately abandoned.
+- `.agents/skills/faust/SKILL.md` — local operating rules for anyone, human or
+  model, changing this codebase. Not committed; it lives with the workspace.
 
 ## History
 
