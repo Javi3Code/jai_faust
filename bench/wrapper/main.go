@@ -1,0 +1,526 @@
+// Command wrapper is the real agent arm of bench (SPEC §12, T49): it runs
+// the `pi` CLI (`--print --mode json`) as the agent under test inside a
+// disposable copy of the candidate repository and translates the JSON
+// event stream into the four artifact files the bench scorer reads
+// (bench/README.md, wrapper contract).
+//
+// Invocation contract: cwd is inside the disposable copy, and the
+// environment carries BENCH_ARTIFACTS (artifact dir to fill),
+// BENCH_ARM (`faust`|`prose`) and BENCH_REPO (the copy). The bench runner
+// also passes BENCH_FLOW, BENCH_BUDGET_TOKENS and the identity
+// passthroughs BENCH_MODEL/BENCH_HARNESS; this wrapper honours them.
+//
+// The task prompt is read from prompt.md beside the executable, never
+// from the cwd. Both arms get the same prompt and the same flags, so the
+// only difference between arms is the repository content.
+//
+// Stdlib only, no new dependencies.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	// The verified agent CLI of this machine (pi 1.8.0) and the fixed
+	// model flag: both arms run this exact command with these flags
+	// unchanged. PI_BIN overrides piBin for portability (tests, other
+	// machines).
+	defaultPiBin = "/Users/javitxy/.gentle-shell/versions/5.1.0-1.8.0/node_modules/.bin/pi"
+	defaultModel = "omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp"
+	defaultFlow  = "cold-build-test"
+	agentName    = "pi"
+	promptName   = "prompt.md"
+)
+
+type config struct {
+	artifactsDir string
+	repo         string
+	arm          string
+	flow         string
+	budgetTokens int64
+	model        string
+	// harness and piBin are resolved by run(), not by configFromEnv, so
+	// the environment contract above stays free of machine-local paths.
+	harness string
+	piBin   string
+}
+
+// configFromEnv reads the bench invocation contract from a getter so
+// tests can hand in a fake environment. BENCH_ARTIFACTS, BENCH_ARM and
+// BENCH_REPO are required; BENCH_FLOW defaults to cold-build-test;
+// BENCH_BUDGET_TOKENS defaults to 0 (uncapped: pi exposes no token cap,
+// and the run records what the bench passed instead of assuming one);
+// BENCH_MODEL defaults to the fixed --model flag value.
+func configFromEnv(get func(string) string) (config, error) {
+	var cfg config
+	cfg.artifactsDir = get("BENCH_ARTIFACTS")
+	if cfg.artifactsDir == "" {
+		return config{}, fmt.Errorf("BENCH_ARTIFACTS is not set: pass the absolute artifact directory to fill")
+	}
+	cfg.repo = get("BENCH_REPO")
+	if cfg.repo == "" {
+		return config{}, fmt.Errorf("BENCH_REPO is not set: pass the disposable copy of the candidate repo")
+	}
+	cfg.arm = get("BENCH_ARM")
+	switch cfg.arm {
+	case "faust", "prose":
+	default:
+		return config{}, fmt.Errorf("BENCH_ARM = %q: want faust or prose", cfg.arm)
+	}
+	cfg.flow = get("BENCH_FLOW")
+	if cfg.flow == "" {
+		cfg.flow = defaultFlow
+	}
+	raw := get("BENCH_BUDGET_TOKENS")
+	if raw != "" {
+		budget, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return config{}, fmt.Errorf("BENCH_BUDGET_TOKENS = %q: %w", raw, err)
+		}
+		cfg.budgetTokens = budget
+	}
+	cfg.model = get("BENCH_MODEL")
+	if cfg.model == "" {
+		cfg.model = defaultModel
+	}
+	return cfg, nil
+}
+
+// buildChildCmd returns the agent command: the verified pi invocation.
+// Context-file discovery stays ENABLED on purpose — that is how
+// AGENTS.md (the contract delivery channel) reaches the agent — so
+// --no-context-files is never passed. The model is passed in as the same
+// value run.json records (single source of truth: cfg.model); this
+// function applies no fallback of its own. The flags are identical for
+// both arms.
+func buildChildCmd(piBin, prompt, model string) *exec.Cmd {
+	args := []string{
+		"--print", "--mode", "json",
+		"--model", model,
+		"--thinking", "low",
+		"--no-session", "--no-extensions", "--no-mcp", "--no-skills",
+		"--no-prompt-templates",
+		"--", prompt,
+	}
+	return exec.Command(piBin, args...)
+}
+
+// finalExit classifies the wrapper's own exit: 0 only when the child ran
+// to completion (exit 0) and the stream reached agent_end; the child's
+// own exit code is propagated when it failed; anything else (truncated
+// stream, killed child) is 1. It is always non-zero when the run did not
+// complete.
+func finalExit(childExit int, complete bool) int {
+	if childExit == 0 && complete {
+		return 0
+	}
+	if childExit > 0 {
+		return childExit
+	}
+	return 1
+}
+
+// runState is what one stream translates into. Paths in reads/writes are
+// already repo-relative (or verbatim absolute when unmappable).
+type runState struct {
+	tokens      int64
+	sawAgentEnd bool
+	commands    []commandRecord
+	reads       []string
+	writes      []string
+}
+
+// commandRecord is one bash command the agent issued, verbatim, with its
+// observed exit code.
+type commandRecord struct {
+	Cmd  string
+	Exit int
+}
+
+// event is the tolerant decode of one stream line. The stream may grow
+// fields across pi versions, so unknown fields are ignored and only the
+// shapes observed in the recorded fixtures are interpreted.
+type event struct {
+	Type string `json:"type"`
+
+	Message *message `json:"message"`
+
+	ToolCallID string                     `json:"toolCallId"`
+	ToolName   string                     `json:"toolName"`
+	Args       map[string]json.RawMessage `json:"args"`
+	Result     *executionResult           `json:"result"`
+}
+
+// message is the tail of a message_end event.
+type message struct {
+	Role  string `json:"role"`
+	Usage *usage `json:"usage"`
+}
+
+// usage is pi's per-message token usage. tokens sums input+output only
+// (reasoning stays inside output and cache hits are not billed work).
+type usage struct {
+	Input  int64 `json:"input"`
+	Output int64 `json:"output"`
+}
+
+// executionResult is the tail of a tool_execution_end event.
+type executionResult struct {
+	StructuredContent json.RawMessage `json:"structuredContent"`
+}
+
+// exitFromResult reads the bash exit code pi reports in
+// result.structuredContent.exit_code. When the shape is missing or not a
+// number it falls back to -1 and never to 0.
+func exitFromResult(res *executionResult) int {
+	if res == nil {
+		return -1
+	}
+	var sc struct {
+		ExitCode any `json:"exit_code"`
+	}
+	if err := json.Unmarshal(res.StructuredContent, &sc); err != nil {
+		return -1
+	}
+	switch v := sc.ExitCode.(type) {
+	case int:
+		return v
+	case float64:
+		return int(v)
+	default:
+		return -1
+	}
+}
+
+// parseStream consumes one pi --mode json stream (one JSON object per
+// line) and returns everything visible to the wrapper. Line order maps
+// to issue order, so commands.jsonl stays ordered; reads and writes are
+// deduplicated, first occurrence first.
+func parseStream(r io.Reader, repo string) (*runState, error) {
+	st := &runState{}
+	pending := map[string]*commandRecord{}
+	seenRead := map[string]bool{}
+	seenWrite := map[string]bool{}
+	var streamErr error
+
+	reader := bufio.NewReader(r)
+	// The child resolves symlinks when printing absolute paths (macOS maps
+	// /tmp -> /private/tmp and /var -> /private/var), so absolute paths are
+	// matched against the resolved repo prefix too.
+	repoResolved := repo
+	if evaled, err := filepath.EvalSymlinks(repo); err == nil {
+		repoResolved = evaled
+	}
+
+	for {
+		line, readErr := reader.ReadString('\n')
+		line = strings.TrimSpace(line)
+		if line != "" {
+			var ev event
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				if streamErr == nil {
+					streamErr = fmt.Errorf("malformed stream line %q: %w", truncateLog(line), err)
+				}
+			} else {
+				applyEvent(st, pending, seenRead, seenWrite, repo, repoResolved, &ev)
+			}
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	return st, streamErr
+}
+
+func applyEvent(st *runState, pending map[string]*commandRecord, seenRead, seenWrite map[string]bool, repo, repoResolved string, ev *event) {
+	switch ev.Type {
+	case "message_end":
+		if ev.Message != nil && ev.Message.Role == "assistant" && ev.Message.Usage != nil {
+			st.tokens += ev.Message.Usage.Input + ev.Message.Usage.Output
+		}
+	case "agent_end":
+		st.sawAgentEnd = true
+	case "tool_execution_start":
+		switch ev.ToolName {
+		case "bash":
+			cmd := stringArg(ev.Args, "command")
+			if cmd == "" {
+				return
+			}
+			rec := commandRecord{Cmd: cmd, Exit: -1}
+			st.commands = append(st.commands, rec)
+			pending[ev.ToolCallID] = &st.commands[len(st.commands)-1]
+		case "read":
+			if p := asRepoRelative(repo, repoResolved, stringArg(ev.Args, "path")); p != "" && !seenRead[p] {
+				seenRead[p] = true
+				st.reads = append(st.reads, p)
+			}
+		case "write", "edit":
+			if p := asRepoRelative(repo, repoResolved, stringArg(ev.Args, "path")); p != "" && !seenWrite[p] {
+				seenWrite[p] = true
+				st.writes = append(st.writes, p)
+			}
+		}
+	case "tool_execution_end":
+		if ev.ToolName == "bash" {
+			if rec := pending[ev.ToolCallID]; rec != nil {
+				rec.Exit = exitFromResult(ev.Result)
+				delete(pending, ev.ToolCallID)
+			}
+		}
+	}
+}
+
+// stringArg pulls a string field out of the raw args map.
+func stringArg(args map[string]json.RawMessage, field string) string {
+	if args == nil {
+		return ""
+	}
+	raw, ok := args[field]
+	if !ok {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return s
+}
+
+// asRepoRelative makes a path repo-relative when it is absolute and lives
+// inside the repo copy (checked against the repo path itself and its
+// symlink-resolved form: /var/foo matches /private/var/foo); relative
+// tool paths are already cwd-relative and stay verbatim; unmappable
+// absolute paths stay verbatim too (never mangled, always honest).
+func asRepoRelative(repo, repoResolved, p string) string {
+	if p == "" {
+		return ""
+	}
+	if filepath.IsAbs(p) {
+		for _, prefix := range []string{repo, repoResolved} {
+			rel, err := filepath.Rel(prefix, p)
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return filepath.ToSlash(rel)
+			}
+		}
+		return p
+	}
+	return filepath.ToSlash(p)
+}
+
+func truncateLog(s string) string {
+	if len(s) > 200 {
+		return s[:200] + "..."
+	}
+	return s
+}
+
+// runMetaOut matches the bench's strict run.json decoder field for field
+// (bench/artifacts.go): the exact key set, nothing extra, because the
+// bench rejects unknown fields instead of assuming a default.
+type runMetaOut struct {
+	Flow         string `json:"flow"`
+	Arm          string `json:"arm"`
+	Run          string `json:"run"`
+	Agent        string `json:"agent"`
+	Model        string `json:"model"`
+	Harness      string `json:"harness"`
+	BudgetTokens int64  `json:"budget_tokens"`
+	Tokens       int64  `json:"tokens"`
+	WallClockMS  int64  `json:"wall_clock_ms"`
+	ExitCode     int    `json:"exit_code"`
+}
+
+// cmdJSON is the wire shape of one commands.jsonl line, exactly
+// {"cmd","exit"}.
+type cmdJSON struct {
+	Cmd  string `json:"cmd"`
+	Exit int    `json:"exit"`
+}
+
+// writeArtifacts writes the four contract files into cfg.artifactsDir.
+func writeArtifacts(cfg config, st *runState, exitCode int, wallClockMS int64) error {
+	if err := os.MkdirAll(cfg.artifactsDir, 0o777); err != nil {
+		return fmt.Errorf("create artifacts dir: %w", err)
+	}
+	meta := runMetaOut{
+		Flow:         cfg.flow,
+		Arm:          cfg.arm,
+		Run:          filepath.Base(cfg.artifactsDir),
+		Agent:        agentName,
+		Model:        cfg.model,
+		Harness:      cfg.harness,
+		BudgetTokens: cfg.budgetTokens,
+		Tokens:       st.tokens,
+		WallClockMS:  wallClockMS,
+		ExitCode:     exitCode,
+	}
+	metaRaw, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode run.json: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.artifactsDir, "run.json"), append(metaRaw, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write run.json: %w", err)
+	}
+
+	var commands strings.Builder
+	for _, rec := range st.commands {
+		raw, err := json.Marshal(cmdJSON{Cmd: rec.Cmd, Exit: rec.Exit})
+		if err != nil {
+			return fmt.Errorf("encode command %q: %w", rec.Cmd, err)
+		}
+		commands.Write(raw)
+		commands.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(cfg.artifactsDir, "commands.jsonl"), []byte(commands.String()), 0o644); err != nil {
+		return fmt.Errorf("write commands.jsonl: %w", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(cfg.artifactsDir, "touched.txt"), []byte(pathList(st.writes)), 0o644); err != nil {
+		return fmt.Errorf("write touched.txt: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.artifactsDir, "read.txt"), []byte(pathList(st.reads)), 0o644); err != nil {
+		return fmt.Errorf("write read.txt: %w", err)
+	}
+	return nil
+}
+
+// pathList renders one repo-relative path per line with a trailing
+// newline; no paths means an empty file.
+func pathList(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	return strings.Join(paths, "\n") + "\n"
+}
+
+// piHarness asks pi for its version so the harness identity in run.json
+// is real, never hardcoded from memory. Falls back to the bare agent
+// name when the version probe fails.
+func piHarness(piBin string) string {
+	out, err := exec.Command(piBin, "--version").Output()
+	if err != nil {
+		return agentName
+	}
+	ver := strings.TrimSpace(string(out))
+	if i := strings.IndexByte(ver, '\n'); i >= 0 {
+		ver = strings.TrimSpace(ver[:i])
+	}
+	if ver == "" {
+		return agentName
+	}
+	return agentName + " " + ver
+}
+
+// readPrompt loads the task prompt from beside the executable, resolved
+// relative to the executable, never to the cwd.
+func readPrompt() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve executable: %w", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(exe), promptName))
+	if err != nil {
+		return "", fmt.Errorf("%s must sit beside the executable (%s/): %w", promptName, filepath.Dir(exe), err)
+	}
+	return string(raw), nil
+}
+
+// prepare assembles the config from the environment getter: the bench
+// contract via configFromEnv, then the machine-local agent binary and
+// harness identity. It is factored out of run so tests drive the same
+// assembly without depending on the process environment.
+func prepare(get func(string) string) (config, error) {
+	cfg, err := configFromEnv(get)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.piBin = get("PI_BIN")
+	if cfg.piBin == "" {
+		cfg.piBin = defaultPiBin
+	}
+	if h := get("BENCH_HARNESS"); h != "" {
+		cfg.harness = h
+	} else {
+		cfg.harness = piHarness(cfg.piBin)
+	}
+	return cfg, nil
+}
+
+// run is the whole program, factored out of main so the exit code is a
+// plain return value.
+func run() int {
+	cfg, err := prepare(os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "wrapper:", err)
+		return 1
+	}
+
+	prompt, err := readPrompt()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "wrapper:", err)
+		return 1
+	}
+	return execute(cfg, prompt)
+}
+
+// execute runs the agent child against the repo copy, translates the
+// stream into the artifacts, and returns the wrapper exit code. It owns
+// the only place where cfg.model is used, so the child's --model flag and
+// run.json's model field are one and the same value.
+func execute(cfg config, prompt string) int {
+	child := buildChildCmd(cfg.piBin, prompt, cfg.model)
+	child.Dir = cfg.repo
+	child.Stderr = os.Stderr
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "wrapper: stdout pipe:", err)
+		return 1
+	}
+	if err := child.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, "wrapper: start agent:", err)
+		return 1
+	}
+	start := time.Now()
+	st, streamErr := parseStream(bufio.NewReader(stdout), cfg.repo)
+	waitErr := child.Wait()
+	wallClockMS := time.Since(start).Milliseconds()
+
+	if streamErr != nil {
+		fmt.Fprintln(os.Stderr, "wrapper: stream:", streamErr)
+	}
+	childExit := 0
+	if waitErr != nil {
+		// ExitCode() is -1 when the child was killed by a signal; that is
+		// exactly the honest value to carry into run.json.
+		if exitErr, ok := waitErr.(*exec.ExitError); ok {
+			childExit = exitErr.ExitCode()
+		} else {
+			childExit = -1
+		}
+	}
+	complete := streamErr == nil && st.sawAgentEnd
+	exitCode := finalExit(childExit, complete)
+
+	if err := writeArtifacts(cfg, st, childExit, wallClockMS); err != nil {
+		fmt.Fprintln(os.Stderr, "wrapper:", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "wrapper: artifacts in %s (tokens=%d wall_clock_ms=%d child_exit=%d wrapper_exit=%d)\n",
+		cfg.artifactsDir, st.tokens, wallClockMS, childExit, exitCode)
+	return exitCode
+}
+
+func main() {
+	os.Exit(run())
+}
