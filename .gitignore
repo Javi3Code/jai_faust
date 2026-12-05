@@ -1,0 +1,18 @@
+# build output
+/faust
+dist/
+
+# go test binaries and coverage
+*.test
+*.out
+coverage.*
+
+# editors
+.idea/
+.vscode/
+
+# harness scaffolding
+.atl/
+
+# local scratch
+*.log
