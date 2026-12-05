@@ -154,6 +154,15 @@ type suiteCheckData struct {
 	Changed      int          `json:"changed"`
 	Removed      int          `json:"removed"`
 	Drift        []manifest.Issue `json:"drift,omitempty"`
+	Verification *verificationSummary `json:"verification,omitempty"` // T40/S11: surfaces verification declarations (not executed, invariant 9)
+}
+
+// verificationSummary declares the verification section for suite check surfacing.
+// faust does NOT execute these checks — reads never execute (invariant 9).
+// Execution belongs to the consumer/harness.
+type verificationSummary struct {
+	Declared bool   `json:"declared"`
+	Checks   int    `json:"checks"` // count of declared check commands
 }
 
 func runSuiteCheck(f flags, prog string, stdout, stderr io.Writer) int {
@@ -239,6 +248,16 @@ func runSuiteCheck(f flags, prog string, stdout, stderr io.Writer) int {
 	if f.SuiteRequireGrants {
 		if code := checkGrantsForSuite(f, ctx, stdout); code != 0 {
 			return code
+		}
+	}
+
+	// Surface verification declarations (T40/S11): declarative surfacing only.
+	// faust does NOT execute verification commands in suite check — reads never
+	// execute (invariant 9). Execution belongs to the consumer/harness.
+	if ctx.m.Verification != nil {
+		data.Verification = &verificationSummary{
+			Declared: true,
+			Checks:   len(ctx.m.Verification.Checks),
 		}
 	}
 

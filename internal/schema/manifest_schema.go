@@ -205,6 +205,53 @@ func manifestSchema() map[string]any {
 		},
 	}
 
+	// setupSchema: optional section declaring dependencies, environment expectations,
+	// and deterministic validation commands that run after services are ready (T40/S11).
+	setupSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"dependencies": map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"language":         map[string]any{"type": "string", "description": "The project's primary language (e.g., go, python, node)."},
+					"version":          map[string]any{"type": "string", "description": "The required version (e.g., 1.21, 3.11)."},
+					"package_manager": map[string]any{"type": "string", "description": "The package manager (e.g., go_modules, pip, npm)."},
+				},
+				"description": "Language, version pins, and package manager.",
+			},
+			"environment": map[string]any{
+				"type": "array",
+				"items": map[string]any{"type": "string", "description": varNote},
+				"description": "Environment expectations the project needs.",
+			},
+			"validation_commands": map[string]any{
+				"type": "array",
+				"items": map[string]any{"type": "string", "description": varNote},
+				"description": "Deterministic success commands that verify the setup is correct. Run by faust up after services are ready; skip cleanly when absent.",
+			},
+		},
+		"description": "Optional setup declarations: language, version pins, environment expectations, and validation commands (T40/S11).",
+	}
+
+	// verificationSchema: optional section declaring lightweight state-check commands
+	// that assert the repo/task state independently (T40/S11).
+	// faust does NOT execute these — reads never execute (invariant 9).
+	// Execution belongs to the consumer/harness.
+	verificationSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"checks": map[string]any{
+				"type": "array",
+				"items": map[string]any{"type": "string", "description": varNote},
+				"description": "Lightweight state-check commands that assert the repo/task state independently.",
+			},
+		},
+		"description": "Optional verification declarations: lightweight state-check commands (T40/S11). faust validates and surfaces these; execution belongs to the consumer/harness.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "faust.yml",
@@ -214,17 +261,19 @@ func manifestSchema() map[string]any {
 		"additionalProperties": false,
 		"required":             []string{"version", "name", "short", "purpose", "path"},
 		"properties": map[string]any{
-			"version":    map[string]any{"type": "integer", "enum": []int{1}, "description": "Manifest schema version; must be 1 (unsupported_version otherwise). Bumped only for a breaking change."},
-			"name":       map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,62}$", "description": "Human-readable identity; unique per machine index."},
-			"short":      map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,15}$", "description": "Stable handle: the primary key of the index, grants and commands. Renaming requires --force and marks grants stale."},
-			"purpose":    map[string]any{"type": "string", "description": "One paragraph, 1-1000 characters: what this repo is for and what an agent must not assume (faust validate enforces the length)."},
-			"path":       map[string]any{"type": "string", "description": "Where the repo lives. \".\" means the directory containing this manifest. " + varNote},
-			"stack":      map[string]any{"type": "array", "items": map[string]any{"type": "string", "description": "Lowercase toolchain tokens (go, node, python, postgres, docker); unknown tokens must be prefixed x- (warning; error under --strict)."}},
-			"commands":   commandsSchema,
-			"services":   servicesSchema,
-			"boundaries": boundariesSchema,
-			"tooling":    toolingSchema,
-			"context":    contextSchema,
+			"version":      map[string]any{"type": "integer", "enum": []int{1}, "description": "Manifest schema version; must be 1 (unsupported_version otherwise). Bumped only for a breaking change."},
+			"name":         map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,62}$", "description": "Human-readable identity; unique per machine index."},
+			"short":        map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,15}$", "description": "Stable handle: the primary key of the index, grants and commands. Renaming requires --force and marks grants stale."},
+			"purpose":      map[string]any{"type": "string", "description": "One paragraph, 1-1000 characters: what this repo is for and what an agent must not assume (faust validate enforces the length)."},
+			"path":         map[string]any{"type": "string", "description": "Where the repo lives. \".\" means the directory containing this manifest. " + varNote},
+			"stack":        map[string]any{"type": "array", "items": map[string]any{"type": "string", "description": "Lowercase toolchain tokens (go, node, python, postgres, docker); unknown tokens must be prefixed x- (warning; error under --strict)."}},
+			"commands":     commandsSchema,
+			"services":     servicesSchema,
+			"boundaries":   boundariesSchema,
+			"tooling":      toolingSchema,
+			"context":      contextSchema,
+			"setup":        setupSchema,
+			"verification": verificationSchema,
 		},
 	}
 }

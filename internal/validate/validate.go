@@ -381,6 +381,36 @@ func Run(opts Options) *Result {
 			fmt.Sprintf("unknown_stack_token: token %q is not a known stack token; prefix unknown tokens with x-", tok))
 	}
 
+	// ── Setup ──────────────────────────────────────────────────────────────
+	// Spec §3.5 + T40/S11: validate ${VAR} grammar in setup fields.
+	if m.Setup != nil {
+		s := m.Setup
+		for i, env := range s.Environment {
+			for _, iss := range manifest.CheckVars(env, allowed) {
+				iss.Field = fmt.Sprintf("setup.environment[%d]", i)
+				res.Violations = append(res.Violations, iss)
+			}
+		}
+		for i, cmd := range s.ValidationCommands {
+			for _, iss := range manifest.CheckVars(cmd, allowed) {
+				iss.Field = fmt.Sprintf("setup.validation_commands[%d]", i)
+				res.Violations = append(res.Violations, iss)
+			}
+		}
+	}
+
+	// ── Verification ───────────────────────────────────────────────────────
+	// T40/S11: validate ${VAR} grammar in verification.checks.
+	if m.Verification != nil {
+		v := m.Verification
+		for i, cmd := range v.Checks {
+			for _, iss := range manifest.CheckVars(cmd, allowed) {
+				iss.Field = fmt.Sprintf("verification.checks[%d]", i)
+				res.Violations = append(res.Violations, iss)
+			}
+		}
+	}
+
 	// ── Strict escalation ─────────────────────────────────────────────────
 	if opts.Strict {
 		var kept []string

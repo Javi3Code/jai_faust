@@ -30,17 +30,42 @@ type Issue struct {
 // Manifest is the decoded faust.yml. Both directions of encode/decode use
 // these structs so key order and formatting stay stable.
 type Manifest struct {
-	Version    int                  `yaml:"version"`
-	Name       string               `yaml:"name"`
-	Short      string               `yaml:"short"`
-	Purpose    string               `yaml:"purpose"`
-	Path       string               `yaml:"path"`
-	Stack      []string             `yaml:"stack"`
-	Commands   map[string]*Command  `yaml:"-"`
-	Services   []Service            `yaml:"services"`
-	Boundaries *Boundaries          `yaml:"boundaries"`
-	Tooling    *Tooling             `yaml:"tooling"`
-	Context    *Context             `yaml:"context"`
+	Version     int                  `yaml:"version"`
+	Name        string               `yaml:"name"`
+	Short       string               `yaml:"short"`
+	Purpose     string               `yaml:"purpose"`
+	Path        string               `yaml:"path"`
+	Stack       []string             `yaml:"stack"`
+	Commands    map[string]*Command  `yaml:"-"`
+	Services    []Service            `yaml:"services"`
+	Boundaries  *Boundaries          `yaml:"boundaries"`
+	Tooling     *Tooling             `yaml:"tooling"`
+	Context     *Context             `yaml:"context"`
+	Setup       *Setup               `yaml:"setup,omitempty"`
+	Verification *Verification       `yaml:"verification,omitempty"`
+}
+
+// Setup declares language, version pins, environment expectations, and
+// deterministic validation commands that run after services are ready (T40/S11).
+type Setup struct {
+	Dependencies       Dependencies `yaml:"dependencies,omitempty"`
+	Environment        []string     `yaml:"environment,omitempty"`
+	ValidationCommands []string     `yaml:"validation_commands,omitempty"`
+}
+
+// Dependencies describes the project's language, version, and package manager.
+type Dependencies struct {
+	Language       string `yaml:"language,omitempty"`
+	Version        string `yaml:"version,omitempty"`
+	PackageManager string `yaml:"package_manager,omitempty"`
+}
+
+// Verification declares lightweight state-check commands that assert the
+// repo/task state independently (T40/S11).
+// faust does NOT execute these — reads never execute (invariant 9);
+// execution belongs to the consumer/harness.
+type Verification struct {
+	Checks []string `yaml:"checks,omitempty"`
 }
 
 // Command is commands.<key>. The YAML value is either a bare string
@@ -141,17 +166,19 @@ type Link struct {
 // rawManifest mirrors Manifest but keeps commands values as nodes so the
 // string-or-object union can be decoded strictly per entry.
 type rawManifest struct {
-	Version    int                   `yaml:"version"`
-	Name       string                `yaml:"name"`
-	Short      string                `yaml:"short"`
-	Purpose    string                `yaml:"purpose"`
-	Path       string                `yaml:"path"`
-	Stack      []string              `yaml:"stack"`
-	Commands   map[string]yaml.Node `yaml:"commands"`
-	Services   []Service             `yaml:"services"`
-	Boundaries *Boundaries           `yaml:"boundaries"`
-	Tooling    *Tooling              `yaml:"tooling"`
-	Context    *Context              `yaml:"context"`
+	Version     int                   `yaml:"version"`
+	Name        string                `yaml:"name"`
+	Short       string                `yaml:"short"`
+	Purpose     string                `yaml:"purpose"`
+	Path        string                `yaml:"path"`
+	Stack       []string              `yaml:"stack"`
+	Commands    map[string]yaml.Node  `yaml:"commands"`
+	Services    []Service             `yaml:"services"`
+	Boundaries  *Boundaries           `yaml:"boundaries"`
+	Tooling     *Tooling              `yaml:"tooling"`
+	Context     *Context              `yaml:"context"`
+	Setup       *Setup                `yaml:"setup,omitempty"`
+	Verification *Verification        `yaml:"verification,omitempty"`
 }
 
 // Parse strictly decodes faust.yml. It never panics: every problem is
@@ -193,17 +220,19 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	}
 
 	m := &Manifest{
-		Version:    raw.Version,
-		Name:       raw.Name,
-		Short:      raw.Short,
-		Purpose:    raw.Purpose,
-		Path:       raw.Path,
-		Stack:      raw.Stack,
-		Services:   raw.Services,
-		Boundaries: raw.Boundaries,
-		Tooling:    raw.Tooling,
-		Context:    raw.Context,
-		Commands:   map[string]*Command{},
+		Version:     raw.Version,
+		Name:        raw.Name,
+		Short:       raw.Short,
+		Purpose:     raw.Purpose,
+		Path:        raw.Path,
+		Stack:       raw.Stack,
+		Services:    raw.Services,
+		Boundaries:  raw.Boundaries,
+		Tooling:     raw.Tooling,
+		Context:     raw.Context,
+		Setup:       raw.Setup,
+		Verification: raw.Verification,
+		Commands:    map[string]*Command{},
 	}
 
 	keys := make([]string, 0, len(raw.Commands))
@@ -433,38 +462,42 @@ func LoadRoots(configPath string) ([]string, error) {
 
 // manifestOut mirrors Manifest for encoding with the SPEC §3.2 field order
 // (version, name, short, purpose, path, stack, commands, services,
-// boundaries, tooling, context) and omitempty on every optional field, so
-// Encode is deterministic: stable key order, no timestamps (SPEC §4.3 init
-// idempotency). Map keys are sorted by yaml.v3, struct fields marshal in
-// declaration order.
+// boundaries, tooling, context, setup, verification) and omitempty on every
+// optional field, so Encode is deterministic: stable key order, no timestamps
+// (SPEC §4.3 init idempotency). Map keys are sorted by yaml.v3, struct fields
+// marshal in declaration order.
 type manifestOut struct {
-	Version    int                 `yaml:"version"`
-	Name       string              `yaml:"name"`
-	Short      string              `yaml:"short"`
-	Purpose    string              `yaml:"purpose"`
-	Path       string              `yaml:"path"`
-	Stack      []string            `yaml:"stack,omitempty"`
-	Commands   map[string]*Command `yaml:"commands,omitempty"`
-	Services   []Service           `yaml:"services,omitempty"`
-	Boundaries *Boundaries         `yaml:"boundaries,omitempty"`
-	Tooling    *Tooling            `yaml:"tooling,omitempty"`
-	Context    *Context            `yaml:"context,omitempty"`
+	Version      int                 `yaml:"version"`
+	Name         string              `yaml:"name"`
+	Short        string              `yaml:"short"`
+	Purpose      string              `yaml:"purpose"`
+	Path         string              `yaml:"path"`
+	Stack        []string            `yaml:"stack,omitempty"`
+	Commands     map[string]*Command `yaml:"commands,omitempty"`
+	Services     []Service           `yaml:"services,omitempty"`
+	Boundaries   *Boundaries         `yaml:"boundaries,omitempty"`
+	Tooling      *Tooling            `yaml:"tooling,omitempty"`
+	Context      *Context            `yaml:"context,omitempty"`
+	Setup        *Setup              `yaml:"setup,omitempty"`
+	Verification *Verification       `yaml:"verification,omitempty"`
 }
 
 // MarshalYAML emits the manifest in the canonical SPEC field order.
 func (m *Manifest) MarshalYAML() (any, error) {
 	return &manifestOut{
-		Version:    m.Version,
-		Name:       m.Name,
-		Short:      m.Short,
-		Purpose:    m.Purpose,
-		Path:       m.Path,
-		Stack:      m.Stack,
-		Commands:   m.Commands,
-		Services:   m.Services,
-		Boundaries: m.Boundaries,
-		Tooling:    m.Tooling,
-		Context:    m.Context,
+		Version:      m.Version,
+		Name:         m.Name,
+		Short:        m.Short,
+		Purpose:      m.Purpose,
+		Path:         m.Path,
+		Stack:        m.Stack,
+		Commands:     m.Commands,
+		Services:     m.Services,
+		Boundaries:   m.Boundaries,
+		Tooling:      m.Tooling,
+		Context:      m.Context,
+		Setup:        m.Setup,
+		Verification: m.Verification,
 	}, nil
 }
 

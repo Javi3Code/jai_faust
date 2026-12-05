@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -95,18 +96,19 @@ func selectServices(m *manifest.Manifest, names []string, all bool) ([]manifest.
 // ── data shapes ───────────────────────────────────────────────────────────
 
 type upServiceData struct {
-	Name        string              `json:"name"`
-	Action      string              `json:"action"` // started|already_running|would_start|would_be_left_alone
-	PID         int                 `json:"pid,omitempty"`
-	Fingerprint string              `json:"fingerprint,omitempty"`
+	Name        string               `json:"name"`
+	Action      string               `json:"action"` // started|already_running|would_start|would_be_left_alone
+	PID         int                  `json:"pid,omitempty"`
+	Fingerprint string               `json:"fingerprint,omitempty"`
 	Probe       *service.ProbeResult `json:"probe,omitempty"`
 }
 
 type upData struct {
-	Path     string           `json:"path"`
-	Services []upServiceData  `json:"services"`
-	Changed  bool             `json:"changed"`
-	DryRun   bool             `json:"dry_run,omitempty"`
+	Path          string            `json:"path"`
+	Services      []upServiceData   `json:"services"`
+	Changed       bool              `json:"changed"`
+	DryRun        bool              `json:"dry_run,omitempty"`
+	SetupCommands []string          `json:"setup_commands,omitempty"` // validation_commands from setup section, if present
 }
 
 type downServiceData struct {
@@ -225,6 +227,28 @@ func runUp(f flags, prog string, stdout, stderr io.Writer, positional []string) 
 			Name: svc.Name, Action: "started", PID: h.PID, Fingerprint: fp, Probe: &probe,
 		})
 		data.Changed = true
+	}
+
+	// ── Run validation_commands after services are ready (T40/S11) ─────────
+	// The setup section's validation_commands run after all services are ready.
+	// Skip cleanly when the section is absent (invariant: optional, additive).
+	// Dry-run: include the commands in the envelope without executing.
+	// Non-dry-run: execute each command via `sh -c`; any failure is exit 4.
+	if m.Setup != nil && len(m.Setup.ValidationCommands) > 0 {
+		if f.DryRun {
+			data.SetupCommands = m.Setup.ValidationCommands
+		} else {
+			for i, cmd := range m.Setup.ValidationCommands {
+				c := exec.Command("sh", "-c", cmd)
+				c.Dir = ctx.repoRoot
+				out, err := c.CombinedOutput()
+				if err != nil {
+					msg := fmt.Sprintf("setup validation_commands[%d] failed: %s", i, strings.TrimSpace(string(out)))
+					return runtimeExternal(f, "up", msg, true, stdout)
+				}
+			}
+			data.SetupCommands = m.Setup.ValidationCommands
+		}
 	}
 
 	if f.DryRun {
