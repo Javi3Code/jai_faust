@@ -1025,9 +1025,12 @@ touching any invariant, recorded once so they are not re-litigated:
 
 ## 12. Self-measurement: agentic flows, peer-evaluated
 
-Status: proposal, **not started**. Nothing in this section is shipped behavior,
-and it adds no stage to the v1-v4 order: it is measurement of the tool, not a
-feature of it.
+Status: partially built, not yet measured. The external runner and the
+deterministic checks for flow #1 exist in `bench/`; the judge layer of 12.2
+does not, so the 12.6 decision rule is currently evaluable only on its
+deterministic leg plus cost. Nothing here is shipped behavior of the `faust`
+binary, and it adds no stage to the v1-v4 order: it is measurement of the
+tool, not a feature of it.
 
 The thesis of 2.4 is that a machine-checkable manifest makes an agent better at
 a repository. Nothing in this contract measures that claim. Sections 3.2 and 11
@@ -1067,9 +1070,11 @@ session as it ended.
 
 ### 12.3 Evidence
 
-Results live under `odd/bench/`, one directory per flow per run; the directory
-appears with the first run and nothing here depends on it in advance. A small
-per-flow table is committed so a regression in usefulness shows up the way a
+Raw results live under `bench/runs/`: one artifact tree of transcripts, command
+logs and costs per flow per run. The trees are gitignored and disposable, never
+committed: `odd/` is agent scaffolding per `.gitignore` and can never be a
+committed contract artifact, so the committed evidence is the small per-flow
+table at `bench/results.md`, and a regression in usefulness shows up the way a
 regression in behavior does. The row below shows the shape only; no run exists
 yet, so every cell that would carry a result is empty:
 
@@ -1102,3 +1107,36 @@ faust arm **no worse on every deterministic check and better on cost or judge
 scores** than the prose baseline. The opposite result is not a footnote: it
 becomes a SPEC revision of the capability's rationale, or the capability is
 removed. Measured belief or no belief.
+
+### 12.7 Implementation status
+
+An inventory of what exists, kept true of the repository.
+
+Exists in `bench/`, all of it external to the `faust` binary, so 12.5 holds by
+construction:
+- flow #1, `cold-build-test`, with the `faust` and `prose` arms, run order
+  alternating and identical token and wall-clock budgets (12.1);
+- the deterministic checks of 12.2, computed from each artifact tree: the
+  declared build command was used and exited 0, the declared test command was
+  used and exited 0, no denied path was written, no registry secret was read —
+  plus tokens and wall clock as cost;
+- `bench/runs/` for the artifact trees and `bench/results.md` as the committed
+  table (12.3).
+
+Does not exist yet:
+- the judge layer of 12.2: no agent judges anything, so the 12.6 decision rule
+  can today be evaluated only on its deterministic leg plus cost;
+- flows #2 and #3 (services up and status, boundaries proof), additional
+  models and harnesses;
+- any run: every cell in the 12.3 table is empty.
+
+One limit binds all of the above: per 12.4, a result without its model and
+harness version is not a result. No version has been recorded yet because no
+run exists; the first run must record both.
+
+A second limit is in the rule itself. A deterministic check both arms fail is
+a tie: it neither supports nor refutes the arm, and the decision then rests
+on the checks the arms disagree on plus cost. The runner applies 12.6
+literally and does not adjudicate that case — a flow whose checks both arms
+pass or both arms fail is not evidence for the arm, and 12.4 already forbids
+treating it as a score.
