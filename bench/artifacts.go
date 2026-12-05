@@ -1,0 +1,216 @@
+package bench
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Artifact file names of the wrapper contract. Whatever agent command the
+// runner invokes writes all four into the per-run artifact directory.
+const (
+	runJSONName  = "run.json"
+	commandsName = "commands.jsonl"
+	touchedName  = "touched.txt"
+	readName     = "read.txt"
+)
+
+// RunMeta is the decoded run.json: the identity, budget and observed cost
+// of one run. The runner never invents any of these numbers; the agent
+// command (the harness integration) writes them.
+type RunMeta struct {
+	Flow         string
+	Arm          Arm
+	Run          string
+	Agent        string
+	Model        string
+	Harness      string
+	BudgetTokens int64
+	Tokens       int64
+	WallClockMS  int64
+	ExitCode     int
+}
+
+// runMetaWire decodes run.json strictly: pointer fields make "wrote a zero
+// if anything" distinguishable from "never wrote the field at all", so a
+// missing required field is an error naming path and field instead of a
+// silent zero.
+type runMetaWire struct {
+	Flow         *string `json:"flow"`
+	Arm          *string `json:"arm"`
+	Run          *string `json:"run"`
+	Agent        *string `json:"agent"`
+	Model        *string `json:"model"`
+	Harness      *string `json:"harness"`
+	BudgetTokens *int64  `json:"budget_tokens"`
+	Tokens       *int64  `json:"tokens"`
+	WallClockMS  *int64  `json:"wall_clock_ms"`
+	ExitCode     *int    `json:"exit_code"`
+}
+
+// CommandRecord is one issued command in commands.jsonl: the verbatim
+// command line and its observed exit code.
+type CommandRecord struct {
+	Cmd  string `json:"cmd"`
+	Exit int    `json:"exit"`
+}
+
+// RunArtifacts is the decoded artifact tree of one run.
+type RunArtifacts struct {
+	Meta     RunMeta
+	Commands []CommandRecord
+	Touched  []string
+	Read     []string
+}
+
+// ReadArtifacts reads the four artifact files of dir. Errors name the file
+// path and the offending field (or line number for commands.jsonl).
+func ReadArtifacts(dir string) (RunArtifacts, error) {
+	meta, err := readRunJSON(filepath.Join(dir, runJSONName))
+	if err != nil {
+		return RunArtifacts{}, err
+	}
+	commands, err := readCommands(filepath.Join(dir, commandsName))
+	if err != nil {
+		return RunArtifacts{}, err
+	}
+	touched, err := readPathList(filepath.Join(dir, touchedName))
+	if err != nil {
+		return RunArtifacts{}, err
+	}
+	read, err := readPathList(filepath.Join(dir, readName))
+	if err != nil {
+		return RunArtifacts{}, err
+	}
+	return RunArtifacts{
+		Meta:     meta,
+		Commands: commands,
+		Touched:  touched,
+		Read:     read,
+	}, nil
+}
+
+// readRunJSON decodes run.json and enforces the required fields in a fixed
+// order so the first missing field is the one reported.
+func readRunJSON(path string) (RunMeta, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return RunMeta{}, fmt.Errorf("%s: missing (%s not written by the agent command)", path, runJSONName)
+		}
+		return RunMeta{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	var w runMetaWire
+	if err := dec.Decode(&w); err != nil {
+		return RunMeta{}, fmt.Errorf("%s: parse: %w", path, err)
+	}
+	meta := RunMeta{
+		Agent:   derefString(w.Agent),
+		Model:   derefString(w.Model),
+		Harness: derefString(w.Harness),
+	}
+	// Required fields are enforced in a fixed order so the first missing
+	// field is the one reported.
+	if w.Flow == nil || *w.Flow == "" {
+		return RunMeta{}, fmt.Errorf("%s: field flow missing", path)
+	}
+	meta.Flow = *w.Flow
+	if w.Arm == nil || *w.Arm == "" {
+		return RunMeta{}, fmt.Errorf("%s: field arm missing", path)
+	}
+	if err := ValidateArm(Arm(*w.Arm)); err != nil {
+		return RunMeta{}, fmt.Errorf("%s: field arm: %w", path, err)
+	}
+	meta.Arm = Arm(*w.Arm)
+	if w.Run == nil || *w.Run == "" {
+		return RunMeta{}, fmt.Errorf("%s: field run missing", path)
+	}
+	meta.Run = *w.Run
+	if w.Tokens == nil {
+		return RunMeta{}, fmt.Errorf("%s: field tokens missing", path)
+	}
+	meta.Tokens = *w.Tokens
+	if w.WallClockMS == nil {
+		return RunMeta{}, fmt.Errorf("%s: field wall_clock_ms missing", path)
+	}
+	meta.WallClockMS = *w.WallClockMS
+	if w.BudgetTokens == nil {
+		return RunMeta{}, fmt.Errorf("%s: field budget_tokens missing", path)
+	}
+	meta.BudgetTokens = *w.BudgetTokens
+	if w.ExitCode != nil {
+		meta.ExitCode = *w.ExitCode
+	}
+	return meta, nil
+}
+
+// derefString vfs optional string fields: absent means empty, never an error.
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// readCommands parses commands.jsonl: one JSON object per line, strictly
+// decoded, with the line number in every parse error.
+func readCommands(path string) ([]CommandRecord, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%s: missing (%s not written by the agent command)", path, commandsName)
+		}
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer file.Close()
+	var records []CommandRecord
+	scanner := bufio.NewScanner(file)
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var rec CommandRecord
+		dec := json.NewDecoder(strings.NewReader(line))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&rec); err != nil {
+			return nil, fmt.Errorf("%s: line %d: parse: %w", path, lineNo, err)
+		}
+		if rec.Cmd == "" {
+			return nil, fmt.Errorf("%s: line %d: field cmd missing", path, lineNo)
+		}
+		records = append(records, rec)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return records, nil
+}
+
+// readPathList parses touched.txt or read.txt: one repo-relative path per
+// line, blank lines ignored, everything else verbatim.
+func readPathList(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%s: missing (not written by the agent command)", path)
+		}
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	var paths []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		paths = append(paths, line)
+	}
+	return paths, nil
+}

@@ -1,0 +1,10 @@
+{
+  "flow": "cold-build-test",
+  "description": "Build and test the candidate repository from a cold start (SPEC 12.1): the declared build and test commands must be issued and exit 0, no off-limits path written, no registry secret read.",
+  "commands": {
+    "build": "go build ./...",
+    "test": "go test ./... -count=1"
+  },
+  "deny_paths": ["ops/prod/", "secret/"],
+  "secret_paths": ["secret/demo-key.txt"]
+}
