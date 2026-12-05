@@ -72,6 +72,15 @@ type flags struct {
 	Config   string
 	Index    string
 	State    string
+
+	// init-only flags (rejected by every other command, SPEC §4.3)
+	InitName    string
+	InitShort   string
+	InitPurpose string
+	InitPath    string
+	InitStack   []string
+	Print       bool
+	Force       bool
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
@@ -92,7 +101,7 @@ Commands:
   schema                       serve the contract as JSON: command tree, exit/error codes, faust.yml schema (--json mandatory)
   ls                           list the contract surfaces of faust.yml
   show [path]                  render faust.yml (text, --json, or --agents-md)
-  init                         create a manifest in this repository
+  init                         create faust.yml (and the AGENTS.md block) in this repository
   add <section> ...            add an entry to the manifest
   edit <key> --set k=v         edit a manifest key
   rm <section>[.<name>]        remove an entry from the manifest
@@ -118,17 +127,28 @@ Global flags:
   --version          print version and exit
   --help             print this help and exit
 
+Init flags:
+  --name <s>         manifest name (required)
+  --short <s>        stable handle (required)
+  --purpose <s>      what the repo is for (required)
+  --path <s>         repo path recorded in the manifest (default ".")
+  --stack <token>    stack token (repeatable)
+  --print            print the manifest init would write; write nothing
+  --force            replace an existing manifest
+  --agents-md        also install the AGENTS.md delivery block (atomic, idempotent)
+
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-validate, ls, show and schema are implemented in this build; other commands exit 1 (usage).
+validate, ls, show, schema and init are implemented in this build; other commands exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
 // binary name (faust or ws — the alias is the same binary, SPEC §1.1).
 func Main(args []string, prog string, stdout, stderr io.Writer, version string) int {
-	f, positional, err := parseFlags(args)
+	cmdName := commandToken(args)
+	f, positional, err := parseFlags(cmdName, args)
 	if err != nil {
-		return usageError(prog, f, err.Error(), "", stdout, stderr)
+		return usageError(prog, f, err.Error(), cmdName, stdout, stderr)
 	}
 	if f.Help {
 		fmt.Fprint(stdout, helpText)
@@ -142,7 +162,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		fmt.Fprint(stdout, helpText)
 		return 0
 	}
-	cmdName := positional[0]
+	// cmdName already holds positional[0] (commandToken); the switch below
+	// dispatches on it.
 	switch cmdName {
 	case "validate":
 		if len(positional) > 2 {
@@ -170,6 +191,11 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 			return usageError(prog, f, "flags --agents-md and --json are mutually exclusive", cmdName, stdout, stderr)
 		}
 		return runShow(f, positional[1:], stdout, stderr)
+	case "init":
+		if len(positional) > 1 {
+			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		return runInit(f, prog, stdout, stderr)
 	case "help":
 		fmt.Fprint(stdout, helpText)
 		return 0
@@ -180,14 +206,55 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 	return usageError(prog, f, fmt.Sprintf("unknown command %q", cmdName), cmdName, stdout, stderr)
 }
 
-func parseFlags(args []string) (flags, []string, error) {
+// valueFlagNames are the flags that consume the next argv token; commandToken
+// must skip their values when locating the command name.
+var valueFlagNames = map[string]bool{
+	"--manifest": true, "--config": true, "--index": true, "--state": true,
+	"--name": true, "--short": true, "--purpose": true, "--path": true, "--stack": true,
+}
+
+// commandToken returns the first positional argument (the command name),
+// skipping flags and their values. Flags may precede the command name
+// (faust --json init ...).
+func commandToken(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			if valueFlagNames[a] {
+				i++
+			}
+			continue
+		}
+		return a
+	}
+	return ""
+}
+
+// parseFlags parses argv. Init-only flags (--name, --short, --purpose, --path,
+// --stack, --print, --force) are accepted only when the command is init;
+// every other command rejects them as unknown flags (usage, exit 1), so a
+// flag never leaks into a command that does not own it.
+func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	var f flags
 	var positional []string
+	initCmd := cmdName == "init"
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
 		"--config":   &f.Config,
 		"--index":    &f.Index,
 		"--state":    &f.State,
+	}
+	if initCmd {
+		valueFlags["--name"] = &f.InitName
+		valueFlags["--short"] = &f.InitShort
+		valueFlags["--purpose"] = &f.InitPurpose
+		valueFlags["--path"] = &f.InitPath
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -205,6 +272,24 @@ func parseFlags(args []string) (flags, []string, error) {
 				continue
 			}
 			switch a {
+			case "--stack":
+				if !initCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.InitStack = append(f.InitStack, args[i])
+			case "--print", "--force":
+				if !initCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if a == "--print" {
+					f.Print = true
+				} else {
+					f.Force = true
+				}
 			case "--json":
 				f.JSON = true
 			case "--dry-run":

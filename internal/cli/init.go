@@ -1,0 +1,479 @@
+package cli
+
+// init creates the faust.yml scaffold in the target repository and optionally
+// installs the AGENTS.md delivery block (SPEC §4.3, §4.3.1). Writes go
+// through internal/atomicfs (invariant 3: temp + fsync + re-read + validate +
+// rename, serialized by an advisory lock). The scaffold is minimal,
+// structural and factual (odd/tasks/faust-tool.md L21): required scalars,
+// plus canonical command entries detectable from the repo (go.mod ->
+// `go build ./...` / `go test ./...`). No prose, no timestamps.
+//
+// Idempotency (SPEC §4.3, §4.5): an existing valid manifest without --force
+// is never written (exit 0, changed:false); a second run with identical
+// inputs leaves the observable state byte-identical.
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/Javi3Code/faust/internal/atomicfs"
+	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/faust/internal/validate"
+)
+
+// Flag-value grammar mirrors internal/validate's manifest rules (the regexes
+// are unexported there; keeping init's pre-write check identical means a bad
+// flag value fails as usage before anything is staged).
+var (
+	initNameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,62}$`)
+	initShortRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,15}$`)
+	knownStack  = map[string]bool{"go": true, "node": true, "python": true, "postgres": true, "docker": true}
+)
+
+// initData is the data payload of the init envelope. changed reports whether
+// the run wrote anything (SPEC §7 acceptance: second run exits 0 with
+// changed:false). manifest carries the bytes init would write under
+// --dry-run/--print; the agents_md members appear only with --agents-md.
+type initData struct {
+	Path            string  `json:"path"`
+	Changed         bool    `json:"changed"`
+	Manifest        string  `json:"manifest,omitempty"`
+	AgentsMDPath    *string `json:"agents_md_path,omitempty"`
+	AgentsMDChanged *bool   `json:"agents_md_changed,omitempty"`
+	AgentsMDBlock   string  `json:"agents_md_block,omitempty"`
+}
+
+func runInit(f flags, prog string, stdout, stderr io.Writer) int {
+	if f.AgentsMD && f.Print {
+		return usageError(prog, f, "init: flags --agents-md and --print are mutually exclusive", "init", stdout, stderr)
+	}
+
+	mp := resolveManifestPath(f, nil)
+	absMP, err := filepath.Abs(mp)
+	if err != nil {
+		return initWriteFailure(f, absMP, err, stdout)
+	}
+	repoRoot := filepath.Dir(absMP)
+	agentsPath := filepath.Join(repoRoot, "AGENTS.md")
+
+	// ── existing manifest state ───────────────────────────────────────────
+	existingData, readErr := os.ReadFile(absMP)
+	existingExists := readErr == nil
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return initWriteFailure(f, absMP, readErr, stdout)
+	}
+	var existingRes *validate.Result
+	if existingExists {
+		existingRes = validate.Run(validate.Options{ManifestPath: absMP, ConfigPath: f.Config})
+		if existingRes.NotFound {
+			return manifestFailure("init", f, &validate.Result{
+				ManifestPath: absMP,
+				Violations: []manifest.Issue{{
+					Code:    "config_invalid",
+					Message: "faust.yml exists but is not a regular file",
+				}},
+			}, stdout)
+		}
+		if len(existingRes.Violations) > 0 && !f.Force {
+			// SPEC §4.3: an existing valid manifest is the convergence point;
+			// an invalid one is reported, never silently replaced.
+			return manifestFailure("init", f, existingRes, stdout)
+		}
+	}
+	existingValid := existingExists && existingRes != nil && len(existingRes.Violations) == 0
+
+	// ── decide the manifest outcome ───────────────────────────────────────
+	// needGenerated: absent manifest, or --force, or an invalid one under
+	// --force. An existing valid manifest without --force is left untouched.
+	needGenerated := !existingValid || f.Force
+	var (
+		genManifest *manifest.Manifest
+		generated   []byte
+		genIssues   []manifest.Issue
+		genWarnings []string
+	)
+	if needGenerated {
+		var missing []string
+		if f.InitName == "" {
+			missing = append(missing, "--name")
+		}
+		if f.InitShort == "" {
+			missing = append(missing, "--short")
+		}
+		if f.InitPurpose == "" {
+			missing = append(missing, "--purpose")
+		}
+		if len(missing) > 0 {
+			return usageError(prog, f, "init: required flags missing: "+strings.Join(missing, " "), "init", stdout, stderr)
+		}
+		if !initNameRe.MatchString(f.InitName) {
+			return usageError(prog, f, fmt.Sprintf("init: --name %q is invalid: must match %s", f.InitName, initNameRe.String()), "init", stdout, stderr)
+		}
+		if !initShortRe.MatchString(f.InitShort) {
+			return usageError(prog, f, fmt.Sprintf("init: --short %q is invalid: must match %s", f.InitShort, initShortRe.String()), "init", stdout, stderr)
+		}
+		if utf8.RuneCountInString(f.InitPurpose) > 1000 {
+			return usageError(prog, f, "init: --purpose is too long (max 1000 characters)", "init", stdout, stderr)
+		}
+		genManifest = buildInitManifest(f, repoRoot)
+		genIssues, genWarnings = generatedManifestIssues(genManifest, repoRoot, f.Config)
+		if len(genIssues) > 0 {
+			// The scaffold would not validate: report every violation, write
+			// nothing (exit 2, config_invalid).
+			return manifestFailure("init", f, &validate.Result{
+				ManifestPath: absMP,
+				Violations:   genIssues,
+				Warnings:     genWarnings,
+			}, stdout)
+		}
+		generated, err = manifest.Encode(genManifest)
+		if err != nil {
+			return initWriteFailure(f, absMP, err, stdout)
+		}
+		if existingExists && bytes.Equal(existingData, generated) {
+			// Identical bytes: even --force converges without a write.
+			needGenerated = false
+		}
+	}
+	manifestWrite := needGenerated
+
+	// ── decide the AGENTS.md outcome (SPEC §4.3.1) ────────────────────────
+	var (
+		agentsBlock   string
+		newAgents     []byte
+		agentsWrite   bool
+		agentsExisted bool
+	)
+	if f.AgentsMD {
+		src := genManifest
+		if src == nil {
+			src = existingRes.Manifest
+		}
+		agentsBlock = agentsMDBlock(src)
+		agentsData, aErr := os.ReadFile(agentsPath)
+		agentsExisted = aErr == nil
+		if aErr != nil && !errors.Is(aErr, os.ErrNotExist) {
+			return initWriteFailure(f, agentsPath, aErr, stdout)
+		}
+		s := string(agentsData)
+		if !agentsExisted {
+			newAgents = []byte(agentsBlock)
+			agentsWrite = true
+		} else {
+			bi := strings.Index(s, agentsBeginMarker)
+			if bi >= 0 {
+				rest := s[bi:]
+				ei := strings.Index(rest, agentsEndMarker)
+				if ei < 0 {
+					// SPEC §4.3.1: begin without end is invalid config.
+					return agentsInvalid(f, agentsPath,
+						"AGENTS.md has the faust begin marker but no end marker", stdout)
+				}
+				regionEnd := bi + ei + len(agentsEndMarker)
+				if regionEnd < len(s) && s[regionEnd] == '\n' {
+					regionEnd++
+				}
+				newContent := s[:bi] + agentsBlock + s[regionEnd:]
+				newAgents = []byte(newContent)
+				agentsWrite = newContent != s
+			} else {
+				newContent := strings.TrimRight(s, "\n") + "\n\n" + agentsBlock
+				newAgents = []byte(newContent)
+				agentsWrite = newContent != s
+			}
+		}
+	}
+
+	// ── --dry-run / --print: no write, no spawn, no network ───────────────
+	if f.DryRun || f.Print {
+		if f.AgentsMD {
+			if f.JSON {
+				ap, ac := agentsPath, false
+				writeJSON(stdout, Envelope{
+					Schema: "faust/v1", Command: "init", OK: true,
+					Data:     initData{Path: absMP, AgentsMDPath: &ap, AgentsMDChanged: &ac, AgentsMDBlock: agentsBlock},
+					Warnings: nonNil(genWarnings),
+					Meta:     Meta{ExitCode: 0},
+					Next:     []NextEntry{},
+				})
+			} else {
+				fmt.Fprint(stdout, agentsBlock)
+			}
+			return 0
+		}
+		if f.JSON {
+			data := initData{Path: absMP}
+			if manifestWrite {
+				data.Manifest = string(generated)
+			} else if f.Print && existingExists {
+				data.Manifest = string(existingData)
+			}
+			writeJSON(stdout, Envelope{
+				Schema: "faust/v1", Command: "init", OK: true,
+				Data:     data,
+				Warnings: nonNil(genWarnings),
+				Meta:     Meta{ExitCode: 0},
+				Next:     []NextEntry{},
+			})
+		} else {
+			switch {
+			case manifestWrite:
+				fmt.Fprint(stdout, string(generated))
+			case f.Print && existingExists:
+				fmt.Fprint(stdout, string(existingData))
+			default:
+				fmt.Fprintln(stdout, "faust.yml: unchanged")
+			}
+		}
+		return 0
+	}
+
+	// ── real writes (atomic; failures leave the tree untouched) ───────────
+	if manifestWrite {
+		var stagedIssues []manifest.Issue
+		var stagedWarnings []string
+		validateFn := func(path string) error {
+			data, rerr := os.ReadFile(path) // re-read the staged bytes
+			if rerr != nil {
+				return rerr
+			}
+			m2, pissues := manifest.Parse(data)
+			if m2 == nil {
+				stagedIssues = append(stagedIssues, pissues...)
+				return errors.New("generated manifest did not decode")
+			}
+			issues, warnings := generatedManifestIssues(m2, repoRoot, f.Config)
+			stagedIssues, stagedWarnings = issues, warnings
+			if len(issues) > 0 {
+				return errors.New("generated manifest is invalid")
+			}
+			return nil
+		}
+		if err := atomicfs.Write(absMP, generated, 0o644, validateFn); err != nil {
+			if len(stagedIssues) > 0 {
+				return manifestFailure("init", f, &validate.Result{
+					ManifestPath: absMP,
+					Violations:   stagedIssues,
+					Warnings:     stagedWarnings,
+				}, stdout)
+			}
+			return initWriteFailure(f, absMP, err, stdout)
+		}
+	}
+	if f.AgentsMD && agentsWrite {
+		if err := atomicfs.Write(agentsPath, newAgents, 0o644, nil); err != nil {
+			return initWriteFailure(f, agentsPath, err, stdout)
+		}
+	}
+
+	// ── report ────────────────────────────────────────────────────────────
+	if f.JSON {
+		data := initData{Path: absMP, Changed: manifestWrite}
+		if f.AgentsMD {
+			ap, ac := agentsPath, agentsWrite
+			data.AgentsMDPath = &ap
+			data.AgentsMDChanged = &ac
+		}
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: "init", OK: true,
+			Data:     data,
+			Warnings: nonNil(genWarnings),
+			Meta:     Meta{ExitCode: 0},
+			Next:     []NextEntry{},
+		})
+		return 0
+	}
+	if manifestWrite {
+		if existingExists {
+			fmt.Fprintln(stdout, "faust.yml: replaced")
+		} else {
+			fmt.Fprintln(stdout, "faust.yml: created")
+		}
+	} else {
+		fmt.Fprintln(stdout, "faust.yml: unchanged")
+	}
+	for _, wmsg := range genWarnings {
+		fmt.Fprintf(stdout, "warning: %s\n", wmsg)
+	}
+	if f.AgentsMD {
+		switch {
+		case agentsWrite && !agentsExisted:
+			fmt.Fprintln(stdout, "AGENTS.md: created")
+		case agentsWrite:
+			fmt.Fprintln(stdout, "AGENTS.md: updated")
+		default:
+			fmt.Fprintln(stdout, "AGENTS.md: unchanged")
+		}
+	}
+	return 0
+}
+
+// buildInitManifest assembles the scaffold: required scalars, --stack when
+// given, and the canonical go entries when go.mod is detectable in the repo
+// (odd/tasks/faust-tool.md L21: concrete commands, no prose).
+func buildInitManifest(f flags, repoRoot string) *manifest.Manifest {
+	m := &manifest.Manifest{
+		Version: 1,
+		Name:    f.InitName,
+		Short:   f.InitShort,
+		Purpose: f.InitPurpose,
+		Path:    ".",
+	}
+	if f.InitPath != "" {
+		m.Path = f.InitPath
+	}
+	stack := f.InitStack
+	commands := map[string]*manifest.Command{}
+	if _, err := os.Stat(filepath.Join(repoRoot, "go.mod")); err == nil {
+		if len(stack) == 0 {
+			stack = []string{"go"}
+		}
+		commands["build"] = &manifest.Command{Shorthand: "go build ./..."}
+		commands["test"] = &manifest.Command{Shorthand: "go test ./..."}
+	}
+	if len(stack) > 0 {
+		m.Stack = stack
+	}
+	if len(commands) > 0 {
+		m.Commands = commands
+	}
+	return m
+}
+
+// generatedManifestIssues checks the rules init's scaffold can trip, with the
+// same stable codes and messages internal/validate reports (SPEC §3.5):
+// ${VAR} grammar, path existence, directory-ness and repo-root shape, plus
+// unknown-stack-token warnings. It runs both under --dry-run (in memory) and
+// in the atomic writer's validate step (on the staged bytes), so dry-run and
+// the real run reach the same verdict.
+func generatedManifestIssues(m *manifest.Manifest, repoRoot, configPath string) ([]manifest.Issue, []string) {
+	var issues []manifest.Issue
+	var warnings []string
+
+	allowed, werr := manifest.LoadWhitelist(configPath)
+	if werr != nil {
+		return append(issues, manifest.Issue{
+			Code: "config_invalid", Message: "machine config: " + werr.Error(),
+		}), warnings
+	}
+	for _, iss := range manifest.CheckVars(m.Path, allowed) {
+		iss.Field = "path"
+		issues = append(issues, iss)
+	}
+	if len(issues) > 0 {
+		return issues, warnings
+	}
+
+	vars := map[string]string{}
+	for name := range allowed {
+		if name == "REPO_ROOT" {
+			continue
+		}
+		if v, ok := os.LookupEnv(name); ok {
+			vars[name] = v
+		}
+	}
+	vars["REPO_ROOT"] = repoRoot
+	resolved, unresolved := manifest.ResolveVars(m.Path, vars)
+	if len(unresolved) > 0 {
+		names := append([]string(nil), unresolved...)
+		sort.Strings(names)
+		for _, n := range names {
+			warnings = append(warnings, fmt.Sprintf("env_var_unset: %s is not set; path checks were skipped", n))
+		}
+		return issues, warnings
+	}
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(repoRoot, resolved)
+	}
+	sti, serr := os.Stat(resolved)
+	switch {
+	case serr != nil:
+		issues = append(issues, manifest.Issue{
+			Code: "path_missing", Message: fmt.Sprintf("path does not exist: %s", resolved), Field: "path",
+		})
+	case !sti.IsDir():
+		issues = append(issues, manifest.Issue{
+			Code: "path_not_dir", Message: fmt.Sprintf("path is not a directory: %s", resolved), Field: "path",
+		})
+	case !isInitRepoRootDir(resolved):
+		issues = append(issues, manifest.Issue{
+			Code:    "path_not_repo_root",
+			Message: fmt.Sprintf("path does not look like a repository root (no .git, go.mod or faust.yml): %s", resolved),
+			Field:   "path",
+		})
+	}
+
+	for _, tok := range m.Stack {
+		if knownStack[tok] || strings.HasPrefix(tok, "x-") {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("unknown_stack_token: token %q is not a known stack token; prefix unknown tokens with x-", tok))
+	}
+	return issues, warnings
+}
+
+func isInitRepoRootDir(dir string) bool {
+	for _, candidate := range []string{".git", "go.mod", "faust.yml"} {
+		if _, err := os.Stat(filepath.Join(dir, candidate)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// agentsInvalid reports the SPEC §4.3.1 broken-marker case: exit 2,
+// config_invalid, nothing written.
+func agentsInvalid(f flags, path, msg string, stdout io.Writer) int {
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: "init", OK: false,
+			Data: nil, Warnings: []string{},
+			Error: &EnvelopeError{
+				Code: "config_invalid", Message: msg, Path: path, Retryable: false,
+			},
+			Meta: Meta{ExitCode: 2},
+			Next: []NextEntry{{
+				By: "user", Command: nil,
+				Description: "repair the faust block markers in AGENTS.md, then re-run faust init --agents-md",
+			}},
+		})
+	} else {
+		fmt.Fprintln(stdout, "AGENTS.md: INVALID")
+		fmt.Fprintf(stdout, "config_invalid: %s\n", msg)
+	}
+	return 2
+}
+
+// initWriteFailure reports a filesystem-level write failure: exit 4
+// (external_failure — the atomic write operation itself failed). The original
+// target is byte-identical and no temp litter remains (atomicfs guarantees).
+func initWriteFailure(f flags, path string, err error, stdout io.Writer) int {
+	msg := fmt.Sprintf("cannot write %s: %v", path, err)
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: "init", OK: false,
+			Data: nil, Warnings: []string{},
+			Error: &EnvelopeError{
+				Code: "external_failure", Message: msg, Path: path, Retryable: false,
+			},
+			Meta: Meta{ExitCode: 4},
+			Next: []NextEntry{{
+				By: "user", Command: nil,
+				Description: "fix the filesystem error, then re-run faust init",
+			}},
+		})
+	} else {
+		fmt.Fprintln(stdout, filepath.Base(path)+": WRITE FAILED")
+		fmt.Fprintln(stdout, err)
+	}
+	return 4
+}

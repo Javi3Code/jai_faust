@@ -440,8 +440,25 @@ func readinessDetail(r manifest.Readiness) string {
 	return "unknown"
 }
 
+// agentsMD markers delimit the faust delivery block inside AGENTS.md
+// (SPEC §4.3.1). init --agents-md installs exactly this block; show
+// --agents-md renders it.
+const (
+	agentsBeginMarker = "<!-- faust:begin -->"
+	agentsEndMarker   = "<!-- faust:end -->"
+)
+
+// agentsMDBlock renders the AGENTS.md delivery block as a string. init
+// --agents-md installs it through this same rendering so the installed block
+// is byte-identical to `show --agents-md`.
+func agentsMDBlock(m *manifest.Manifest) string {
+	var b strings.Builder
+	renderAgentsMD(m, &b)
+	return b.String()
+}
+
 func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
-	fmt.Fprintln(w, "<!-- faust:begin -->")
+	fmt.Fprintln(w, agentsBeginMarker)
 	fmt.Fprintln(w, "## faust")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "`faust.yml` at the repository root is the contract. Read it before running commands.")
@@ -472,7 +489,7 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 			fmt.Fprintf(w, "- `%s`\n", p)
 		}
 	}
-	fmt.Fprintln(w, "<!-- faust:end -->")
+	fmt.Fprintln(w, agentsEndMarker)
 }
 
 func defaultStr(s, def string) string {

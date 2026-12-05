@@ -45,70 +45,71 @@ type Manifest struct {
 
 // Command is commands.<key>. The YAML value is either a bare string
 // (shorthand for {cmd: <string>}) or an object; Shorthand records the
-// former.
+// former. Encode picks the form per SPEC §3.3: shorthand when nothing beyond
+// cmd is set, the object form otherwise (MarshalYAML below).
 type Command struct {
 	Shorthand      string            `yaml:"-"`
 	Cmd            string            `yaml:"cmd"`
-	Cwd            string            `yaml:"cwd"`
-	TimeoutS       *int              `yaml:"timeout_s"`
-	Env            map[string]string `yaml:"env"`
-	StdinMode      string            `yaml:"stdin_mode"`
-	MaxOutputBytes *int              `yaml:"max_output_bytes"`
-	RequireTools   []string          `yaml:"require_tools"`
+	Cwd            string            `yaml:"cwd,omitempty"`
+	TimeoutS       *int              `yaml:"timeout_s,omitempty"`
+	Env            map[string]string `yaml:"env,omitempty"`
+	StdinMode      string            `yaml:"stdin_mode,omitempty"`
+	MaxOutputBytes *int              `yaml:"max_output_bytes,omitempty"`
+	RequireTools   []string          `yaml:"require_tools,omitempty"`
 }
 
 // Service is one entry of services[].
 type Service struct {
 	Name      string            `yaml:"name"`
 	Cmd       string            `yaml:"cmd"`
-	Cwd       string            `yaml:"cwd"`
-	Env       map[string]string `yaml:"env"`
+	Cwd       string            `yaml:"cwd,omitempty"`
+	Env       map[string]string `yaml:"env,omitempty"`
 	Readiness Readiness         `yaml:"readiness"`
-	Stop      *Stop             `yaml:"stop"`
+	Stop      *Stop             `yaml:"stop,omitempty"`
 }
 
 // Readiness carries exactly one of port, http or log (enforced by validate).
 type Readiness struct {
-	Port *int       `yaml:"port"`
-	HTTP *HTTPProbe `yaml:"http"`
-	Log  *LogProbe  `yaml:"log"`
+	Port *int       `yaml:"port,omitempty"`
+	HTTP *HTTPProbe `yaml:"http,omitempty"`
+	Log  *LogProbe  `yaml:"log,omitempty"`
 }
 
 type HTTPProbe struct {
 	URL          string `yaml:"url"`
-	ExpectStatus []any  `yaml:"expect_status"`
+	ExpectStatus []any  `yaml:"expect_status,omitempty"`
 }
 
 type LogProbe struct {
 	Pattern string `yaml:"pattern"`
-	Stream  string `yaml:"stream"`
+	Stream  string `yaml:"stream,omitempty"`
 }
 
 type Stop struct {
-	Signal   string `yaml:"signal"`
-	TimeoutS *int   `yaml:"timeout_s"`
+	Signal   string `yaml:"signal,omitempty"`
+	TimeoutS *int   `yaml:"timeout_s,omitempty"`
 }
 
 type Boundaries struct {
-	DenyPaths    []string `yaml:"deny_paths"`
-	DenyCommands []string `yaml:"deny_commands"`
+	DenyPaths    []string `yaml:"deny_paths,omitempty"`
+	DenyCommands []string `yaml:"deny_commands,omitempty"`
 }
 
 type Tooling struct {
-	MCP         []MCPServer  `yaml:"mcp"`
-	Skills      []string     `yaml:"skills"`
-	Subagents   []Subagent   `yaml:"subagents"`
-	Permissions *Permissions `yaml:"permissions"`
-	Model       *Model       `yaml:"model"`
+	MCP         []MCPServer  `yaml:"mcp,omitempty"`
+	Skills      []string     `yaml:"skills,omitempty"`
+	Subagents   []Subagent   `yaml:"subagents,omitempty"`
+	Permissions *Permissions `yaml:"permissions,omitempty"`
+	Model       *Model       `yaml:"model,omitempty"`
 }
 
 type MCPServer struct {
 	Name      string   `yaml:"name"`
 	Transport string   `yaml:"transport"`
-	Command   string   `yaml:"command"`
-	Args      []string `yaml:"args"`
-	URL       string   `yaml:"url"`
-	EnvAllow  []string `yaml:"env_allow"`
+	Command   string   `yaml:"command,omitempty"`
+	Args      []string `yaml:"args,omitempty"`
+	URL       string   `yaml:"url,omitempty"`
+	EnvAllow  []string `yaml:"env_allow,omitempty"`
 }
 
 type Subagent struct {
@@ -128,8 +129,8 @@ type Model struct {
 }
 
 type Context struct {
-	Links []Link   `yaml:"links"`
-	Docs  []string `yaml:"docs"`
+	Links []Link   `yaml:"links,omitempty"`
+	Docs  []string `yaml:"docs,omitempty"`
 }
 
 type Link struct {
@@ -401,4 +402,120 @@ func LoadWhitelist(configPath string) (map[string]bool, error) {
 	}
 	allowed["REPO_ROOT"] = true
 	return allowed, nil
+}
+
+// ── encode path ─────────────────────────────────────────────────────────
+
+// manifestOut mirrors Manifest for encoding with the SPEC §3.2 field order
+// (version, name, short, purpose, path, stack, commands, services,
+// boundaries, tooling, context) and omitempty on every optional field, so
+// Encode is deterministic: stable key order, no timestamps (SPEC §4.3 init
+// idempotency). Map keys are sorted by yaml.v3, struct fields marshal in
+// declaration order.
+type manifestOut struct {
+	Version    int                 `yaml:"version"`
+	Name       string              `yaml:"name"`
+	Short      string              `yaml:"short"`
+	Purpose    string              `yaml:"purpose"`
+	Path       string              `yaml:"path"`
+	Stack      []string            `yaml:"stack,omitempty"`
+	Commands   map[string]*Command `yaml:"commands,omitempty"`
+	Services   []Service           `yaml:"services,omitempty"`
+	Boundaries *Boundaries         `yaml:"boundaries,omitempty"`
+	Tooling    *Tooling            `yaml:"tooling,omitempty"`
+	Context    *Context            `yaml:"context,omitempty"`
+}
+
+// MarshalYAML emits the manifest in the canonical SPEC field order.
+func (m *Manifest) MarshalYAML() (any, error) {
+	return &manifestOut{
+		Version:    m.Version,
+		Name:       m.Name,
+		Short:      m.Short,
+		Purpose:    m.Purpose,
+		Path:       m.Path,
+		Stack:      m.Stack,
+		Commands:   m.Commands,
+		Services:   m.Services,
+		Boundaries: m.Boundaries,
+		Tooling:    m.Tooling,
+		Context:    m.Context,
+	}, nil
+}
+
+// MarshalYAML encodes commands.<key> per SPEC §3.3: the bare-string
+// shorthand when nothing beyond cmd is set, the object form otherwise.
+// Field order in the object form is cmd, cwd, timeout_s, env, stdin_mode,
+// max_output_bytes, require_tools — the struct order of SPEC §3.3.
+func (c *Command) MarshalYAML() (any, error) {
+	if c.Shorthand != "" && c.Cwd == "" && c.TimeoutS == nil && len(c.Env) == 0 &&
+		c.StdinMode == "" && c.MaxOutputBytes == nil && len(c.RequireTools) == 0 {
+		return c.Shorthand, nil
+	}
+	out := &yaml.Node{Kind: yaml.MappingNode}
+	addStr := func(k, v string) {
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v})
+	}
+	addInt := func(k string, v int) {
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", v)})
+	}
+	addStr("cmd", c.Cmd)
+	if c.Cwd != "" {
+		addStr("cwd", c.Cwd)
+	}
+	if c.TimeoutS != nil {
+		addInt("timeout_s", *c.TimeoutS)
+	}
+	if len(c.Env) > 0 {
+		env := &yaml.Node{Kind: yaml.MappingNode}
+		keys := make([]string, 0, len(c.Env))
+		for k := range c.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			env.Content = append(env.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k},
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: c.Env[k]})
+		}
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "env"}, env)
+	}
+	if c.StdinMode != "" {
+		addStr("stdin_mode", c.StdinMode)
+	}
+	if c.MaxOutputBytes != nil {
+		addInt("max_output_bytes", *c.MaxOutputBytes)
+	}
+	if len(c.RequireTools) > 0 {
+		seq := &yaml.Node{Kind: yaml.SequenceNode}
+		for _, tool := range c.RequireTools {
+			seq.Content = append(seq.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: tool})
+		}
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "require_tools"}, seq)
+	}
+	return out, nil
+}
+
+// Encode marshals m to faust.yml bytes: stable key order, no timestamps,
+// 2-space indent, trailing newline. Repeated encodes of equal manifests are
+// byte-identical (SPEC §4.3 init idempotency).
+func Encode(m *Manifest) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(m); err != nil {
+		enc.Close()
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
