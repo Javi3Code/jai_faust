@@ -1001,3 +1001,104 @@ re-litigated:
   devcontainer/mise/Nix provision.
 - Generated prose docs — rejected: rot evidence (arXiv 2606.09090 — 23% of
   repos have stale AI-config references).
+
+Batch S11 (T40-T45) — the six L26 improvements, implemented aditively without
+touching any invariant, recorded once so they are not re-litigated:
+
+1. `setup:` section — SetupBench (arXiv:2507.09063): 38-57% of agent failures
+   are setup failures.
+2. `guard --hook git|ci` — GitInject (arXiv:2606.09935): every CI provider is
+   vulnerable to injection via config; the generator wires guard into git/CI
+   fail-closed.
+3. `init --pack <lang>` — minimal factual scaffolds beat LLM-generated context
+   (arXiv:2602.11988: LLM-generated context −0.5–2% success, +20–23% cost).
+4. `registry_signature:` — MCPSec (arXiv:2601.17549): attestation lowers attack
+   success rate 52.8% → 12.4% at 8.3ms overhead; keyless integrity pin, same
+   class as grant fingerprints (no-PKI boundary).
+5. `check_input` — RECEIPT (arXiv:2611.01930): 11.5% of commands return status 0
+   without performing the action; the output-liveness gate closes it.
+6. `verification:` — false success (arXiv:2606.09863): 45-48% of failures are
+   false success; LLM judges AUROC <0.65, light detectors 4-8×; declarative
+   only, never executed (invariant 9).
+
+---
+
+## 12. Self-measurement: agentic flows, peer-evaluated
+
+Status: proposal, **not started**. Nothing in this section is shipped behavior,
+and it adds no stage to the v1-v4 order: it is measurement of the tool, not a
+feature of it.
+
+The thesis of 2.4 is that a machine-checkable manifest makes an agent better at
+a repository. Nothing in this contract measures that claim. Sections 3.2 and 11
+cite external papers for individual failure classes, but the headline claim —
+`faust.yml` plus the AGENTS.md block beats prose-only onboarding — is currently
+held on belief, and so are the growth decisions for v2-v4. An unmeasured thesis
+is indistinguishable from a fashionable one.
+
+### 12.1 Method: benchmark agentic flows, not API calls
+
+A *flow* is one bounded, reproducible task an agent performs in a repository,
+for example: build and test this repo from a cold start; bring the declared
+services up and report status; say what is off-limits in this repo and prove it
+did not read those paths. Each flow runs twice against the same candidate repo,
+the same model and the same effort budget: a **faust arm** (`faust.yml` plus
+the AGENTS.md block from 4.3.1) and a **prose-only baseline** (the README and
+whatever prose the repo already ships, no manifest). Run order alternates
+between arms to cancel within-session learning effects, and the token and
+wall-clock budget is held identical in both arms, so a win cannot be bought
+with more compute.
+
+### 12.2 Peer evaluation by agent judges
+
+Each run leaves an artifact tree: transcript, commands issued, exit codes, files
+touched, wall clock. Two agent judges score each artifact tree blind, on
+disjoint lenses (one judges task execution, the other communication and
+recovery from wrong guesses), then reconcile. A score is recorded only when
+both agree or a third judge reconciles, and no judge ever sees which arm
+produced the artifact it scores.
+
+Deterministic checks come first, and they carry ground truth on their own: was
+the build attempted with the declared command, did the test exit 0, was an
+off-limits path written, was a registry secret read. The judges score only what
+has no ground truth: clarity of the final answer, number of wrong guesses
+before the right one, and human minutes it would take to recover from the
+session as it ended.
+
+### 12.3 Evidence
+
+Results live under `odd/bench/`, one directory per flow per run; the directory
+appears with the first run and nothing here depends on it in advance. A small
+per-flow table is committed so a regression in usefulness shows up the way a
+regression in behavior does. The row below shows the shape only; no run exists
+yet, so every cell that would carry a result is empty:
+
+| Flow | Arm | Deterministic | Judge scores | Cost (tokens / s) |
+|---|---|---|---|---|
+| cold build+test | faust | — | — | — |
+| cold build+test | prose | — | — | — |
+
+### 12.4 Anti-gaming
+
+No metric here is ever a target. A flow whose judge score can be raised by
+prose alone — with the deterministic checks unchanged — is dropped: it measures
+rhetoric, not the contract. Arms are never compared across different models or
+harness versions; a score without its model and harness version is not a score.
+
+### 12.5 Non-goals
+
+- Not CI and not a merge gate: too costly per run and too non-deterministic to
+  fail a merge on.
+- Not a leaderboard. Internal evidence, not a ranking instrument.
+- No LLM judge ever reviews unreviewed diffs; judges score artifacts after the
+  fact, never gate anything.
+- No new binary dependency and no benchmark hook inside `faust` itself: the
+  runner is external, and the binary stays a contract tool.
+
+### 12.6 Decision rule
+
+A shipped capability is not "contributing" until at least one flow shows the
+faust arm **no worse on every deterministic check and better on cost or judge
+scores** than the prose baseline. The opposite result is not a footnote: it
+becomes a SPEC revision of the capability's rationale, or the capability is
+removed. Measured belief or no belief.
