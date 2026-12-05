@@ -26,6 +26,7 @@ import (
 
 	"github.com/Javi3Code/faust/internal/atomicfs"
 	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/faust/internal/pack"
 	"github.com/Javi3Code/faust/internal/validate"
 )
 
@@ -46,6 +47,7 @@ type initData struct {
 	Path            string  `json:"path"`
 	Changed         bool    `json:"changed"`
 	Manifest        string  `json:"manifest,omitempty"`
+	Pack            string  `json:"pack,omitempty"`
 	AgentsMDPath    *string `json:"agents_md_path,omitempty"`
 	AgentsMDChanged *bool   `json:"agents_md_changed,omitempty"`
 	AgentsMDBlock   string  `json:"agents_md_block,omitempty"`
@@ -54,6 +56,12 @@ type initData struct {
 func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 	if f.AgentsMD && f.Print {
 		return usageError(prog, f, "init: flags --agents-md and --print are mutually exclusive", "init", stdout, stderr)
+	}
+
+	// Validate --pack early: unknown pack is usage error (exit 1).
+	if f.InitPack != "" && !pack.Valid(f.InitPack) {
+		validPacks := strings.Join(pack.Names(), ", ")
+		return usageError(prog, f, fmt.Sprintf("init: unknown pack %q; valid packs: %s", f.InitPack, validPacks), "init", stdout, stderr)
 	}
 
 	mp := resolveManifestPath(f, nil)
@@ -89,6 +97,27 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 		}
 	}
 	existingValid := existingExists && existingRes != nil && len(existingRes.Violations) == 0
+
+	// ── pack validation: marker files must exist (honest rule) ───────────
+	// If --pack is given, check that the pack's marker files exist. This is
+	// the honest rule: the pack must match observable repo evidence.
+	if f.InitPack != "" {
+		p := pack.Get(f.InitPack)
+		if p != nil {
+			foundMarker := pack.CheckMarkers(p, repoRoot)
+			if foundMarker == "" {
+				// No markers found: exit 2 with clear message.
+				msg := pack.MarkerErrorMessage(p, repoRoot)
+				return manifestFailure("init", f, &validate.Result{
+					ManifestPath: absMP,
+					Violations: []manifest.Issue{{
+						Code:    "config_invalid",
+						Message: msg,
+					}},
+				}, stdout)
+			}
+		}
+	}
 
 	// ── decide the manifest outcome ───────────────────────────────────────
 	// needGenerated: absent manifest, or --force, or an invalid one under
@@ -216,6 +245,9 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 			} else if f.Print && existingExists {
 				data.Manifest = string(existingData)
 			}
+			if f.InitPack != "" {
+				data.Pack = f.InitPack
+			}
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "init", OK: true,
 				Data:     data,
@@ -282,6 +314,9 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 			data.AgentsMDPath = &ap
 			data.AgentsMDChanged = &ac
 		}
+		if f.InitPack != "" {
+			data.Pack = f.InitPack
+		}
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "init", OK: true,
 			Data:     data,
@@ -318,7 +353,8 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 
 // buildInitManifest assembles the scaffold: required scalars, --stack when
 // given, and the canonical go entries when go.mod is detectable in the repo
-// (odd/tasks/faust-tool.md L21: concrete commands, no prose).
+// (odd/tasks/faust-tool.md L21: concrete commands, no prose). When --pack is
+// given, the pack's stack token and commands are used instead of auto-detection.
 func buildInitManifest(f flags, repoRoot string) *manifest.Manifest {
 	m := &manifest.Manifest{
 		Version: 1,
@@ -330,6 +366,25 @@ func buildInitManifest(f flags, repoRoot string) *manifest.Manifest {
 	if f.InitPath != "" {
 		m.Path = f.InitPath
 	}
+
+	// If --pack is given, use the pack's definition.
+	if f.InitPack != "" {
+		p := pack.Get(f.InitPack)
+		if p != nil {
+			// Use the pack's stack token and commands.
+			m.Stack = []string{p.Name}
+			commands := map[string]*manifest.Command{}
+			commands["build"] = &manifest.Command{Shorthand: p.Build}
+			commands["test"] = &manifest.Command{Shorthand: p.Test}
+			if p.Lint != "" {
+				commands["lint"] = &manifest.Command{Shorthand: p.Lint}
+			}
+			m.Commands = commands
+			return m
+		}
+	}
+
+	// Otherwise, use auto-detection (existing behavior).
 	stack := f.InitStack
 	commands := map[string]*manifest.Command{}
 	if _, err := os.Stat(filepath.Join(repoRoot, "go.mod")); err == nil {

@@ -85,6 +85,7 @@ type flags struct {
 	InitPurpose string
 	InitPath    string
 	InitStack   []string
+	InitPack    string
 	Print       bool
 	Force       bool
 
@@ -180,6 +181,7 @@ Init flags:
   --purpose <s>      what the repo is for (required)
   --path <s>         repo path recorded in the manifest (default ".")
   --stack <token>    stack token (repeatable)
+  --pack <lang>      language pack template: go, python, node, rust (generates stack + build/test commands)
   --print            print the manifest init would write; write nothing
   --force            replace an existing manifest
   --agents-md        also install the AGENTS.md delivery block (atomic, idempotent)
@@ -332,7 +334,7 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 // must skip their values when locating the command name.
 var valueFlagNames = map[string]bool{
 	"--manifest": true, "--config": true, "--index": true, "--state": true,
-	"--name": true, "--short": true, "--purpose": true, "--path": true, "--stack": true,
+	"--name": true, "--short": true, "--purpose": true, "--path": true, "--stack": true, "--pack": true,
 	"--root": true, "--depth": true, "--set": true, "--unset": true,
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
 	"--stage": true, "--lock": true, "--allow": true, "--revoke": true,
@@ -440,6 +442,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 		valueFlags["--short"] = &f.InitShort
 		valueFlags["--purpose"] = &f.InitPurpose
 		valueFlags["--path"] = &f.InitPath
+		valueFlags["--pack"] = &f.InitPack
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
