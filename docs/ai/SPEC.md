@@ -35,6 +35,13 @@ a package registry, and carries no false promise of being a shell, a daemon, or
 an orchestrator. The devil in the metaphor is never the agent; it is the
 unreviewed capability a cloned repo asks you to enable.
 
+### 1.3 Canonical names
+
+The manifest is `faust.yml` and the lockfile is `faust.lock`, both committed in
+each repository. `ws` is an alias of the *command* only (1.1): it never names a
+file. Machine state is `~/.config/faust/grants.yml` and
+`~/.local/state/faust/index.json`.
+
 ---
 
 ## 2. Problem and thesis
@@ -63,7 +70,7 @@ needs.
 
 ### 2.3 Two consumers, one manifest
 
-`faust` serves two consumers from one committed file, `ws.yml`:
+`faust` serves two consumers from one committed file, `faust.yml`:
 
 - **Human**: `ls`, `show`, `status` render text with color; `init`/`add`/`edit`/`rm`
   write the manifest safely.
@@ -77,7 +84,7 @@ A feature that cannot be expressed in both renderings does not belong in the cor
 
 > **the repo requests, the machine grants**
 
-The repository is untrusted input. A `ws.yml` travels with `git clone`; it is
+The repository is untrusted input. A `faust.yml` travels with `git clone`; it is
 written by whoever authored the branch. It may *state* that the project needs a
 certain MCP server with a certain command line, a skill, a subagent, and an
 allow-list of permissions. It may never *cause* any of those to become active.
@@ -86,11 +93,11 @@ written only by an explicit human-run command.
 
 ---
 
-## 3. Data model: `ws.yml`
+## 3. Data model: `faust.yml`
 
 ### 3.1 Location and lifecycle
 
-- Lives at the root of the target repository: `<repo>/ws.yml`.
+- Lives at the root of the target repository: `<repo>/faust.yml`.
 - Committed to the repository. It is repository intent, versioned with the code.
 - Exactly **one workspace per manifest**. The old tool kept a global array of
   workspaces in a single file at a hardcoded path
@@ -112,12 +119,30 @@ written only by an explicit human-run command.
 | `stack` | []string | no | Lowercase tokens describing the toolchain (`go`, `node`, `python`, `postgres`, `docker`). Unknown tokens must be prefixed `x-`; a bare unknown token is a warning, an error under `--strict`. |
 | `commands` | map | no | Build/test/lint/run drivers. Keys restricted to `build`, `test`, `lint`, `run`, plus `x-*`. Value: string (shorthand for `{cmd: <string>}`) or object (3.3). |
 | `services` | []object | no | Long-running processes the project depends on. See 3.3. |
-| `boundaries` | object | no | `deny_paths` ([]string, repo-relative globs) and `deny_commands` ([]string, literal command prefixes). Enforced by `faust guard`. |
+| `boundaries` | object | no | `deny_paths` ([]string, repo-relative globs) and `deny_commands` ([]string, command-token prefixes). Enforced by `faust guard` (advisory; see below). |
 | `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `permissions`, `model`. See 3.3. |
 | `context` | object | no | `links` ([]object `{title, url}`) and `docs` ([]string, repo-relative paths) that an agent should read first. |
 
 No field is a shell expression. Strings are data; the only substitution is the
 `${VAR}` whitelist of 3.4.
+
+Observation (n=10 blind agent runs): `boundaries` is the field that carries measured
+behavioural weight. On one small Go fixture, agents discovered build/test commands
+reliably on their own (`commands` canonicalises against drift, it does not teach
+discovery), while a contract-set `deny_paths` stopped contract-arm agents from
+opening marked paths that control-arm agents did open.
+
+**`deny_commands` matching rule.** Each entry is compared against the command
+line as a whitespace-normalized token sequence, and an entry matches when its
+tokens are a prefix of the command's tokens. Normalization collapses runs of
+whitespace into single spaces (tabs, repeated spaces, padding across quotes), so
+`git  push --force` with two spaces still matches the entry `git push --force`,
+which a raw string prefix does not catch. The honest limit, stated as its own
+rule because the contract must not overclaim: token-prefix matching does **not**
+defeat reordered flags (`git --no-pager push --force` against a
+`git push --force` entry), it is not a shell parser, and the real boundary is
+the harness permission system and the grant, not `guard`. `guard` stays
+advisory.
 
 ### 3.3 Nested structures
 
@@ -129,11 +154,35 @@ No field is a shell expression. Strings are data; the only substitution is the
 | `cwd` | string | no | `"."` (repo root) |
 | `timeout_s` | int | no | `600` |
 | `env` | map[string]string | no | `{}` |
+| `stdin_mode` | enum `inherit` \| `close` \| `null` | no | `close` |
+| `max_output_bytes` | int | no | `65536` (minimum `1024`) |
+| `require_tools` | []string | no | `[]` |
 
 `cmd` is a single string executed as `sh -lc <cmd>`. It is the one place in the
 system where a shell exists, and it exists because manifests are authored by
 humans for their own repositories. The string is passed to `sh` unchanged and is
 never re-split by `faust`.
+
+**`stdin_mode`** wires the child's stdin. `close` (the default) gives the child
+an immediately-closed stdin, so a command that waits on a TTY fails cleanly
+instead of hanging until `timeout_s`; `null` wires the null device; `inherit`
+passes faust's own stdin, which is only meaningful for a human at a terminal —
+an agent cannot answer a prompt. The default changed from inheriting to closing
+deliberately: an agent runs commands unattended, and an inherited stdin filled
+by nothing means a silent hang and a wasted timeout, not an error.
+
+**`max_output_bytes`** caps a command's combined stdout+stderr. When the output
+exceeds it, faust keeps the first and last portions and reports the truncation
+in the envelope: `data.output.truncated`, `data.output.bytes_total`,
+`data.output.bytes_kept`, plus one entry in `warnings`. It never truncates
+silently. This bounds what lands in the agent's own context.
+
+**`require_tools`** names executables the command needs on `PATH` (e.g.
+`golangci-lint`). `faust validate` reports each missing executable as a warning
+naming it, and as an error under `--strict`; running a command whose
+`require_tools` are absent exits 4 (`external_failure` as `error.code`) with a
+`next` entry naming the tool. Checking `PATH` only stat's candidate names: it is
+not execution and stays inside the reads-never-execute rule.
 
 **`services[]`**
 
@@ -217,7 +266,7 @@ after decoding, and each is reported with a stable error code:
 | `mcp_transport_fields` | `stdio` without `command`, or `http` without `url`, or `url` on a `stdio` entry. |
 | `containment_violation` | A `skills`/`subagents`/`context.docs` path is absolute, is a symlink resolving outside the repo, or does not exist. |
 | `unknown_field` | Strict decode rejects unknown keys at every level. A typo must not silently drop a boundary. |
-| `symlinked_manifest` | `ws.yml` is a symlink. The manifest must be a regular file inside the repo. |
+| `symlinked_manifest` | `faust.yml` is a symlink. The manifest must be a regular file inside the repo. |
 | `unsupported_version` | `version` is not `1`. |
 
 `faust validate` exits 2 on any of these and prints every violation it found, not
@@ -341,7 +390,7 @@ context:
 |---|---|---|
 | `--json` | all commands | stdout becomes one JSON envelope (4.2); human text and progress go to stderr. |
 | `--dry-run` | all commands | No state change. Prints the effect that would be applied. Accepted as a documented no-op on read-only commands, so an agent can pass it universally. |
-| `--manifest <path>` | all | Override manifest location (default `./ws.yml`). |
+| `--manifest <path>` | all | Override manifest location (default `./faust.yml`). |
 | `--index <path>` | read commands | Override index location. |
 | `--config <path>` | all | Override machine config. |
 | `--state <path>` | runtime commands | Override state directory. |
@@ -361,24 +410,47 @@ One document on stdout, always:
   "ok": true,
   "data": {},
   "warnings": [],
-  "error": null
+  "error": null,
+  "meta": {"exit_code": 0},
+  "next": []
 }
 ```
 
+The envelope shape never varies by result count, command, or outcome: every
+member above is always present, in every command, success or failure.
+
+- **`meta`** — object, always present. Currently exactly `{"exit_code": <int>}`,
+  mirroring the process exit code (0-5) so a wrapper that loses the exit code can
+  recover it from stdout. Future members may be added additively; nothing else
+  goes in it now.
+- **`next`** — array, always present, may be empty. Each entry is
+  `{"by": "agent" | "user", "command": <string or null>, "description": <string>}`.
+  It is a short list of remediation hints so an agent can self-correct without
+  reading this document. `by: "user"` means a human action is required (a grant,
+  a choice); `by: "agent"` means faust can be re-run with the stated fix. At most
+  a handful of entries, never prose.
+- **`error.retryable`** — boolean, present whenever `error` is present, default
+  `false`. It is `true` only when retrying the same command could succeed later
+  (a transient external tool failure). It is never `true` for `config_invalid`,
+  `usage`, or `capability_not_granted`.
+
 On failure `ok` is `false`, `data` is `null`, and `error` is
-`{"code": "...", "message": "...", "path": "...", "field": "...", "hint": "..."}`
-with absent members omitted. `code` is one of the exit-code names in 4.4 plus
-`internal`. Nothing else is ever written to stdout: no banners, no progress bars,
-no color. An agent may `json.loads(stdout)` unconditionally.
+`{"code": "...", "message": "...", "path": "...", "field": "...", "hint": "...",
+"retryable": <bool>}` with absent members omitted. `code` is one of the exit-code
+names in 4.4 plus `internal`. A failing command still writes exactly one JSON
+document to stdout — `ok: false`, `data: null`, the `error` object with a stable
+`code`, and `meta.exit_code` — and nothing else reaches stdout: no banners, no
+progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 
 ### 4.3 Command tree
 
 | Command | Reads/writes | Flags | Idempotency |
 |---|---|---|---|
 | `faust validate [path]` | read | `--strict`, `--json` | Read-only. Repeat = identical output. |
+| `faust schema` | read | `--json` (mandatory) | Read-only. Emits, from the binary itself and offline, with no process spawn and no network call: the command tree with flags, the exit-code registry, the stable error-code registry, and the JSON Schema (draft 2020-12) of `faust.yml`. Repeated invocation is byte-identical. It reads no manifest and needs no repository. `schema` without `--json` exits 1 (usage). Purpose: an agent learns the contract without reading this document. |
 | `faust ls` | read | `--json`, `--all`, `--stale`, `--short` | Read-only. |
-| `faust show [short]` | read | `--json`, `--field <path>`, `--section <name>` | Read-only. No argument = current manifest. |
-| `faust init` | write | `--name`, `--short`, `--purpose`, `--path`, `--stack`, `--print`, `--force`, `--json`, `--dry-run` | Re-running with identical inputs produces a byte-identical file (stable key order, no timestamps). Existing valid manifest without `--force`: no write, exit 0. |
+| `faust show [short]` | read | `--json`, `--field <path>`, `--section <name>`, `--agents-md` | Read-only. No argument = current manifest. `--agents-md` and `--json` are mutually exclusive (together exit 1, usage); see 4.3.1. |
+| `faust init` | write | `--name`, `--short`, `--purpose`, `--path`, `--stack`, `--print`, `--force`, `--json`, `--dry-run`, `--agents-md` | Re-running with identical inputs produces a byte-identical file (stable key order, no timestamps). Existing valid manifest without `--force`: no write, exit 0. `--agents-md` installs the AGENTS.md block (4.3.1): atomic, idempotent, `--dry-run` prints the block and writes nothing. |
 | `faust add <section> ...` | write | `--json`, `--dry-run` | Adding an entry identical to an existing one is a no-op: `changed:false`, exit 0. |
 | `faust edit <key> --set k=v` / `--unset k` | write | `--json`, `--force`, `--dry-run` | Setting a key to its current value is a no-op; `--unset` of an absent key is `not_found` (exit 3) and writes nothing. |
 | `faust rm <section>[.<name>] ` | write | `--yes`, `--if-exists`, `--json`, `--dry-run` | Second identical call exits 3 with no write; with `--if-exists` exits 0 with no write. Never deletes the manifest itself without `--yes`. |
@@ -398,13 +470,34 @@ Every command that reads has `--json`. Every command that writes accepts
 `--dry-run` and, under it, performs no filesystem write, no process spawn, and no
 network call, while printing the exact effect it would have applied.
 
+#### 4.3.1 The `--agents-md` delivery channel
+
+No agent auto-reads a YAML manifest, so the contract needs a delivery artifact a
+harness does read: `AGENTS.md`.
+
+- **`faust show --agents-md`** emits, in text mode, a compact markdown block for
+  `AGENTS.md`: one line saying `faust.yml` at the repository root is the contract
+  and must be read before running commands, the canonical build and test
+  commands, and the denied paths. It is not a JSON mode: `--agents-md` and
+  `--json` are mutually exclusive, and passing both exits 1 (usage). Text output
+  stays free to change and is never parsed by anything.
+- **`faust init --agents-md`** installs that block into `AGENTS.md` at the
+  repository root. It creates the file if absent; otherwise it replaces only the
+  region between the markers `<!-- faust:begin -->` and `<!-- faust:end -->`,
+  preserving everything outside them. It never duplicates the block when the
+  markers already exist. It is idempotent (a second run is byte-identical,
+  `changed:false`, exit 0) and atomic (temp + validate + rename).
+  `--dry-run` prints the resulting block and writes nothing, spawns nothing, and
+  makes no network call. If the file exists with the begin marker but no end
+  marker, that is invalid config: exit 2, `config_invalid`, no write.
+
 ### 4.4 Exit codes
 
 | Code | Name | Meaning | Example trigger |
 |---|---|---|---|
 | 0 | `ok` | Success, including a converged no-op. | `faust up` when everything is already up. |
 | 1 | `usage` | Bad invocation: unknown command or flag, missing required argument, conflicting flags. | `faust show --nope` |
-| 2 | `config_invalid` | Manifest, machine config, index or lockfile is invalid or drifted. | Unknown field in `ws.yml`; `suite check` after a capability edit. |
+| 2 | `config_invalid` | Manifest, machine config, index or lockfile is invalid or drifted. | Unknown field in `faust.yml`; `suite check` after a capability edit. |
 | 3 | `not_found` | The addressed object does not exist. | `faust show nope`; `faust rm service.db` when `db` is absent. |
 | 4 | `external_failure` | A tool faust invoked failed or timed out: `sh`, a child service, a probe target. | A service crashes before readiness within `--timeout`. |
 | 5 | `capability_not_granted` | The operation requires a capability the machine has not granted. | `faust up` on a service whose grant was revoked; `faust mcp --serve` with an ungranted server. |
@@ -435,15 +528,35 @@ validated a copy, so a failed validation still left the real file mutated.
 
 | Artifact | Location | Committed | Owner | Content |
 |---|---|---|---|---|
-| Repository intent | `<repo>/ws.yml` | yes | The repository author | What capabilities this project wants. Request only. |
-| Capability lock | `<repo>/ws.lock` | yes | The repository author, regenerated by `faust suite lock` | Resolved capability identities and content hashes. Still a request. |
-| Machine grant | `~/.config/faust/grants.yml` (0600, `FAUST_GRANTS` override) | **never** | The human on this machine | Which capability fingerprint is permitted to run here, and when it was granted. |
+| Repository intent | `<repo>/faust.yml` | yes | The repository author | What capabilities this project wants. Request only. |
+| Capability lock | `<repo>/faust.lock` | yes | The repository author, regenerated by `faust suite lock` | Resolved capability identities and content hashes. Still a request. |
+| Machine grant | `~/.config/faust/grants.yml` (must be mode `0600`; `FAUST_GRANTS` override) | **never** | The human on this machine | Which capability fingerprint is permitted to run here, and when it was granted. |
 | Index | `~/.local/state/faust/index.json` | never | `faust scan` | Disposable cache of discovered manifests. |
 
 A grant entry is keyed by `short` plus repo root plus capability `sha256` of the
 canonical capability document (name, transport, command, args, url, `env_allow`,
 allow/deny tokens, skill content hash). Nothing else identifies a capability: not
 the file path, not the entry order.
+
+**File mode.** `grants.yml` must be mode `0600`. Any other mode is a hard error:
+exit 2, `error.code: config_invalid`, and a `next` entry with `by: "user"`
+naming the exact `chmod` needed. It is never a warning and never auto-repaired:
+loosening permissions on the machine's trust file is the human's decision, not
+faust's.
+
+**`faust grant --list --json`.** The `data.grants` array carries, per entry,
+these fields exactly: `short`, `repo_root`, `capability_type` (`mcp` | `skills` |
+`subagents` | `permissions` | `model`), `capability_name`, `fingerprint`
+(`sha256:…`), `granted_at` (RFC 3339, UTC), `status` (`active` | `orphaned` |
+`stale`). Status is one of three states, defined in one line each: `active` —
+matches the declared capability on this machine; `orphaned` — the repo root no
+longer exists; `stale` — the capability changed since the grant, or the `short`
+was renamed with `--force`. Revocation of a single grant stays one documented
+command (`faust grant --revoke <cap>`).
+
+**Drift, restated where grants are defined.** Drift fails closed: `suite check`
+exits 2, nothing is spawned, and the human re-grants. faust never silently keeps
+a grant working on a changed capability (see 5.3).
 
 ### 5.2 The concrete risk
 
@@ -461,7 +574,7 @@ Step 3 is the whole attack. A "trust this project" click is asked once, in a
 dialog, often by a user who has no way to read the JSON that the click enables.
 The repo did not need a grant; it needed a `git clone`.
 
-`faust` therefore treats `ws.yml` as text until a grant says otherwise:
+`faust` therefore treats `faust.yml` as text until a grant says otherwise:
 
 - Reading, validating, listing, showing, scanning and planning never execute
   anything from the manifest.
@@ -480,8 +593,8 @@ Three artifacts can disagree, and each disagreement has one verdict:
 
 | Condition | Verdict |
 |---|---|
-| `ws.yml` capability differs from `ws.lock` entry | `suite check` exit 2, code `lock_drift`. `suite apply` refuses until `suite lock`. |
-| `ws.lock` entry fingerprint differs from the grant fingerprint | `suite check` exit 2, code `grant_drift`. `up`/`mcp` exit 5. |
+| `faust.yml` capability differs from `faust.lock` entry | `suite check` exit 2, code `lock_drift`. `suite apply` refuses until `suite lock`. |
+| `faust.lock` entry fingerprint differs from the grant fingerprint | `suite check` exit 2, code `grant_drift`. `up`/`mcp` exit 5. |
 | Grant exists for a capability the manifest no longer declares | Warning only. `grant --list` shows it as `orphaned`; `grant --revoke` clears it. |
 | Manifest `short` changed under an existing grant | Grants marked stale; `validate` reports `short_changed`. |
 | Skill or subagent file content changed | New content hash, therefore a new fingerprint, therefore the old grant does not match. |
@@ -501,7 +614,7 @@ $ faust suite plan                     # what this repo wants, and what is grant
 $ faust grant --allow mcp/postgres     # writes ~/.config/faust/grants.yml
 $ faust grant --allow mcp/acme-docs
 $ faust grant --allow skills/billing-domain
-$ faust suite lock                     # writes ws.lock (committed)
+$ faust suite lock                     # writes faust.lock (committed)
 $ faust suite apply --yes              # records local resolutions, no execution
 $ faust up --all                       # starts granted services only
 $ faust status --json
@@ -510,7 +623,7 @@ $ faust status --json
 In CI, only `faust validate --strict` and `faust suite check` run: CI has no
 grants, so `check` must be able to report "this repo declares capabilities" as
 success. `suite check` therefore exits 0 when every declared capability is
-present in `ws.lock` and matches; the missing grant is a local-machine fact, and
+present in `faust.lock` and matches; the missing grant is a local-machine fact, and
 `--require-grants` flips it to exit 5 for a staging host that really must run the
 services.
 
@@ -535,13 +648,13 @@ services.
 ```
 cmd/faust/            main: argv[0] dispatch (faust|ws), global flags, exit codes
 internal/cli/         one file per command, JSON envelope, human rendering
-internal/manifest/    ws.yml types, strict decode, ${VAR} interpolation, encode
+internal/manifest/    faust.yml types, strict decode, ${VAR} interpolation, encode
 internal/validate/    schema + invariant checks, stable error codes
 internal/atomicfs/    temp+fsync+rename, 0600/0644 modes, advisory locks
 internal/index/       scan, index cache read/write, staleness
 internal/supervise/   up/down/status, readiness probes, pidfiles, logs
 internal/guard/       deny_paths glob match, deny_commands prefix match
-internal/suite/       capability resolution, plan/apply/check, ws.lock
+internal/suite/       capability resolution, plan/apply/check, faust.lock
 internal/grant/       grants.yml store, fingerprints, drift
 internal/mcpserver/   stdio MCP server exposing the index as tools
 internal/ux/          text rendering only; contains no prompts
@@ -584,7 +697,7 @@ from the old project becomes zero *runtime* dependencies: no `yq`, `jq`,
 ### 6.4 The index is a cache
 
 `faust scan` walks `--root` (default: configured roots, then `$HOME`), finds
-`ws.yml` files up to `--depth`, decodes and validates each, and writes
+`faust.yml` files up to `--depth`, decodes and validates each, and writes
 `index.json` sorted by `short`. It records: `short`, `name`, `purpose`, resolved
 `path`, `stack`, manifest content hash, last-seen timestamp per entry.
 
@@ -613,7 +726,7 @@ Acceptance criteria:
    parses as JSON even when warnings are present.
 4. `faust ls --json` on two manifests sharing a `short` exits 2 with the
    colliding paths named.
-5. A failed write leaves the original `ws.yml` byte-identical; simulated failure
+5. A failed write leaves the original `faust.yml` byte-identical; simulated failure
    injection (invalid result, `ENOSPC`, killed process) never truncates it.
 6. `faust scan` twice produces a byte-identical `index.json` and an identical
    exit code.
@@ -646,9 +759,9 @@ Acceptance criteria:
 
 1. `plan` on an untouched repo prints only `+` adds; on an applied repo prints
    nothing and exits 0.
-2. `lock` writes `ws.lock` sorted by capability id with content hashes and no
+2. `lock` writes `faust.lock` sorted by capability id with content hashes and no
    timestamps; running it twice is byte-identical.
-3. Editing a capability in `ws.yml` and running `check` exits 2 with
+3. Editing a capability in `faust.yml` and running `check` exits 2 with
    `lock_drift` and names the changed field.
 4. `apply` without `--yes` exits 1; with `--dry-run` exits 0 and writes nothing.
 5. `plan --json` is stable across repeated runs and machine restarts (no map
@@ -664,7 +777,7 @@ Acceptance criteria:
    asserts no child process was created.
 2. `grant --allow <cap>` writes an entry whose fingerprint equals the resolved
    capability hash; `suite check` then exits 0 on that capability.
-3. Changing the MCP server's `args` in `ws.yml` makes the existing grant stale:
+3. Changing the MCP server's `args` in `faust.yml` makes the existing grant stale:
    `suite check` exits 2 with `grant_drift`, and `mcp --serve` exits 5.
 4. A `grants.yml` with mode other than 0600 is refused with exit 2, not silently
    read.
@@ -713,7 +826,7 @@ failure mode, is in `MIGRATION.md`.
 
 - **No daemon.** No background service, no socket, no watcher, no scheduler.
   `up` spawns detached children addressed by pidfile; nothing must stay resident.
-- **No skill marketplace.** `ws.yml` may point at skills that exist in the repo.
+- **No skill marketplace.** `faust.yml` may point at skills that exist in the repo.
   `faust` does not fetch, publish, index, rate or vendor third-party skills.
 - **No agent orchestrator.** `faust` never starts an agent, never picks a model,
   never routes a task, never manages a session. It describes capabilities and
@@ -725,12 +838,16 @@ failure mode, is in `MIGRATION.md`.
 - **No `envsubst`.** No general environment expansion, ever (3.4).
 - **No interactive prompts in the core.** No TUI, no `fzf`, no clipboard access.
   Prompts, if they exist at all, are an optional wrapper around `--json`.
-- **No central authored state.** The index is disposable; `ws.yml` in each repo
+- **No central authored state.** The index is disposable; `faust.yml` in each repo
   is the only source of truth.
 - **No manifest execution during validation.** `validate`, `ls`, `show`, `scan`,
   `plan` and `check` never spawn a process from the manifest.
 - **No shell integration beyond the `ws` name.** No `eval "$(faust ...)"` design
   (`faust` does not emit shell code), no zsh plugin, no completion scripts in v1.
+- **No contract-level enforcement of harness territory.** cwd correctness,
+  prompt handling, secret scanning, branch policy and database isolation are the
+  harness's job (5.5.1). faust stays advisory and does not pretend to enforce
+  them.
 
 ---
 
@@ -748,7 +865,7 @@ compatibility, **5** operability and observability, **6** contract evolution.
 | 2 | A cloned repo enables MCP servers or skills without consent. | Arbitrary code execution as the developer. | Grants fingerprint per capability, never implicit, never per repo; ungranted activation exits 5 (5.2, v4 criteria 1-6). |
 | 2 | `deny_commands` is a prefix match, so it is advisory against a determined author. | False sense of enforcement. | Stated as a boundary against accidents and agent mistakes, not against a malicious manifest author; malicious authors are stopped by the grant boundary, not by guard. |
 | 2 | `${VAR}` whitelist still leaks a whitelisted value into a manifest or log. | Minor information disclosure. | Whitelist is machine-owned and small; `--json` never echoes resolved env values, only variable names. |
-| 3 | A crash mid-write corrupts `ws.yml`. | Loss of repository intent, silently committed. | temp + fsync + validate + rename in `atomicfs`, per-path advisory lock, failure-injection test in v1 criterion 5. |
+| 3 | A crash mid-write corrupts `faust.yml`. | Loss of repository intent, silently committed. | temp + fsync + validate + rename in `atomicfs`, per-path advisory lock, failure-injection test in v1 criterion 5. |
 | 3 | `faust rm` removes the wrong entry. | Lost configuration. | Addressing is by `short`/name, never by list index (the old `del(.workspaces[-1])` failure mode is designed out); `--yes` required; no write on `not_found`. |
 | 3 | `down` kills an unrelated process after pid reuse. | Unrelated work destroyed. | Pidfile plus command fingerprint check before any signal (v2 criterion 4). |
 | 4 | Static binary on aarch64/amd64 macOS and Linux covers less than the old zsh script did. | Users on Windows or exotic arch cannot run it. | Explicit supported matrix; `go build` for those four targets in CI; a `GOOS`/`GOARCH` build failure is a release blocker. Windows is out of scope and said so. |
@@ -760,3 +877,25 @@ compatibility, **5** operability and observability, **6** contract evolution.
 | 6 | `short` becomes a de-facto primary key and is renamed. | Grants, index entries and scripts break. | `short` is documented as a stable handle; renaming requires `--force`, is reported as `short_changed`, and marks grants stale instead of silently retargeting them. |
 | 6 | Exit codes or the JSON envelope drift between versions. | Every agent integration breaks at once. | Both are contract: documented here, asserted by a golden test per command, and additive only (new fields, never changed meanings). |
 | 6 | Grants accumulate for repos that no longer exist. | Stale permissions linger. | `grant --list` marks entries `orphaned` when the repo root is gone; `suite check` warns. Revocation is one command, and grants are never auto-pruned silently. |
+
+---
+
+## 11. Considered and not adopted (session research, recorded once)
+
+Closed during the S8 research session so these are not re-litigated:
+
+- `commands.covered_files` (affected-test selection) — deferred: medium cost,
+  needs a harness-side dependency.
+- `commands.detached` — deferred: `services` already own long-running processes.
+- NDJSON streaming, `--fields` projection, `error.details[]` — deferred: current
+  outputs are small.
+- Grant expiry by time — rejected: no precedent among comparable tools, and a
+  static binary without a daemon should not depend on a clock.
+- Per-repository grant scope — rejected: per-capability scope is strictly
+  better, and path-based trust is the most criticised part of
+  `git safe.directory`.
+- MCP as the discovery channel — rejected: it requires a grant, so it can never
+  be the entry point.
+- Contract-level enforcement of cwd, prompts, secret scanning, branch policy,
+  database isolation — rejected: harness territory; `guard` stays advisory
+  (5.5.1, §9).

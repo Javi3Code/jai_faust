@@ -2,12 +2,29 @@
 
 **the pact between a repo and your agent**
 
-`faust` is a single static Go binary that reads a committed `ws.yml` from a
-repository and answers, for both a human and an agent, what that repository is:
-how to build and test it, which services it needs, which paths and commands are
-off limits, and which capabilities it wants. Capabilities are requested by the
-repository and granted by the machine. The repository never grants itself
-anything.
+A repository, when cloned, is untrusted input: it may *declare* that it needs an
+MCP server, a skill, a service, a boundary — and it may never cause any of those
+to become active. `faust` is a single static Go binary that makes that
+declaration a committed, reviewable artifact (`faust.yml`) and makes activation
+a separate, explicit, machine-owned decision: the repo requests, the machine
+grants. One manifest answers, for both a human and an agent, what a repository
+is, what it needs, and what is off limits.
+
+## Names
+
+Canonical vocabulary, used once and everywhere:
+
+| Thing | Name |
+| --- | --- |
+| Binary | `faust` |
+| Command alias | `ws` (documented alias only) |
+| Manifest | `faust.yml` (committed, per repo) |
+| Lockfile | `faust.lock` (committed, per repo) |
+| Machine grants | `~/.config/faust/grants.yml` |
+| Machine index | `~/.local/state/faust/index.json` |
+
+`ws` is an alias of the command for muscle memory, never of the files: the
+manifest is `faust.yml` and the lockfile is `faust.lock`.
 
 ## Status
 
@@ -31,10 +48,10 @@ gitignored on purpose: it is harness state, not project content.
 
 ## History
 
-The predecessor was a set of bash functions sourced into zsh that launched a
-human's IDE; those scripts are Linux/zsh-only, unmaintained, and live archived
-in the old dotfiles repository, not here. Three of them could delete files or
-configuration, which is why nothing was ported wholesale.
+`faust` replaces a predecessor: a set of shell functions sourced into zsh that
+launched the author's IDE on a workspace directory and backgrounded helper
+processes. Those scripts are archived in the old personal dotfiles repository,
+not here; `docs/ai/MIGRATION.md` records the mapping function by function.
 
 ## License
 

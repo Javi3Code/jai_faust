@@ -18,3 +18,5 @@ odd/
 
 # local scratch
 *.log
+# throwaway probe copies for the A/B lab; runs are never committed
+/e2e/runs/

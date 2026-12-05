@@ -70,7 +70,7 @@ Consequences that shape the new model:
   then `yq eval -i 'del(.workspaces['"$(__ws_get_index $1)"'])'`. Position as
   identity is the root of the destructive bugs in section 3.
 
-`faust` replaces this with one committed `ws.yml` per repository, one workspace
+`faust` replaces this with one committed `faust.yml` per repository, one workspace
 per manifest, addressed by `short` and never by index, plus a disposable index
 cache that `faust scan` rebuilds (`SPEC.md` 3, 6.4).
 
@@ -113,7 +113,7 @@ and no confirmation. Running it after registration destroyed every workspace
 entry in one line.
 
 Replacement: `faust scan` rebuilds the disposable index from manifests found on
-disk (nothing to truncate, nothing to lose); `faust init` creates a new `ws.yml`
+disk (nothing to truncate, nothing to lose); `faust init` creates a new `faust.yml`
 in a repository through the atomic temp+validate+rename path, and refuses to
 overwrite a valid manifest without `--force`.
 
@@ -211,7 +211,7 @@ went to `/dev/null`; processes were disowned, so there was no pid, no log, no
 readiness and no way to stop them. Starting a workspace twice started everything
 twice.
 
-Replacement: `services` in `ws.yml` with an explicit readiness probe (`port`,
+Replacement: `services` in `faust.yml` with an explicit readiness probe (`port`,
 `http` or `log`), an explicit stop signal and timeout, supervised by
 `faust up` / `faust down` / `faust status`. Each service gets a pidfile, a
 command fingerprint, and a log file under the machine state directory. `up` on an
@@ -444,7 +444,7 @@ configuration, which is why they are dropped rather than ported.
 | `ws_edit <short>` (prompts) | `faust edit <key> --set k=v` |
 | `ws_delete <short>` (may delete the last entry) | `faust rm <section>[.<name>] --yes` |
 | `ws_env_aux_init` (disowned children) | `faust up` with readiness, then `faust status`, then `faust down` |
-| `workspaces.yml` at a fixed home path | `ws.yml` committed in each repo; `ws.lock` for capabilities; grants in `~/.config/faust/grants.yml` |
+| `workspaces.yml` at a fixed home path | `faust.yml` committed in each repo; `faust.lock` for capabilities; grants in `~/.config/faust/grants.yml` |
 | Silent success on failure | Six stable exit codes and a JSON envelope on every read |
 | Trust: a cloned dotfile could add anything | `faust suite plan`, then `faust grant --allow <cap>` per capability; a cloned repo can never enable itself |
 
@@ -463,5 +463,5 @@ configuration, which is why they are dropped rather than ported.
    requests, then `faust grant --allow <cap>` for each one you accept.
 8. `faust suite lock`, then `faust suite apply --yes` to record the local
    resolution. Later, `faust suite check` in CI fails on drift, not on a missing
-   grant. Commit `ws.yml` plus `ws.lock`. Never commit
+   grant. Commit `faust.yml` plus `faust.lock`. Never commit
    `~/.config/faust/grants.yml`; it is not in the repo and must not be.
