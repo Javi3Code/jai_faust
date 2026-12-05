@@ -28,11 +28,16 @@ manifest is `faust.yml` and the lockfile is `faust.lock`.
 
 ## Status
 
-**Pre-v1: contract only.** This repository currently contains the specification
-and the migration record under `docs/ai/`. The Go implementation starts at v1
-(`validate`, `ls`, `show`, `init`, `add`, `edit`, `rm`, `scan`) and continues
-through v2 (runtime), v3 (expander) and v4 (grant boundary). No binary, no
-module, no release yet. Nothing here is installable.
+**v1 in progress: contract, module, and v1 CLI.** This repository contains the
+specification and the migration record under `docs/ai/`, plus the Go module
+with the v1 command surface (`validate`, `ls --json`, `show --json`,
+`show --agents-md`, `init` with `--agents-md`/`--dry-run`, `schema --json`).
+`add`, `edit`, `rm` and `scan` continue v1; v2 (runtime), v3 (expander) and
+the v4 grant boundary follow. No release yet.
+
+The committed A/B contract experiment lives under `e2e/` (see
+[`e2e/README.md`](e2e/README.md)); the end-to-end smoke over it is in
+[`e2e/smoke/`](e2e/smoke/).
 
 Local agent scaffolding — `.agents/` (skills) and `odd/` (task tracking) — is
 gitignored on purpose: it is harness state, not project content.

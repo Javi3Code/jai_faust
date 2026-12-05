@@ -899,3 +899,32 @@ Closed during the S8 research session so these are not re-litigated:
 - Contract-level enforcement of cwd, prompts, secret scanning, branch policy,
   database isolation — rejected: harness territory; `guard` stays advisory
   (5.5.1, §9).
+
+Phase-1 research (T31, log L20/L21), recorded once so these are not
+re-litigated:
+
+- MCP gateway as a faust feature — rejected: every existing gateway
+  (mcp-proxy, mcp-gateway, mcpo, Docker MCP Toolkit, IBM ContextForge,
+  Microsoft mcp-gateway, Kong AI Gateway) is a resident process; aggregation
+  requires state, so an ephemeral spawn-and-exit gateway cannot aggregate.
+  Faust stays the fingerprint-and-spawn boundary; aggregation is delegated to
+  external gateways (invariant 11; competitor READMEs/docs).
+- Tool-level fingerprints (sha256 of tool name+description+schema, in
+  addition to the binary/document hash) — deferred (known risk): the current
+  full-document fingerprint + fail-closed drift covers supply-chain
+  (malicious server) and trust-on-first-use, and only partially rug-pull. It
+  does not cover tool poisoning via descriptions, tool shadowing, preference
+  manipulation, confused deputy, indirect prompt injection, STDIO/command
+  injection, RCE via server flaws, sandbox escape, or identity impersonation
+  (arXiv 2508.12538 MCPLib; arXiv 2608.17275 Web3 survey; arXiv 2509.06572
+  MCP-UPD; arXiv 2510.16558 DSN 2026; CVE-2025-54136; CVE-2025-54135;
+  CVE-2025-6514; CVE-2025-68143/68144; CVE-2025-53109/53110). A v4-adjacent
+  SPEC revision candidate, not a v1 change.
+- Sandboxing / execution isolation inside faust — rejected: cost L, belongs
+  to the host/harness.
+- `faust detect` auto-inference of boundaries — deferred: no precedent of
+  machine-generated trust policy; v2+ candidate.
+- Environment/toolchain provisioning — rejected: faust declares,
+  devcontainer/mise/Nix provision.
+- Generated prose docs — rejected: rot evidence (arXiv 2606.09090 — 23% of
+  repos have stale AI-config references).
