@@ -6,6 +6,9 @@ package manifest
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -30,19 +33,24 @@ type Issue struct {
 // Manifest is the decoded faust.yml. Both directions of encode/decode use
 // these structs so key order and formatting stay stable.
 type Manifest struct {
-	Version     int                  `yaml:"version"`
-	Name        string               `yaml:"name"`
-	Short       string               `yaml:"short"`
-	Purpose     string               `yaml:"purpose"`
-	Path        string               `yaml:"path"`
-	Stack       []string             `yaml:"stack"`
-	Commands    map[string]*Command  `yaml:"-"`
-	Services    []Service            `yaml:"services"`
-	Boundaries  *Boundaries          `yaml:"boundaries"`
-	Tooling     *Tooling             `yaml:"tooling"`
-	Context     *Context             `yaml:"context"`
-	Setup       *Setup               `yaml:"setup,omitempty"`
+	Version      int                 `yaml:"version"`
+	Name         string              `yaml:"name"`
+	Short        string              `yaml:"short"`
+	Purpose      string              `yaml:"purpose"`
+	Path         string              `yaml:"path"`
+	Stack        []string            `yaml:"stack"`
+	Commands     map[string]*Command `yaml:"-"`
+	Services     []Service           `yaml:"services"`
+	Boundaries   *Boundaries         `yaml:"boundaries"`
+	Tooling      *Tooling            `yaml:"tooling"`
+	Context      *Context            `yaml:"context"`
+	Setup        *Setup              `yaml:"setup,omitempty"`
 	Verification *Verification       `yaml:"verification,omitempty"`
+	// RegistrySignature is the optional T43/S11 integrity attestation: a
+	// top-level string "sha256:<64 lowercase hex>" over the canonical form of
+	// the manifest (RegistrySignatureDigest). Optional and additive: absent
+	// means no behavior change anywhere; present and wrong fails closed.
+	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
 
 // Setup declares language, version pins, environment expectations, and
@@ -166,19 +174,21 @@ type Link struct {
 // rawManifest mirrors Manifest but keeps commands values as nodes so the
 // string-or-object union can be decoded strictly per entry.
 type rawManifest struct {
-	Version     int                   `yaml:"version"`
-	Name        string                `yaml:"name"`
-	Short       string                `yaml:"short"`
-	Purpose     string                `yaml:"purpose"`
-	Path        string                `yaml:"path"`
-	Stack       []string              `yaml:"stack"`
-	Commands    map[string]yaml.Node  `yaml:"commands"`
-	Services    []Service             `yaml:"services"`
-	Boundaries  *Boundaries           `yaml:"boundaries"`
-	Tooling     *Tooling              `yaml:"tooling"`
-	Context     *Context              `yaml:"context"`
-	Setup       *Setup                `yaml:"setup,omitempty"`
+	Version      int                  `yaml:"version"`
+	Name         string               `yaml:"name"`
+	Short        string               `yaml:"short"`
+	Purpose      string               `yaml:"purpose"`
+	Path         string               `yaml:"path"`
+	Stack        []string             `yaml:"stack"`
+	Commands     map[string]yaml.Node `yaml:"commands"`
+	Services     []Service            `yaml:"services"`
+	Boundaries   *Boundaries          `yaml:"boundaries"`
+	Tooling      *Tooling             `yaml:"tooling"`
+	Context      *Context             `yaml:"context"`
+	Setup        *Setup               `yaml:"setup,omitempty"`
 	Verification *Verification        `yaml:"verification,omitempty"`
+	// RegistrySignature mirrors Manifest.RegistrySignature for strict decode.
+	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
 
 // Parse strictly decodes faust.yml. It never panics: every problem is
@@ -220,19 +230,20 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	}
 
 	m := &Manifest{
-		Version:     raw.Version,
-		Name:        raw.Name,
-		Short:       raw.Short,
-		Purpose:     raw.Purpose,
-		Path:        raw.Path,
-		Stack:       raw.Stack,
-		Services:    raw.Services,
-		Boundaries:  raw.Boundaries,
-		Tooling:     raw.Tooling,
-		Context:     raw.Context,
-		Setup:       raw.Setup,
-		Verification: raw.Verification,
-		Commands:    map[string]*Command{},
+		Version:           raw.Version,
+		Name:              raw.Name,
+		Short:             raw.Short,
+		Purpose:           raw.Purpose,
+		Path:              raw.Path,
+		Stack:             raw.Stack,
+		Services:          raw.Services,
+		Boundaries:        raw.Boundaries,
+		Tooling:           raw.Tooling,
+		Context:           raw.Context,
+		Setup:             raw.Setup,
+		Verification:      raw.Verification,
+		RegistrySignature: raw.RegistrySignature,
+		Commands:          map[string]*Command{},
 	}
 
 	keys := make([]string, 0, len(raw.Commands))
@@ -298,7 +309,96 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		}
 		m.Commands[key] = cmd
 	}
+
+	// ── registry_signature verification (T43/S11) ────────────────────────
+	// Optional field, fail-closed when present: verify against the raw
+	// document bytes. An empty value decodes as absent (no behavior change).
+	if m.RegistrySignature != "" {
+		if iss := VerifyRegistrySignature(data, m.RegistrySignature); iss != nil {
+			issues = append(issues, *iss)
+		}
+	}
 	return m, issues
+}
+
+// ── registry_signature (T43/S11) ─────────────────────────────────────────
+//
+// CONTRACT (this comment and the JSON Schema description are the spec):
+// registry_signature is an optional top-level string of the form
+// "sha256:<64 lowercase hex>". The hex is the SHA-256 of the CANONICAL form
+// of the manifest: the manifest file bytes with every top-level
+// registry_signature line removed. Canonicalization, precisely:
+//   1. split the document bytes on "\n";
+//   2. drop every line whose first bytes are exactly "registry_signature:"
+//      (column-0 anchored: indented/nested keys never match);
+//   3. rejoin the remaining lines with "\n" (trailing-newline structure of
+//      the remainder preserved byte-for-byte);
+//   4. expected value = "sha256:" + lowercase hex of sha256(result).
+// Verification recomputes from the raw document and compares in constant
+// time. The pin is byte-exact: any reformatting invalidates it (faust's own
+// Encode canonicalizes, so canonical-form manifests — the ones faust writes
+// — survive tool rewrites byte-identically; hand-formatted files must be
+// re-signed after their first rewrite). This is a keyless integrity pin (no PKI, no key management — L26
+// scope boundary): it detects any content drift that does not update the
+// signature (tampering, stale edits, tool mutations); an attacker with full
+// write access can recompute it, exactly like faust's own grant
+// fingerprints. Enforcement is fail-closed at parse time, so every consumer
+// (validate, grant, mcp, and every other manifest reader) refuses a bad
+// signature with exit 2 config_invalid; an absent field changes nothing.
+
+var registrySignatureRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+const registrySignaturePrefix = "registry_signature:"
+
+// RegistryCanonicalBytes returns the canonical form of a manifest document:
+// its bytes with every top-level registry_signature line removed (see the
+// CONTRACT comment above).
+func RegistryCanonicalBytes(data []byte) []byte {
+	lines := bytes.Split(data, []byte("\n"))
+	kept := make([][]byte, 0, len(lines))
+	for _, l := range lines {
+		if bytes.HasPrefix(l, []byte(registrySignaturePrefix)) {
+			continue
+		}
+		kept = append(kept, l)
+	}
+	return bytes.Join(kept, []byte("\n"))
+}
+
+// RegistrySignatureDigest returns the expected registry_signature value for
+// a manifest document: "sha256:" + lowercase hex of the SHA-256 of its
+// canonical form. External tools can reproduce it from the documented
+// canonicalization alone (no faust import needed).
+func RegistrySignatureDigest(data []byte) string {
+	sum := sha256.Sum256(RegistryCanonicalBytes(data))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// VerifyRegistrySignature checks a declared signature against the raw
+// document. It returns nil when the field is absent or correct; otherwise a
+// stable Issue: registry_signature_invalid for a value outside the
+// "sha256:<64 lowercase hex>" form, registry_signature_mismatch when the
+// form is right but the hash does not match. Comparison is constant-time.
+func VerifyRegistrySignature(data []byte, sig string) *Issue {
+	if sig == "" {
+		return nil
+	}
+	if !registrySignatureRe.MatchString(sig) {
+		return &Issue{
+			Code:    "registry_signature_invalid",
+			Message: fmt.Sprintf("registry_signature %q does not match sha256:<64 lowercase hex>", sig),
+			Field:   "registry_signature",
+		}
+	}
+	want := RegistrySignatureDigest(data)
+	if subtle.ConstantTimeCompare([]byte(sig), []byte(want)) != 1 {
+		return &Issue{
+			Code:    "registry_signature_mismatch",
+			Message: fmt.Sprintf("registry_signature does not match the manifest content: expected %s, got %s", want, sig),
+			Field:   "registry_signature",
+		}
+	}
+	return nil
 }
 
 var varNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -480,6 +580,9 @@ type manifestOut struct {
 	Context      *Context            `yaml:"context,omitempty"`
 	Setup        *Setup              `yaml:"setup,omitempty"`
 	Verification *Verification       `yaml:"verification,omitempty"`
+	// RegistrySignature is emitted last (after verification) so the canonical
+	// field order of SPEC §3.2 stays stable and the field is additive.
+	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
 
 // MarshalYAML emits the manifest in the canonical SPEC field order.
@@ -498,6 +601,8 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Context:      m.Context,
 		Setup:        m.Setup,
 		Verification: m.Verification,
+
+		RegistrySignature: m.RegistrySignature,
 	}, nil
 }
 

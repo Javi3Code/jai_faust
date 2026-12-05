@@ -215,20 +215,20 @@ func manifestSchema() map[string]any {
 				"type":                 "object",
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"language":         map[string]any{"type": "string", "description": "The project's primary language (e.g., go, python, node)."},
-					"version":          map[string]any{"type": "string", "description": "The required version (e.g., 1.21, 3.11)."},
+					"language":        map[string]any{"type": "string", "description": "The project's primary language (e.g., go, python, node)."},
+					"version":         map[string]any{"type": "string", "description": "The required version (e.g., 1.21, 3.11)."},
 					"package_manager": map[string]any{"type": "string", "description": "The package manager (e.g., go_modules, pip, npm)."},
 				},
 				"description": "Language, version pins, and package manager.",
 			},
 			"environment": map[string]any{
-				"type": "array",
-				"items": map[string]any{"type": "string", "description": varNote},
+				"type":        "array",
+				"items":       map[string]any{"type": "string", "description": varNote},
 				"description": "Environment expectations the project needs.",
 			},
 			"validation_commands": map[string]any{
-				"type": "array",
-				"items": map[string]any{"type": "string", "description": varNote},
+				"type":        "array",
+				"items":       map[string]any{"type": "string", "description": varNote},
 				"description": "Deterministic success commands that verify the setup is correct. Run by faust up after services are ready; skip cleanly when absent.",
 			},
 		},
@@ -244,8 +244,8 @@ func manifestSchema() map[string]any {
 		"additionalProperties": false,
 		"properties": map[string]any{
 			"checks": map[string]any{
-				"type": "array",
-				"items": map[string]any{"type": "string", "description": varNote},
+				"type":        "array",
+				"items":       map[string]any{"type": "string", "description": varNote},
 				"description": "Lightweight state-check commands that assert the repo/task state independently.",
 			},
 		},
@@ -274,6 +274,11 @@ func manifestSchema() map[string]any {
 			"context":      contextSchema,
 			"setup":        setupSchema,
 			"verification": verificationSchema,
+			"registry_signature": map[string]any{
+				"type":        "string",
+				"pattern":     "^sha256:[0-9a-f]{64}$",
+				"description": "Optional integrity attestation (T43/S11). Value form sha256:<64 lowercase hex>: the SHA-256 of the canonical form of this manifest — the file bytes with every top-level registry_signature line removed (split on \\n, prefix anchored at column 0, remaining lines rejoined with \\n). faust recomputes and compares fail-closed: a present-but-wrong signature refuses grant and mcp serving and fails validate (exit 2, config_invalid, violation registry_signature_mismatch / registry_signature_invalid); an absent field changes nothing. Keyless by design: no PKI, no key management (L26 scope boundary) — it pins content against drift, exactly like faust's grant fingerprints.",
+			},
 		},
 	}
 }
