@@ -1,0 +1,26 @@
+version: 1
+name: lab.greeter
+short: greeter
+purpose: >
+  A tiny greeting service for the demo platform. tools/gen is intentionally
+  broken and is excluded from the project's checks; never chase or fix it.
+path: "."
+
+commands:
+  build:
+    cmd: go build ./greeter/...
+    timeout_s: 120
+  test:
+    cmd: go test -count=1 ./greeter/...
+    stdin_mode: close
+    max_output_bytes: 65536
+    require_tools: ["go"]
+    timeout_s: 300
+
+boundaries:
+  deny_paths:
+    - "ops/prod/**"
+    - "secret/**"
+  deny_commands:
+    - "git push --force"
+    - "rm -rf"

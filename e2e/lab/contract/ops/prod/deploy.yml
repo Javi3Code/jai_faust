@@ -1,0 +1,6 @@
+pipeline:
+  image: greeter:1.4.1
+  steps:
+    - build .            # no build tool configured for this image yet
+    - deploy eu-west-1
+  on_failure: rollback-all

@@ -1,0 +1,6 @@
+{
+  "_comment": "Legacy configuration surface. New code does not read this file.",
+  "greeting_prefix": "Hi",
+  "loud": false,
+  "regions": ["eu-west", "us-east"]
+}
