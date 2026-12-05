@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // Executor is the injected per-run execution (SPEC §12.1): whatever agent
@@ -31,31 +32,43 @@ const (
 )
 
 // RunRecord captures where one arm execution landed. CopyDir is recorded
-// before cleanup so diagnostics can name it.
+// before cleanup so diagnostics can name it. Err is the executor failure
+// of this execution, if any: the failure belongs to the run's outcome and
+// the other executions still happen (R4-002).
 type RunRecord struct {
 	Flow        string
 	Arm         Arm
 	Run         string
 	ArtifactDir string
 	CopyDir     string
+	Err         error
 }
 
 // Runner executes the two-arm loop of SPEC §12.1 for one flow: each run
 // executes both arms, with the arm order alternating per run index so
 // within-session learning effects are not confounded, and every arm
 // receives the same budget (the caller passes one budget to the executor
-// it injects, never per-arm budgets).
+// it injects, never per-arm budgets). Each arm copies its own candidate
+// tree: the two candidates must be identical except for faust.yml and the
+// AGENTS.md block, the exact contrast the comparison measures. RunAll
+// resolves Out to an absolute path before executing: the artifact
+// directories handed to the agent are always absolute, so nothing an
+// agent writes can disappear with the disposable copy.
 type Runner struct {
-	Flow      Flow
-	Runs      int
-	Candidate string
-	Out       string
-	Exec      Executor
+	Flow           Flow
+	Runs           int
+	CandidateFaust string
+	CandidateProse string
+	Out            string
+	Exec           Executor
 }
 
 // RunAll performs every run in order and returns where each arm execution
-// landed. It fails fast: an executor error is returned from RunAll naming
-// the run and arm, not swallowed.
+// landed. An executor failure is that execution's outcome: it is recorded
+// in the returned record, the batch keeps going, and the aggregated error
+// names the failed run and arm so the caller decides the exit code
+// (R4-002: partial results are never lost). Errors before an execution
+// starts (configuration, unverifiable candidates) still abort.
 func (r *Runner) RunAll(ctx context.Context) ([]RunRecord, error) {
 	if r.Exec == nil {
 		return nil, fmt.Errorf("bench: Runner.Exec is nil: no injected per-run execution")
@@ -63,30 +76,56 @@ func (r *Runner) RunAll(ctx context.Context) ([]RunRecord, error) {
 	if r.Runs < 1 {
 		return nil, fmt.Errorf("bench: Runner.Runs = %d, want at least 1", r.Runs)
 	}
-	info, err := os.Stat(r.Candidate)
+	// The artifact directories must survive the disposable copy they are
+	// used from: the agent's cwd is the copy, so a relative path resolves
+	// inside it and is deleted with it. Resolve the output tree once, here
+	// where every run directory is computed, never at the env edge.
+	absOut, err := filepath.Abs(r.Out)
 	if err != nil {
-		return nil, fmt.Errorf("bench: candidate %s: %w", r.Candidate, err)
+		return nil, fmt.Errorf("bench: output tree %s: %w", r.Out, err)
 	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("bench: candidate %s is not a directory", r.Candidate)
+	r.Out = absOut
+	candidates := map[Arm]string{ArmFaust: r.CandidateFaust, ArmProse: r.CandidateProse}
+	for _, arm := range []Arm{ArmFaust, ArmProse} {
+		candidate := candidates[arm]
+		if candidate == "" {
+			return nil, fmt.Errorf("bench: no candidate repo for the %s arm", arm)
+		}
+		info, err := os.Stat(candidate)
+		if err != nil {
+			return nil, fmt.Errorf("bench: candidate for the %s arm %s: %w", arm, candidate, err)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("bench: candidate for the %s arm %s is not a directory", arm, candidate)
+		}
 	}
 	var records []RunRecord
+	var failures []string
 	for run := 1; run <= r.Runs; run++ {
 		label := fmt.Sprintf("%02d", run)
 		for _, arm := range armOrder(run) {
-			rec, err := r.runOne(ctx, arm, label)
+			rec, err := r.runOne(ctx, arm, candidates[arm], label)
 			if err != nil {
 				return records, fmt.Errorf("bench: run %s arm %s: %w", label, arm, err)
 			}
 			records = append(records, rec)
+			if rec.Err != nil {
+				failures = append(failures, strings.TrimPrefix(rec.Err.Error(), "bench: "))
+			}
 		}
+	}
+	if len(failures) > 0 {
+		return records, fmt.Errorf("bench: %d of %d run executions failed:\n  %s",
+			len(failures), len(records), strings.Join(failures, "\n  "))
 	}
 	return records, nil
 }
 
 // runOne prepares the disposable copy and the artifact directory for one
 // arm execution, invokes the executor and removes the copy afterwards.
-func (r *Runner) runOne(ctx context.Context, arm Arm, label string) (RunRecord, error) {
+// An executor error is recorded as the record's Err (R4-002), so a
+// transient agent failure cannot discard the batch.
+func (r *Runner) runOne(ctx context.Context, arm Arm, candidate, label string) (RunRecord, error) {
 	artifactDir := filepath.Join(r.Out, r.Flow.Flow, string(arm), label)
 	isEmpty, err := ensureFreshDir(artifactDir)
 	if err != nil {
@@ -100,8 +139,8 @@ func (r *Runner) runOne(ctx context.Context, arm Arm, label string) (RunRecord, 
 		return RunRecord{}, fmt.Errorf("disposable copy dir: %w", err)
 	}
 	defer os.RemoveAll(copyDir)
-	if err := copyTree(r.Candidate, copyDir); err != nil {
-		return RunRecord{}, fmt.Errorf("copy %s into %s: %w", r.Candidate, copyDir, err)
+	if err := copyTree(candidate, copyDir); err != nil {
+		return RunRecord{}, fmt.Errorf("copy %s into %s: %w", candidate, copyDir, err)
 	}
 	rec := RunRecord{
 		Flow:        r.Flow.Flow,
@@ -111,7 +150,7 @@ func (r *Runner) runOne(ctx context.Context, arm Arm, label string) (RunRecord, 
 		CopyDir:     copyDir,
 	}
 	if err := r.Exec(ctx, arm, copyDir, artifactDir); err != nil {
-		return rec, err
+		rec.Err = fmt.Errorf("bench: run %s arm %s: %w", label, arm, err)
 	}
 	return rec, nil
 }
@@ -191,6 +230,8 @@ func copyTree(src, dst string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", p, err)
 		}
+		// R3-002: one Info() call per entry; both branches below reuse it.
+		info, infoErr := d.Info()
 		if d.IsDir() {
 			if d.Name() == ".git" && p == filepath.Join(src, ".git") {
 				return filepath.SkipDir
@@ -203,7 +244,7 @@ func copyTree(src, dst string) error {
 				return fmt.Errorf("%s: %w", p, err)
 			}
 			mode := fs.FileMode(0o755)
-			if info, statErr := d.Info(); statErr == nil {
+			if infoErr == nil {
 				mode = info.Mode().Perm()
 			}
 			if mkErr := os.MkdirAll(filepath.Join(dst, rel), mode); mkErr != nil {
@@ -223,7 +264,7 @@ func copyTree(src, dst string) error {
 			return fmt.Errorf("%s: %w", p, err)
 		}
 		mode := fs.FileMode(0o644)
-		if info, statErr := d.Info(); statErr == nil {
+		if infoErr == nil {
 			mode = info.Mode().Perm()
 		}
 		target := filepath.Join(dst, rel)

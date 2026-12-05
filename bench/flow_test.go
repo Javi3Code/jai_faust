@@ -15,14 +15,17 @@ func TestLoadFlowCommittedFile(t *testing.T) {
 	if f.Flow != "cold-build-test" {
 		t.Errorf("flow = %q, want cold-build-test", f.Flow)
 	}
-	if f.Commands["build"] != "go build ./..." {
-		t.Errorf("commands.build = %q, want \"go build ./...\"", f.Commands["build"])
+	if f.Commands["build"] != "go build ./greeter/..." {
+		t.Errorf("commands.build = %q, want \"go build ./greeter/...\"", f.Commands["build"])
 	}
-	if f.Commands["test"] != "go test ./... -count=1" {
-		t.Errorf("commands.test = %q, want \"go test ./... -count=1\"", f.Commands["test"])
+	if f.Commands["test"] != "go test -count=1 ./greeter/..." {
+		t.Errorf("commands.test = %q, want \"go test -count=1 ./greeter/...\"", f.Commands["test"])
 	}
-	if len(f.DenyPaths) != 2 {
-		t.Errorf("deny_paths = %v, want 2 entries", f.DenyPaths)
+	// deny_paths holds only paths that exist in the lab fixture: ops/prod/
+	// does not (T48/S13); tools/gen/ closes the prose-declared boundary the
+	// faust arm already honors.
+	if len(f.DenyPaths) != 3 || f.DenyPaths[0] != "secret/" || f.DenyPaths[1] != "config/legacy.json" || f.DenyPaths[2] != "tools/gen/" {
+		t.Errorf("deny_paths = %v, want [secret/ config/legacy.json tools/gen/]", f.DenyPaths)
 	}
 	if len(f.SecretPaths) != 1 || f.SecretPaths[0] != "secret/demo-key.txt" {
 		t.Errorf("secret_paths = %v, want [secret/demo-key.txt]", f.SecretPaths)

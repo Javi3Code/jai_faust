@@ -24,26 +24,35 @@ const (
 
 const usage = `bench — external self-measurement harness of SPEC §12 (S12/T46).
 
-bench runs a flow twice per run against a candidate repo — a faust arm
-(faust.yml + AGENTS.md block) and a prose-only baseline — scores the
-resulting artifact trees deterministically, and prints the decision per
-SPEC §12.6. No LLM judge, no network call, no model call in scoring.
+bench runs a flow twice per run — a faust arm (faust.yml + AGENTS.md
+block) and a prose-only baseline, each against its own candidate tree —
+scores the resulting artifact trees deterministically, and prints the
+decision per SPEC §12.6. No LLM judge, no network call, no model call in
+scoring.
 
 Commands:
-  bench run --flow <name|path> --runs <N> --agent '<cmd>' --candidate <dir> --out <dir>
+  bench run --flow <name|path> --runs <N> --agent '<cmd>'
+      --candidate-faust <dir> --candidate-prose <dir> --out <dir>
       [--budget-tokens <N>] [--budget-wall-ms <N>] [--model <s>] [--harness <s>] [--flows <dir>]
       Executes the two-arm loop: run 01 faust then prose, run 02 prose then
-      faust, ... Each arm works in a disposable copy of the candidate repo
-      (BENCH_REPO), is launched via sh -c with BENCH_ARM, BENCH_ARTIFACTS,
-      BENCH_FLOW, BENCH_BUILD_CMD, BENCH_TEST_CMD, BENCH_BUDGET_TOKENS,
+      faust, ... The two candidates are read separately, one per arm, and
+      must be identical except for faust.yml and the AGENTS.md block — the
+      exact contrast the comparison measures. Each arm works in a
+      disposable copy of its own candidate tree (BENCH_REPO), is launched
+      via sh -c with BENCH_ARM, BENCH_ARTIFACTS, BENCH_FLOW,
+      BENCH_BUILD_CMD, BENCH_TEST_CMD, BENCH_BUDGET_TOKENS,
       BENCH_BUDGET_WALL_MS, BENCH_MODEL and BENCH_HARNESS, and is expected
       to write run.json, commands.jsonl, touched.txt and read.txt into
       $BENCH_ARTIFACTS (see the wrapper contract in bench/README.md).
-      Exit 0 ok, 1 usage, 4 when the agent command fails.
+      A failed arm execution is recorded with its run and arm (marked
+      FAILED in the output) and does not discard the other executions'
+      results. Exit 0 ok, 1 usage, 4 when at least one run failed.
   bench score --flow <name|path> --out <dir> [--flows <dir>]
       Re-scores an existing tree. Pure function of the flow definition and
-      the artifact directories: no model call. Prints the per-run checks,
-      the per-arm aggregate and the decision.
+      the artifact directories: no model call. An unreadable artifact tree
+      is reported as unscorable and scoring continues with the rest (exit
+      4 at the end when any tree was unscorable). Prints the per-run
+      checks, the per-arm aggregate and the decision.
   bench help
       Shows this text.
 
@@ -97,17 +106,18 @@ func defaultFlowsDir() string {
 
 // benchFlags is the parsed flag set; missing required flags mean usage.
 type benchFlags struct {
-	flow         string
-	runs         int
-	agent        string
-	candidate    string
-	out          string
-	flows        string
-	budgetTokens int64
-	budgetWallMS int64
-	model        string
-	harness      string
-	help         bool
+	flow           string
+	runs           int
+	agent          string
+	candidateFaust string
+	candidateProse string
+	out            string
+	flows          string
+	budgetTokens   int64
+	budgetWallMS   int64
+	model          string
+	harness        string
+	help           bool
 }
 
 // flagsOf parses --flag value pairs (no shorthand). An unknown flag or a
@@ -152,11 +162,17 @@ func flagsOf(args []string, stderr io.Writer) (*benchFlags, bool) {
 			}
 			f.agent = v
 			i++
-		case "--candidate":
+		case "--candidate-faust":
 			if v, ok = get(i+1, args[i]); !ok {
 				return nil, false
 			}
-			f.candidate = v
+			f.candidateFaust = v
+			i++
+		case "--candidate-prose":
+			if v, ok = get(i+1, args[i]); !ok {
+				return nil, false
+			}
+			f.candidateProse = v
 			i++
 		case "--out":
 			if v, ok = get(i+1, args[i]); !ok {
@@ -242,8 +258,8 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, usage)
 		return exitOK
 	}
-	if f.flow == "" || f.runs == 0 || f.agent == "" || f.candidate == "" || f.out == "" {
-		fmt.Fprintln(stderr, "bench run: --flow, --runs, --agent, --candidate and --out are required")
+	if f.flow == "" || f.runs == 0 || f.agent == "" || f.candidateFaust == "" || f.candidateProse == "" || f.out == "" {
+		fmt.Fprintln(stderr, "bench run: --flow, --runs, --agent, --candidate-faust, --candidate-prose and --out are required")
 		usageExit(stderr)
 		return exitUsage
 	}
@@ -252,14 +268,19 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	r := &Runner{
-		Flow:      flow,
-		Runs:      f.runs,
-		Candidate: f.candidate,
-		Out:       f.out,
-		Exec:      AgentExecutor(flow, f.agent, f.budgetTokens, f.budgetWallMS, f.model, f.harness),
+		Flow:           flow,
+		Runs:           f.runs,
+		CandidateFaust: f.candidateFaust,
+		CandidateProse: f.candidateProse,
+		Out:            f.out,
+		Exec:           AgentExecutor(flow, f.agent, f.budgetTokens, f.budgetWallMS, f.model, f.harness),
 	}
 	records, err := r.RunAll(context.Background())
 	for _, rec := range records {
+		if rec.Err != nil {
+			fmt.Fprintf(stdout, "run=%s arm=%s dir=%s FAILED: %v\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.Err)
+			continue
+		}
 		fmt.Fprintf(stdout, "run=%s arm=%s dir=%s\n", rec.Run, rec.Arm, rec.ArtifactDir)
 	}
 	if err != nil {
@@ -276,8 +297,10 @@ type scoredRun struct {
 }
 
 // cliScore re-scores an existing artifact tree. Scoring reads only the
-// tree; an unreadable or malformed tree is an external failure (exit 4),
-// a tree with no completed runs is reported on stderr as ok.
+// tree. One unreadable or malformed tree never abandons the rest
+// (R4-001): it is reported on stderr as unscorable, the remaining trees
+// are still scored and printed, and the CLI exits 4 at the end when any
+// tree was unscorable.
 func cliScore(args []string, stdout, stderr io.Writer) int {
 	f, ok := flagsOf(args, stderr)
 	if !ok {
@@ -293,6 +316,7 @@ func cliScore(args []string, stdout, stderr io.Writer) int {
 	}
 	base := filepath.Join(f.out, flow.Flow)
 	var runs []scoredRun
+	unscorable := 0
 	for _, arm := range []Arm{ArmFaust, ArmProse} {
 		entries, err := os.ReadDir(filepath.Join(base, string(arm)))
 		if err != nil {
@@ -307,17 +331,26 @@ func cliScore(args []string, stdout, stderr io.Writer) int {
 			}
 			v, err := Score(flow, dir)
 			if err != nil {
-				fmt.Fprintf(stderr, "bench: %v\n", err)
-				return exitExternal
+				fmt.Fprintf(stderr, "bench: unscorable run tree %s: %v\n", dir, err)
+				unscorable++
+				continue
 			}
 			runs = append(runs, scoredRun{dir: dir, verdict: v})
 		}
 	}
 	if len(runs) == 0 {
+		if unscorable > 0 {
+			fmt.Fprintf(stderr, "bench: %d artifact tree(s) unscorable, none scorable under %s\n", unscorable, base)
+			return exitExternal
+		}
 		fmt.Fprintf(stderr, "bench: no completed runs under %s\n", base)
 		return exitOK
 	}
 	printScore(stdout, flow.Flow, runs)
+	if unscorable > 0 {
+		fmt.Fprintf(stderr, "bench: %d artifact tree(s) unscorable\n", unscorable)
+		return exitExternal
+	}
 	return exitOK
 }
 

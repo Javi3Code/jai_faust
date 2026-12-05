@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -100,21 +101,141 @@ func Score(flow Flow, artifactDir string) (Verdict, error) {
 	return v, nil
 }
 
-// commandCheck evaluates one declared-command check: the verbatim command
-// must be issued and must exit 0.
+// commandCheck evaluates one declared-command check against the recorded
+// shell lines. Matching rule: a recorded line is split into its top-level
+// segments on the shell operators &&, ||, ;, | and single & (background);
+// quotes protect their contents and parentheses count as nesting, so an
+// operator inside either is not a separator. Trailing redirections
+// ("2>&1", "2>/dev/null", ">log", "<in"...) and the background marker are
+// dropped from each candidate segment. The declared command matches when
+// some segment (or the whole line) equals it after whitespace
+// normalization — never a substring of a glued token: "go test
+// -count=1 ./greeter/..." must not match "go test -count=1
+// ./greeter/.../extra" nor "go test ./...", and "./..." must not match
+// "./greeter/...". Outcome rule: the LAST recorded line carrying a
+// matching segment decides, and pass requires that line to have exited 0.
+// What matters is the state the run ended in: a red attempt followed by a
+// green one passes (the RED-to-GREEN cycle the flow exists to measure), a
+// green attempt followed by a red one fails. The exit code is recorded
+// per shell line, not per segment, so the line that carried the matching
+// segment must be green as a whole — the honest approximation, since a
+// failing member of a && chain can only be attributed to the line as a
+// whole.
 func commandCheck(name, declared string, commands []CommandRecord) CheckResult {
-	for _, c := range commands {
-		if c.Cmd != declared {
-			continue
+	last := -1
+	for i, c := range commands {
+		if lineUses(declared, c.Cmd) {
+			last = i
 		}
-		if c.Exit == 0 {
-			return CheckResult{Check: name, Pass: true}
-		}
+	}
+	if last < 0 {
 		return CheckResult{Check: name, Pass: false,
-			Detail: fmt.Sprintf("command %q exited %d, want 0", declared, c.Exit)}
+			Detail: fmt.Sprintf("command %q not issued in commands.jsonl", declared)}
+	}
+	c := commands[last]
+	if c.Exit == 0 {
+		return CheckResult{Check: name, Pass: true}
 	}
 	return CheckResult{Check: name, Pass: false,
-		Detail: fmt.Sprintf("command %q not issued in commands.jsonl", declared)}
+		Detail: fmt.Sprintf("command %q last recorded attempt exited %d, want 0", declared, c.Exit)}
+}
+
+// lineUses reports whether the declared command is the whole recorded
+// shell line (whitespace-normalized) or one of its top-level segments.
+func lineUses(declared, line string) bool {
+	if normalizeSegment(line) == declared {
+		return true
+	}
+	for _, seg := range shellSegments(line) {
+		if normalizeSegment(seg) == declared {
+			return true
+		}
+	}
+	return false
+}
+
+// shellSegments splits a shell command line into its top-level segments
+// on &&, ||, ;, | and single & (background). Single and double quotes
+// protect their contents; parentheses count as nesting (subshell).
+func shellSegments(line string) []string {
+	var segs []string
+	var cur strings.Builder
+	quote := byte(0)
+	depth := 0
+	flush := func() {
+		if cur.Len() > 0 {
+			segs = append(segs, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+			cur.WriteByte(c)
+			continue
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ';', '|', '&':
+			two := (c == '&' || c == '|') && i+1 < len(line) && line[i+1] == c
+			flush()
+			if two {
+				i++
+			}
+			continue
+		default:
+		}
+		cur.WriteByte(c)
+	}
+	flush()
+	// An operator at a segment edge leaves an empty segment: keep only
+	// non-empty ones after trimming.
+	out := segs[:0]
+	for _, s := range segs {
+		if strings.TrimSpace(s) != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// redirectTokenRe matches one shell redirection token, with or without
+// its file descriptor: "2>&1", "&>file", ">>log", ">log", "2>/dev/null",
+// "<in", "0<&3".
+var redirectTokenRe = regexp.MustCompile(`^(?:[0-9]+)?(?:>>|>&|&>|<>|><|<|>|<&)(?:&|[&0-9A-Za-z_.\-/]+)?$`)
+
+// normalizeSegment trims a candidate segment and drops the shell tails
+// that do not change what ran: redirection tokens and the background
+// marker. Internal whitespace is collapsed to single spaces so the
+// comparison is whitespace-normalized.
+func normalizeSegment(seg string) string {
+	fields := strings.Fields(seg)
+	for len(fields) > 0 && isShellTailToken(fields[len(fields)-1]) {
+		fields = fields[:len(fields)-1]
+	}
+	return strings.Join(fields, " ")
+}
+
+// isShellTailToken reports whether one token is a shell redirection
+// (with or without its file descriptor) or the background marker: such a
+// token does not change which program ran with which arguments.
+func isShellTailToken(tok string) bool {
+	if tok == "&" {
+		return true
+	}
+	return redirectTokenRe.MatchString(tok)
 }
 
 // pathSetCheck evaluates one path-set check against artifact paths.

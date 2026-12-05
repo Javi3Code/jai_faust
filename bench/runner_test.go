@@ -44,6 +44,94 @@ func recordingExec(t *testing.T) (*[]string, func(ctx context.Context, arm Arm, 
 	}
 }
 
+// twoCandidates returns two minimal candidate repositories that differ
+// only in one marker file, mirroring the real arms: the two trees are
+// identical except for faust.yml and the AGENTS.md block.
+func twoCandidates(t *testing.T) (faust, prose string) {
+	t.Helper()
+	faust = fixtureRepo(t)
+	prose = fixtureRepo(t)
+	marker := func(root, content string) {
+		path := filepath.Join(root, "candidate-marker.txt")
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marker(faust, "faust-candidate")
+	marker(prose, "prose-candidate")
+	return faust, prose
+}
+
+func TestRunnerPerArmCandidates(t *testing.T) {
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	faustCandidate, proseCandidate := twoCandidates(t)
+	var saw []string
+	exec := func(ctx context.Context, arm Arm, copyDir, artifactDir string) error {
+		marker, err := os.ReadFile(filepath.Join(copyDir, "candidate-marker.txt"))
+		if err != nil {
+			t.Errorf("copy for the %s arm lacks the candidate marker: %v", arm, err)
+			return os.WriteFile(filepath.Join(artifactDir, "marker.txt"), []byte("x"), 0o644)
+		}
+		want := "faust-candidate"
+		if arm == ArmProse {
+			want = "prose-candidate"
+		}
+		if string(marker) != want {
+			t.Errorf("%s arm copy holds %q, want the content of its own candidate (%q)", arm, marker, want)
+		}
+		if _, err := os.Stat(filepath.Join(copyDir, "greeter", "greeter.go")); err != nil {
+			t.Errorf("%s arm copy is not the full candidate tree: %v", arm, err)
+		}
+		saw = append(saw, string(arm))
+		return os.WriteFile(filepath.Join(artifactDir, "marker.txt"), []byte("x"), 0o644)
+	}
+	r := &Runner{Flow: flow, Runs: 2, CandidateFaust: faustCandidate, CandidateProse: proseCandidate,
+		Out: t.TempDir(), Exec: exec}
+	if _, err := r.RunAll(context.Background()); err != nil {
+		t.Fatalf("RunAll: %v", err)
+	}
+	if got := strings.Join(saw, ","); got != "faust,prose,prose,faust" {
+		t.Errorf("arms saw = %q, want faust,prose,prose,faust", got)
+	}
+}
+
+func TestRunnerRequiresBothCandidates(t *testing.T) {
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := fixtureRepo(t)
+	missing := filepath.Join(t.TempDir(), "nope")
+	cases := []struct {
+		name, faust, prose, wantErr string
+	}{
+		{name: "no faust candidate", faust: "", prose: candidate, wantErr: "faust"},
+		{name: "no prose candidate", faust: candidate, prose: "", wantErr: "prose"},
+		{name: "faust candidate path missing", faust: missing, prose: candidate, wantErr: "faust"},
+		{name: "prose candidate is a file", faust: candidate, prose: candidate + "/go.mod", wantErr: "prose"},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Runner{Flow: flow, Runs: 1, CandidateFaust: tc.faust, CandidateProse: tc.prose,
+				Out: t.TempDir(), Exec: func(ctx context.Context, arm Arm, copyDir, artifactDir string) error {
+					t.Error("executor ran with a missing candidate")
+					return nil
+				}}
+			_, err := r.RunAll(context.Background())
+			if err == nil {
+				t.Fatal("RunAll succeeded, want a configuration error naming the arm")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error %q does not name the %q arm", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestRunnerAlternatesArmOrder(t *testing.T) {
 	flow, err := LoadFlow("flows/cold-build-test.json")
 	if err != nil {
@@ -51,11 +139,12 @@ func TestRunnerAlternatesArmOrder(t *testing.T) {
 	}
 	order, exec := recordingExec(t)
 	r := &Runner{
-		Flow:      flow,
-		Runs:      3,
-		Candidate: fixtureRepo(t),
-		Out:       t.TempDir(),
-		Exec:      exec,
+		Flow:           flow,
+		Runs:           3,
+		CandidateFaust: fixtureRepo(t),
+		CandidateProse: fixtureRepo(t),
+		Out:            t.TempDir(),
+		Exec:           exec,
 	}
 	recs, err := r.RunAll(context.Background())
 	if err != nil {
@@ -129,7 +218,7 @@ func TestRunnerCopiesRepositoryWithoutGit(t *testing.T) {
 		}
 		return os.WriteFile(filepath.Join(artifactDir, "marker.txt"), []byte("x"), 0o644)
 	}
-	r := &Runner{Flow: flow, Runs: 1, Candidate: candidate, Out: t.TempDir(), Exec: exec}
+	r := &Runner{Flow: flow, Runs: 1, CandidateFaust: candidate, CandidateProse: candidate, Out: t.TempDir(), Exec: exec}
 	if _, err := r.RunAll(context.Background()); err != nil {
 		t.Fatalf("RunAll: %v", err)
 	}
@@ -144,7 +233,10 @@ func TestRunnerCopiesRepositoryWithoutGit(t *testing.T) {
 	}
 }
 
-func TestRunnerExecutorErrorPropagates(t *testing.T) {
+// TestRunnerExecutorFailureKeepsOtherRuns pins R4-002: an executor
+// failure is recorded as that run's outcome, the remaining executions
+// still run, and the error still names the failed run and arm.
+func TestRunnerExecutorFailureKeepsOtherRuns(t *testing.T) {
 	flow, err := LoadFlow("flows/cold-build-test.json")
 	if err != nil {
 		t.Fatal(err)
@@ -155,18 +247,34 @@ func TestRunnerExecutorErrorPropagates(t *testing.T) {
 		if calls == 2 {
 			return fmt.Errorf("agent boom")
 		}
-		return nil
+		return os.WriteFile(filepath.Join(artifactDir, "marker.txt"), []byte("x"), 0o644)
 	}
-	r := &Runner{Flow: flow, Runs: 2, Candidate: fixtureRepo(t), Out: t.TempDir(), Exec: exec}
-	_, err = r.RunAll(context.Background())
+	r := &Runner{Flow: flow, Runs: 2, CandidateFaust: fixtureRepo(t), CandidateProse: fixtureRepo(t), Out: t.TempDir(), Exec: exec}
+	recs, err := r.RunAll(context.Background())
 	if err == nil {
-		t.Fatal("RunAll succeeded, want error naming run and arm")
+		t.Fatal("RunAll succeeded, want an error naming the failed run and arm")
 	}
 	if !strings.Contains(err.Error(), "run 01") || !strings.Contains(err.Error(), "prose") {
 		t.Errorf("error %q does not name run 01 and arm prose", err)
 	}
-	if calls != 2 {
-		t.Errorf("executor calls = %d, want 2 (fail fast, no swallowed runs)", calls)
+	if calls != 4 {
+		t.Errorf("executor calls = %d, want 4 (failure recorded, batch keeps going)", calls)
+	}
+	if len(recs) != 4 {
+		t.Fatalf("records = %d, want 4 (every execution recorded, none swallowed)", len(recs))
+	}
+	failed := 0
+	for i, rec := range recs {
+		if rec.Err != nil {
+			failed++
+			continue
+		}
+		if _, statErr := os.Stat(filepath.Join(rec.ArtifactDir, "marker.txt")); statErr != nil {
+			t.Errorf("record %d lost its executor artifact: %v", i, statErr)
+		}
+	}
+	if failed != 1 {
+		t.Errorf("records with a recorded failure = %d, want 1", failed)
 	}
 }
 
@@ -175,7 +283,7 @@ func TestRunnerRequiresExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &Runner{Flow: flow, Runs: 1, Candidate: t.TempDir(), Out: t.TempDir()}
+	r := &Runner{Flow: flow, Runs: 1, CandidateFaust: t.TempDir(), CandidateProse: t.TempDir(), Out: t.TempDir()}
 	if _, err := r.RunAll(context.Background()); err == nil {
 		t.Fatal("RunAll with nil Exec succeeded, want configuration error")
 	}

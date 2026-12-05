@@ -21,6 +21,7 @@ boundaries:
   deny_paths:
     - "ops/prod/**"
     - "secret/**"
+    - "tools/gen/**"
   deny_commands:
     - "git push --force"
     - "rm -rf"

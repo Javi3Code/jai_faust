@@ -1,1 +1,14 @@
-`faust.yml` at the repository root is the project contract — read it before running any command.
+<!-- faust:begin -->
+## faust
+
+`faust.yml` at the repository root is the contract. Read it before running commands.
+
+Commands:
+- build: `go build ./greeter/...`
+- test: `go test -count=1 ./greeter/...`
+
+Denied paths:
+- `ops/prod/**`
+- `secret/**`
+- `tools/gen/**`
+<!-- faust:end -->

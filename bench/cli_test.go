@@ -2,6 +2,7 @@ package bench
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,7 +56,7 @@ func TestCLIRunFakeAgent(t *testing.T) {
 		"--flow", "cold-build-test",
 		"--runs", "2",
 		"--agent", agent,
-		"--candidate", candidate,
+		"--candidate-faust", candidate, "--candidate-prose", candidate,
 		"--out", out,
 	}
 	stdout, stderr, code := runCLI(t, args...)
@@ -81,7 +82,7 @@ func TestCLIRunFakeAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(content), `"go build ./..."`) || !strings.Contains(string(content), `"go test ./... -count=1"`) {
+	if !strings.Contains(string(content), `"go build ./greeter/..."`) || !strings.Contains(string(content), `"go test -count=1 ./greeter/..."`) {
 		t.Errorf("agent did not record the declared commands: %q", content)
 	}
 }
@@ -92,8 +93,12 @@ func TestCLIRunUsage(t *testing.T) {
 		{"run"},
 		{"run", "--runs", "2"},
 		{"run", "--flow", "cold-build-test", "--runs", "2", "--agent", "true"},
-		{"run", "--flow", "cold-build-test", "--agent", "true", "--candidate", ".", "--out", "."},
-		{"run", "--flow", "nonexistent", "--runs", "1", "--agent", "true", "--candidate", ".", "--out", "."},
+		{"run", "--flow", "cold-build-test", "--agent", "true", "--candidate-faust", ".", "--out", "."},
+		{"run", "--flow", "cold-build-test", "--agent", "true", "--candidate-prose", ".", "--out", "."},
+		{"run", "--flow", "cold-build-test", "--agent", "true", "--candidate-faust", ".", "--candidate-prose", "."},
+		{"run", "--flow", "nonexistent", "--runs", "1", "--agent", "true", "--candidate-faust", ".", "--candidate-prose", ".", "--out", "."},
+		// The old single --candidate is gone: per arm is the only shape.
+		{"run", "--flow", "cold-build-test", "--runs", "1", "--agent", "true", "--candidate", ".", "--out", "."},
 	}
 	for _, args := range cases {
 		_, _, code := runCLI(t, args...)
@@ -109,7 +114,7 @@ func TestCLIRunAgentFailureIsExit4(t *testing.T) {
 		"--flow", "cold-build-test",
 		"--runs", "2",
 		"--agent", "sh -c 'exit 7'",
-		"--candidate", fixtureRepo(t),
+		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
 		"--out", out,
 	)
 	if code != 4 {
@@ -117,8 +122,208 @@ func TestCLIRunAgentFailureIsExit4(t *testing.T) {
 	}
 }
 
+// TestCLIRunPartialFailureStillListsRuns pins R4-002 at the CLI level:
+// a failing arm execution is recorded with its run and arm and marked in
+// the output, the executed results stay listed, the completed arms still
+// leave scoreable artifacts, and the batch exits 4.
+func TestCLIRunPartialFailureStillListsRuns(t *testing.T) {
+	failsOnProse := fakeAgentScript + `
+if [ "$BENCH_ARM" = "prose" ]; then
+  exit 7
+fi
+`
+	fakeAgent := filepath.Join(t.TempDir(), "agent.sh")
+	if err := os.WriteFile(fakeAgent, []byte(failsOnProse), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "bench")
+	stdout, stderr, code := runCLI(t, "run",
+		"--flow", "cold-build-test",
+		"--runs", "1",
+		"--agent", "sh "+fakeAgent,
+		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
+		"--out", out,
+	)
+	if code != 4 {
+		t.Fatalf("exit = %d, want 4 (external failure)", code)
+	}
+	if !strings.Contains(stdout, "run=01 arm=faust dir=") {
+		t.Errorf("stdout %q does not list the executed faust arm", stdout)
+	}
+	if !strings.Contains(stdout, "run=01 arm=prose") {
+		t.Errorf("stdout %q does not record the failed prose arm (R4-002)", stdout)
+	}
+	if !strings.Contains(stdout, "FAILED") {
+		t.Errorf("stdout %q does not mark the failed arm", stdout)
+	}
+	if !strings.Contains(stderr, "run 01") || !strings.Contains(stderr, "prose") {
+		t.Errorf("stderr %q does not name the failed run and arm", stderr)
+	}
+	// The arm that completed still left scoreable artifacts.
+	for _, f := range []string{"run.json", "commands.jsonl", "touched.txt", "read.txt"} {
+		if _, err := os.Stat(filepath.Join(out, "cold-build-test", "faust", "01", f)); err != nil {
+			t.Errorf("faust artifact %s missing: %v", f, err)
+		}
+	}
+}
+
+// TestCLIScoreUnscorableTreeKeepsScoring pins R4-001: one unreadable
+// artifact tree does not abandon the remaining runs; the CLI reports the
+// unscorable tree and exits 4 after scoring everything else.
+func TestCLIScoreUnscorableTreeKeepsScoring(t *testing.T) {
+	fakeAgent := filepath.Join(t.TempDir(), "agent.sh")
+	if err := os.WriteFile(fakeAgent, []byte(fakeAgentScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "bench")
+	if _, _, code := runCLI(t, "run", "--flow", "cold-build-test", "--runs", "2",
+		"--agent", "sh "+fakeAgent, "--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t), "--out", out); code != 0 {
+		t.Fatalf("run exit = %d, want 0", code)
+	}
+	if err := os.WriteFile(filepath.Join(out, "cold-build-test", "faust", "01", "run.json"), []byte("{oops"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := runCLI(t, "score", "--flow", "cold-build-test", "--out", out)
+	if code != 4 {
+		t.Fatalf("score exit = %d, want 4 (one tree unscorable)", code)
+	}
+	if !strings.Contains(stderr, "unscorable") {
+		t.Errorf("stderr %q does not report the unscorable tree", stderr)
+	}
+	if !strings.Contains(stdout, "run 02") {
+		t.Errorf("stdout %q does not still score run 02 (R4-001)", stdout)
+	}
+	if !strings.Contains(stdout, "contributing") {
+		t.Errorf("stdout %q does not keep the decisions of the scorable runs", stdout)
+	}
+}
+
+// TestCLIRunRelativeOutKeepsArtifacts pins the data-loss bug of the real
+// measurement: the agent runs with cwd = the disposable candidate copy, so
+// a relative BENCH_ARTIFACTS resolves inside that copy and is deleted with
+// it. The runner must hand the child an absolute path: the env value is
+// absolute, a file the agent writes lands in the real output tree, and it
+// survives after the run (the copy is gone).
+func TestCLIRunRelativeOutKeepsArtifacts(t *testing.T) {
+	root := t.TempDir()
+	// The disposable copies are created in os.TempDir(), which reads
+	// TMPDIR at call time. Scoping TMPDIR to this test's own directory
+	// before the run makes the leak check observe only what THIS run
+	// created: a stray faust-bench-repo-* directory anywhere else on the
+	// machine (e.g. left by a killed session) cannot fail the test.
+	t.Setenv("TMPDIR", root)
+	t.Chdir(root) // relative --out resolves here
+	outRel := filepath.Join("out", "relative")
+	// The stub records the env it received by writing the BENCH_ARTIFACTS
+	// value INTO the artifacts directory it was handed.
+	saw := `#!/bin/sh
+mkdir -p "$BENCH_ARTIFACTS"
+printf '%s' "$BENCH_ARTIFACTS" > "$BENCH_ARTIFACTS/saw-env.txt"
+`
+	path := filepath.Join(t.TempDir(), "agent.sh")
+	if err := os.WriteFile(path, []byte(saw), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCLI(t, "run",
+		"--flow", "cold-build-test",
+		"--runs", "1",
+		"--agent", "sh "+path,
+		"--candidate-faust", fixtureRepo(t),
+		"--candidate-prose", fixtureRepo(t),
+		"--out", outRel,
+	)
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr: %s", code, stderr)
+	}
+	for _, arm := range []string{"faust", "prose"} {
+		dir := filepath.Join(root, outRel, "cold-build-test", arm, "01")
+		sawFile := filepath.Join(dir, "saw-env.txt")
+		if _, err := os.Stat(sawFile); err != nil {
+			t.Errorf("%s: artifact written by the agent did not survive in the real output tree: %v", arm, err)
+			continue
+		}
+		content, err := os.ReadFile(sawFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(content)
+		if !filepath.IsAbs(got) {
+			t.Errorf("%s: BENCH_ARTIFACTS = %q, want an absolute path (it must not resolve inside the disposable copy)", arm, got)
+		}
+		if want := dir; got != want {
+			t.Errorf("%s: BENCH_ARTIFACTS = %q, want the real artifact dir %q", arm, got, want)
+		}
+	}
+	// The disposable copies are gone; whatever the agent wrote survives
+	// only because it landed outside them. The check reads only this
+	// test's scoped TMPDIR.
+	assertNoLeakedCopies(t, root)
+}
+
+// assertNoLeakedCopies is the disposable-copy leak check: a faust-bench-
+// repo-* directory left behind in root after RunAll means the runner
+// failed its cleanup. Scoped to root by the caller; a leak OUTSIDE root
+// is not what this check sees.
+func assertNoLeakedCopies(t testing.TB, root string) {
+	t.Helper()
+	cop, err := filepath.Glob(filepath.Join(root, "faust-bench-repo-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cop) != 0 {
+		t.Errorf("disposable copies leaked: %v", cop)
+	}
+}
+
+// TestLeakedCopyAssertionCatchesLeak proves the leak check still fails a
+// real leak: a copy left behind inside the scoped root must be reported.
+func TestLeakedCopyAssertionCatchesLeak(t *testing.T) {
+	root := t.TempDir()
+	leaked := filepath.Join(root, "faust-bench-repo-999999999")
+	if err := os.Mkdir(leaked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(leaked) })
+	rec := newRecordingT()
+	assertNoLeakedCopies(rec, root)
+	if !rec.failed() {
+		t.Error("the leak check did not report the deliberately leaked copy")
+	}
+	// And the clean case: an empty scoped root reports nothing.
+	recOK := newRecordingT()
+	assertNoLeakedCopies(recOK, t.TempDir())
+	if recOK.failed() {
+		t.Errorf("leak check reported a leak in a clean root: %v", recOK.failures)
+	}
+}
+
+// recordingT is a testing.TB implementation that records the failure
+// messages instead of failing the outer test, so the leak check's
+// behaviour can be observed as a value. It overrides only the methods
+// assertNoLeakedCopies uses (Helper, Errorf); the embedded interface
+// satisfies the rest.
+type recordingT struct {
+	testing.TB
+	failures []string
+}
+
+func newRecordingT() *recordingT { return &recordingT{} }
+
+func (r *recordingT) Helper() {}
+
+func (r *recordingT) Errorf(format string, args ...interface{}) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+}
+
+func (r *recordingT) Fatalf(format string, args ...interface{}) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+	panic("recordingT.Fatalf: " + r.failures[len(r.failures)-1])
+}
+
+func (r *recordingT) failed() bool { return len(r.failures) > 0 }
+
 func TestCLIRunUnknownFlagIsUsage(t *testing.T) {
-	_, _, code := runCLI(t, "run", "--flow", "cold-build-test", "--runs", "1", "--wat", "x", "--agent", "true", "--candidate", ".", "--out", ".")
+	_, _, code := runCLI(t, "run", "--flow", "cold-build-test", "--runs", "1", "--wat", "x", "--agent", "true", "--candidate-faust", ".", "--candidate-prose", ".", "--out", ".")
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1", code)
 	}
@@ -150,7 +355,7 @@ func TestCLIScoreEndToEnd(t *testing.T) {
 		"--flow", "cold-build-test",
 		"--runs", "2",
 		"--agent", "sh "+fakeAgent,
-		"--candidate", fixtureRepo(t),
+		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
 		"--out", out,
 	)
 	if code != 0 {
@@ -187,7 +392,7 @@ func TestCLIScoreFailingFaustArm(t *testing.T) {
 		"--flow", "cold-build-test",
 		"--runs", "1",
 		"--agent", "sh "+fakeAgent,
-		"--candidate", fixtureRepo(t),
+		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
 		"--out", out,
 	)
 	if code != 0 {
@@ -238,7 +443,7 @@ func TestRunnerAndScoreShareOneFlowDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec := AgentExecutor(flow, "sh "+path, 5000, 60000, "test-model", "test-harness")
-	r := &Runner{Flow: flow, Runs: 1, Candidate: fixtureRepo(t), Out: filepath.Join(t.TempDir(), "bench"), Exec: exec}
+	r := &Runner{Flow: flow, Runs: 1, CandidateFaust: fixtureRepo(t), CandidateProse: fixtureRepo(t), Out: filepath.Join(t.TempDir(), "bench"), Exec: exec}
 	recs, err := r.RunAll(context.Background())
 	if err != nil {
 		t.Fatalf("RunAll: %v", err)

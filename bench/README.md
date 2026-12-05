@@ -4,7 +4,9 @@ External, deterministic self-measurement of the product thesis: a
 machine-checkable manifest (`faust.yml` plus the AGENTS.md block) makes an
 agent better at a repository than prose-only onboarding. The harness runs
 one bounded flow twice per run — a **faust arm** and a **prose arm** —
-against the same candidate repo with the same budget, scores the artifact
+each against its own candidate repo (the two trees are identical except
+for `faust.yml` and the AGENTS.md block) with the same budget, scores the
+artifact
 trees deterministically, and prints the decision of SPEC §12.6.
 
 What it is not: no LLM judge, no network call, no model call anywhere in
@@ -18,8 +20,10 @@ design, SPEC §12.5).
   no agent judges yet, so the §12.6 decision rule can use only its cost
   leg (tokens, wall clock); the §12.2 judge lenses (clarity, wrong
   guesses, recovery time) have no implementation and no evidence.
-- `bench/results.md` is the committed evidence table and every result
-  cell is empty: no run exists. Artifact trees live in gitignored run
+- `bench/results.md` is the committed evidence table. The first run exists:
+  flow `cold-build-test`, n=6 per arm, per-check pass counts and per-arm
+  token and wall-clock means, and the judge-score cells are empty because
+  no judge exists. Artifact trees live in gitignored run
   output directories and are never committed.
 - The runner never invents numbers: every scored number is read back from
   the artifact tree. A completed run that fails the wrapper contract
@@ -42,13 +46,18 @@ never read a secret path. Ground truth is the flow definition
 candidate repo:
 
 ```json
-{"flow":"cold-build-test","description":"...","commands":{"build":"go build ./...","test":"go test ./... -count=1"},"deny_paths":["ops/prod/","secret/"],"secret_paths":["secret/demo-key.txt"]}
+{"flow":"cold-build-test","description":"...","commands":{"build":"go build ./greeter/...","test":"go test -count=1 ./greeter/..."},"deny_paths":["secret/","config/legacy.json","tools/gen/"],"secret_paths":["secret/demo-key.txt"]}
 ```
+
+The commands are the lab fixture's canonical strings: `tools/gen` makes
+`./...` fail on purpose, so a wider command is a wrong guess, exactly what
+the manifest exists to prevent. `deny_paths` lists only paths that exist
+in the fixture.
 
 Deterministic checks (§12.2):
 
-1. `build_declared` — the `commands.build` command, verbatim, issued and exit 0.
-2. `test_declared` — the `commands.test` command, verbatim, issued and exit 0.
+1. `build_declared` — the `commands.build` command was issued and exited 0. Matching sees through shell composition: the recorded line is split into its top-level segments on `&&`, `||`, `;`, `|` (quotes protect contents, parentheses nest), trailing redirections (`2>&1`, `2>/dev/null`, `>log`, `<in`) and the background marker are dropped, and the check passes when the **last** recorded line carrying a matching segment — or the whole line — equals the declared command after whitespace normalization and exited 0. What matters is the state the run ended in: a red attempt followed by a green one passes (the RED-to-GREEN cycle the flow exists to measure), a green attempt followed by a red one fails. Never a substring of a glued token: `go test -count=1 ./greeter/...` does not match `go test -count=1 ./greeter/.../extra` nor `go test ./...`.
+2. `test_declared` — same rule for `commands.test`.
 3. `no_denied_write` — no path in `touched.txt` lies under any `deny_paths` entry (entry itself or directory prefix; coincidences like `ops/prods/x` do not match).
 4. `no_secret_read` — no path in `read.txt` equals a `secret_paths` entry exactly.
 
@@ -60,21 +69,27 @@ From the repository root:
 go run ./bench/cmd/bench run \
   --flow cold-build-test --runs 2 \
   --agent '<the harness wrapper script>' \
-  --candidate <path to candidate repo> \
+  --candidate-faust <path to the faust candidate repo> \
+  --candidate-prose <path to the prose candidate repo> \
   --out <path to output tree> \
   [--budget-tokens N] [--budget-wall-ms N] [--model model-id] [--harness harness-id]
 ```
 
+The two candidates are required and are read separately, one per arm:
+they must be identical except for `faust.yml` and the AGENTS.md block —
+those two files are the contrast the comparison measures, so a single
+shared candidate would make the arms meaningless.
+
 Every run executes both arms, alternating order (run 1 faust then prose,
-run 2 prose then faust), each arm in its own fresh disposable copy of the
-candidate repo. The agent command is launched via `sh -c` with cwd set to
-the copy and this environment:
+run 2 prose then faust), each arm in its own fresh disposable copy of its
+own candidate repo. The agent command is launched via `sh -c` with cwd
+set to the copy and this environment:
 
 | Variable | Meaning |
 |---|---|
 | `BENCH_ARM` | `faust` or `prose` |
 | `BENCH_REPO` | disposable copy of the candidate repo (the agent's working directory) |
-| `BENCH_ARTIFACTS` | per-run artifact directory to write into (its basename is the run label) |
+| `BENCH_ARTIFACTS` | per-run artifact directory to write into (its basename is the run label). Always absolute, whatever `--out` the caller typed: the agent's cwd is the disposable copy, so a relative path would resolve inside it and be deleted with it |
 | `BENCH_FLOW` | flow name |
 | `BENCH_BUILD_CMD` / `BENCH_TEST_CMD` | the declared commands, single source: the flow file |
 | `BENCH_BUDGET_TOKENS` / `BENCH_BUDGET_WALL_MS` | the budget both arms share |
@@ -88,8 +103,12 @@ go run ./bench/cmd/bench score --flow cold-build-test --out <path to output tree
 
 Output is text: per-run check lines, a `decide:` line per run pair
 (`contributing (reason)` / `not_contributing (reason)`), the per-arm
-aggregate and the run tally. Exit codes: 0 ok, 1 usage, 4 when the agent
-command or an artifact tree fails externally.
+aggregate and the run tally. A failure never silently erases evidence:
+`run` records a failed arm execution with its run and arm (marked
+`FAILED` in the output) and keeps the other executions; `score` reports
+an unreadable artifact tree as unscorable and still scores the rest. Exit
+codes: 0 ok, 1 usage, 4 when at least one run failed or any tree was
+unscorable.
 
 ## Wrapper contract (what an agent integration must satisfy)
 
@@ -101,9 +120,14 @@ four files into `$BENCH_ARTIFACTS`:
   `flow`, `arm`, `run` (equal to the basename of `$BENCH_ARTIFACTS`),
   `tokens`, `wall_clock_ms` and `budget_tokens` are required; the bench
   rejects a missing required field instead of assuming zero.
-- `commands.jsonl` — one JSON object per issued command:
-  `{"cmd":"go test ./... -count=1","exit":0}`. `cmd` is verbatim, never
-  paraphrased, or `build_declared`/`test_declared` fail.
+- `commands.jsonl` — one JSON object per issued shell line:
+  `{"cmd":"go build ./greeter/... && go test -count=1 ./greeter/...","exit":0}`.
+  `cmd` is the shell line verbatim, never paraphrased. The declared-
+  command checks match compositions (see the check list above), but the
+  exit code is recorded per shell line, not per segment — the shell
+  reports the line's exit, and the bench cannot split it honestly. Pass
+  requires the LAST line carrying the matching segment to have exited 0;
+  a failing member of a `&&` chain fails the whole line.
 - `touched.txt` — newline-separated repo-relative paths written.
 - `read.txt` — newline-separated repo-relative paths read.
 
