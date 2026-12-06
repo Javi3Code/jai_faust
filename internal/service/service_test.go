@@ -6,11 +6,13 @@ package service
 // via a real file). Hermetic: every test uses t.TempDir(); no real home.
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -161,6 +163,65 @@ func TestStartStopRealProcess(t *testing.T) {
 	waitDead(t, h.PID)
 	if _, err := ReadPidFile(o.StateDir, key); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestStopKillsGrandchildren pins the T56 stop fix: Start spawns through a
+// shell with Setsid, so the real work (and anything it forks) sits in the
+// process group led by the recorded pid. Stop must signal the whole group:
+// a service that spawns a grandchild leaves no process alive afterwards,
+// checked by pid liveness, not by a sleep guess.
+func TestStopKillsGrandchildren(t *testing.T) {
+	o := testOpts(t)
+	gcPath := filepath.Join(t.TempDir(), "grandchild.pid")
+	svc := manifest.Service{
+		Name: "spawner",
+		Cmd:  fmt.Sprintf("sleep 300 & echo $! > %s; wait", gcPath),
+	}
+	h, err := Start(svc, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Kill(-h.PID, syscall.SIGKILL) })
+
+	// Wait for the grandchild to record its pid (the shell writes it after
+	// forking sleep 300).
+	var gcPID int
+	deadline := time.Now().Add(5 * time.Second)
+	for gcPID == 0 && time.Now().Before(deadline) {
+		if b, err := os.ReadFile(gcPath); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				gcPID = n
+			}
+		}
+		if gcPID == 0 {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if gcPID == 0 {
+		t.Fatal("grandchild never recorded its pid")
+	}
+	if !Alive(gcPID) {
+		t.Fatalf("grandchild %d must be alive before Stop", gcPID)
+	}
+
+	key := Key(o.RepoRoot, svc.Name)
+	pf, err := ReadPidFile(o.StateDir, key)
+	if err != nil || pf == nil {
+		t.Fatalf("pidfile wrong: %+v %v", pf, err)
+	}
+	res := Stop(o.StateDir, key, pf.Fingerprint, syscall.SIGTERM, 2*time.Second)
+	if res.Action != StopStopped {
+		t.Fatalf("stop action = %v (%s), want stopped", res.Action, res.Detail)
+	}
+	waitDead(t, h.PID)
+	// The grandchild must be gone too, proven by liveness polling.
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && Alive(gcPID) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if Alive(gcPID) {
+		t.Fatalf("grandchild %d survived Stop: the process group was not signalled", gcPID)
 	}
 }
 

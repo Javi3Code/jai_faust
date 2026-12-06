@@ -207,9 +207,20 @@ not execution and stays inside the reads-never-execute rule.
 | `http` | object `{url, expect_status}` (`expect_status` default `[200-399]`, given as a list of ranges or codes) | `GET <url>` returns an expected status |
 | `log` | object `{pattern, stream}` (`stream` is `stdout` or `stderr`, default `stdout`) | A line matching the RE2 `pattern` appears on that stream |
 
-**`services[].stop`** — `{signal, timeout_s}`. `faust down` sends `signal`, waits
-`timeout_s`, then sends `SIGKILL`. `stop` never targets a process that does not
-carry this service's pidfile and command fingerprint.
+**`services[].stop`** — `{signal, timeout_s}`. `faust down` signals the
+service's **process group**, not just the recorded pid: `up` spawns each
+service through a shell with its own session (`setsid`), so the recorded pid
+leads a group that contains every descendant the service forked (the
+compiled binary under `go run`, a backgrounded helper), and `down` signals
+that whole group, waits `timeout_s`, then sends `SIGKILL` to the group.
+After `down` reports `stopped`, no process of the service's group is left
+alive. `stop` never targets a process that does not carry this service's
+pidfile and command fingerprint: the group signal is issued only after the
+recorded pid passes the fingerprint and command-identity checks, and a
+group id can only name a group led by that verified pid. What it still does
+not guarantee: a process that `setsid`s itself away leaves the group and is
+out of reach, and a group whose leader already died before `down` (an orphan
+from an earlier stop) is not swept — `down` reports `already_stopped`.
 
 **`services[].check_input`** — output-liveness gate. When `true`, `faust up`
 requires the service to have ACTED — at least 1 byte on its stdout or stderr

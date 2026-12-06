@@ -219,6 +219,14 @@ func IdentityVerified(pid int, cmd string) bool {
 	return strings.Contains(string(out), cmd)
 }
 
+// groupAlive reports whether any process still exists in the process group
+// led by pgid (kill -0 against the group). EPERM means the group exists but
+// is owned by another user: still alive.
+func groupAlive(pgid int) bool {
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
 // ── spawn ─────────────────────────────────────────────────────────────────
 
 // Handle is a started child: the pidfile fields plus a Done channel closed
@@ -537,9 +545,21 @@ type StopResult struct {
 
 // Stop stops one service: it reads the pidfile, refuses to signal a pid
 // whose recorded command fingerprint does not match the current manifest
-// (v2 acceptance criterion 4: pid reuse protection), sends sig, waits
-// timeout, then escalates to SIGKILL. A stale pidfile (dead pid) is removed
-// and reported as already_stopped.
+// (v2 acceptance criterion 4: pid reuse protection), signals the service's
+// whole process group, waits timeout, then escalates to SIGKILL on the
+// group. A stale pidfile (dead pid) is removed and reported as
+// already_stopped; a group that is already gone (ESRCH) is a successful
+// stop, not an error.
+//
+// Why group signalling is safe after the gates: Start spawns through a
+// shell with Setsid, so the recorded pid leads its own session and process
+// group, and every descendant the service forks (the compiled binary under
+// `go run`, a backgrounded `sleep`) inherits that group. A process group id
+// equals its leader's pid, so -<pid> can only name a group led by the
+// verified process; the fingerprint check plus IdentityVerified above prove
+// that pid runs this service's recorded command before any signal is sent.
+// The honest limit (SPEC §3.3): a process that setsid's itself away leaves
+// the group and is out of reach.
 func Stop(stateDir, key string, currentFP string, sig syscall.Signal, timeout time.Duration) StopResult {
 	pf, err := ReadPidFile(stateDir, key)
 	if err != nil {
@@ -572,32 +592,35 @@ func Stop(stateDir, key string, currentFP string, sig syscall.Signal, timeout ti
 			Detail: fmt.Sprintf("pid %d does not run the recorded command; not signalled (pid reuse protection)", pf.PID),
 		}
 	}
-	if err := syscall.Kill(pf.PID, sig); err != nil {
+	if err := syscall.Kill(-pf.PID, sig); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
+			// The whole group is gone: a successful stop, not an error.
 			RemovePidFile(stateDir, key)
-			return StopResult{Action: StopAlreadyStopped, PID: pf.PID, Detail: "pid was already dead; stale pidfile removed"}
+			return StopResult{Action: StopAlreadyStopped, PID: pf.PID, Detail: "process group was already gone; stale pidfile removed"}
 		}
-		return StopResult{Action: StopNotSignalled, PID: pf.PID, Detail: fmt.Sprintf("cannot send %s to pid %d: %v", sig, pf.PID, err)}
+		return StopResult{Action: StopNotSignalled, PID: pf.PID, Detail: fmt.Sprintf("cannot send %s to process group %d: %v", sig, pf.PID, err)}
 	}
-	// Wait for exit, then escalate.
+	// Wait for the group to drain, then escalate. The group is the unit of
+	// liveness, not the leader: the leader may exit while a descendant that
+	// ignores the signal is still in the group.
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if !Alive(pf.PID) {
+		if !groupAlive(pf.PID) {
 			RemovePidFile(stateDir, key)
 			return StopResult{Action: StopStopped, PID: pf.PID}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	syscall.Kill(pf.PID, syscall.SIGKILL)
+	syscall.Kill(-pf.PID, syscall.SIGKILL)
 	killDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(killDeadline) {
-		if !Alive(pf.PID) {
+		if !groupAlive(pf.PID) {
 			RemovePidFile(stateDir, key)
 			return StopResult{Action: StopStopped, PID: pf.PID, Detail: "escalated to SIGKILL after timeout"}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return StopResult{Action: StopNotSignalled, PID: pf.PID, Detail: fmt.Sprintf("pid %d survived SIGKILL", pf.PID)}
+	return StopResult{Action: StopNotSignalled, PID: pf.PID, Detail: fmt.Sprintf("process group %d survived SIGKILL", pf.PID)}
 }
 
 // ── status inspection ─────────────────────────────────────────────────────
