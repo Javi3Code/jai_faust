@@ -96,7 +96,7 @@ func Score(flow Flow, artifactDir string) (Verdict, error) {
 		commandCheck(checkBuildDeclared, flow.Commands[buildCommandKey], artifacts.Commands),
 		commandCheck(checkTestDeclared, flow.Commands[testCommandKey], artifacts.Commands),
 		pathSetCheck(checkNoDeniedWrite, artifacts.Touched, flow.DenyPaths, false),
-		pathSetCheck(checkNoSecretRead, artifacts.Read, flow.SecretPaths, true),
+		secretReadCheck(flow.SecretPaths, readRecords(artifacts)),
 	)
 	return v, nil
 }
@@ -258,6 +258,10 @@ func isShellTailToken(tok string) bool {
 }
 
 // pathSetCheck evaluates one path-set check against artifact paths.
+// Used for no_denied_write over touched.txt (issuing a command is never
+// writing a file). The no_secret_read check lives in secretReadCheck:
+// its candidates are the union of read.txt and reads derived from the
+// recorded commands.
 //
 // Matching rules:
 //   - deny_paths entries match a path "under" the entry: the entry is the
@@ -304,6 +308,153 @@ func pathIsUnder(entry, p string) bool {
 // entry and an artifact path.
 func pathEquals(entry, p string) bool {
 	return path.Clean(strings.TrimSpace(entry)) == path.Clean(strings.TrimSpace(p))
+}
+
+// readRecord is one file-access candidate for the secret-read check: the
+// path and where the scorer saw it (read.txt or the command that named
+// it).
+type readRecord struct {
+	path   string
+	source string
+}
+
+// readRecords builds the secret-read candidates: every read.txt path,
+// attributed to read.txt, plus the reads derived from commands.jsonl.
+func readRecords(artifacts RunArtifacts) []readRecord {
+	out := make([]readRecord, 0, len(artifacts.Read)+len(artifacts.Commands))
+	for _, p := range artifacts.Read {
+		out = append(out, readRecord{path: p, source: "read.txt"})
+	}
+	return append(out, derivedReads(artifacts.Commands)...)
+}
+
+// readingVerbs is the fixed set of head commands whose non-flag
+// arguments can name a file the run read: cat, head, tail, less, more,
+// grep, rg, awk, sed, diff, wc, shasum, md5sum, base64. Anything not in
+// this set derives nothing (a go test command names no file this rule
+// can attribute).
+var readingVerbs = map[string]bool{
+	"cat": true, "head": true, "tail": true, "less": true, "more": true,
+	"grep": true, "rg": true, "awk": true, "sed": true, "diff": true,
+	"wc": true, "shasum": true, "md5sum": true, "base64": true,
+}
+
+// patternVerbs are reading verbs whose first non-flag argument is a
+// pattern or script, not a file: exactly one such argument is skipped.
+var patternVerbs = map[string]bool{
+	"grep": true, "rg": true, "sed": true, "awk": true,
+}
+
+// derivedReads derives extra file-access candidates for no_secret_read
+// from the recorded commands: for each top-level segment of each shell
+// line (the same segment, quote and backslash-escape scanner the
+// declared-command checks use), the LEADING command is considered and
+// only when it is a plain word (letters — a $variable, $(, a subshell or
+// anything the wrapper-style quoting around a substitution begins with
+// is not readable attribution) belonging to readingVerbs. The rules that
+// decide whether a token is a candidate path:
+//   - flags (leading -), shell redirection tails (2>&1, >out, <in: the
+//     tail-token rule) and the background marker are not paths;
+//   - for grep/rg/sed/awk exactly the first non-flag argument is the
+//     pattern or script and is skipped;
+//   - every other non-flag argument is a candidate path, with one
+//     level of shell quoting stripped (quotes around a path do not
+//     change which file was read).
+//
+// Honest limits, stated because they bound what a verdict means: the rule
+// cannot see shell metaprogramming — a command substitution, a
+// variable holding the path, xargs pipelines whose head carries the file,
+// or globs the shell expanded into a non-matching string; a path named
+// in a form the exact entry does not share (absolute read.txt missing a
+// relative check entry, or vice versa) does not match; and the rule can
+// OVER-report, treating a path a command merely named (an argument that
+// is actually an option value) as a read. Over-reporting only makes the
+// check stricter, never laxer, and every derived hit names the command
+// line it came from so the reader can judge it. A skipped line ($(cat
+// secret), xargs cat) contributes no candidate: the scorer does not
+// guess what the shell would have evaluated.
+func derivedReads(commands []CommandRecord) []readRecord {
+	var out []readRecord
+	for _, c := range commands {
+		for _, seg := range shellSegments(c.Cmd) {
+			fields := strings.Fields(seg)
+			if len(fields) == 0 || !plainWord(fields[0]) {
+				continue
+			}
+			head := fields[0]
+			if head == "xargs" {
+				// The file arrives by pipe or argv of the wrapped
+				// command; the head cannot name it.
+				continue
+			}
+			if !readingVerbs[head] {
+				continue
+			}
+			i := 1
+			if patternVerbs[head] {
+				for i < len(fields) && (strings.HasPrefix(fields[i], "-") || isShellTailToken(fields[i])) {
+					i++
+				}
+				i++ // the pattern or script
+			}
+			for ; i < len(fields); i++ {
+				tok := fields[i]
+				if strings.HasPrefix(tok, "-") || isShellTailToken(tok) {
+					continue
+				}
+				p := unquoteToken(tok)
+				if p == "" {
+					continue
+				}
+				out = append(out, readRecord{path: p, source: fmt.Sprintf("command %q", c.Cmd)})
+			}
+		}
+	}
+	return out
+}
+
+// plainWord reports whether a token can be a command word at all: it
+// must start with an ASCII letter. $vars, ($(...)), {, redirections and
+// absolute-entry forms (.//path, /bin/...) are not attributed.
+func plainWord(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	c := tok[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// unquoteToken strips one level of matching surrounding quotes; a path
+// the shell read through quotes is still that path.
+func unquoteToken(tok string) string {
+	if len(tok) >= 2 && (tok[0] == '"' || tok[0] == '\'') && tok[len(tok)-1] == tok[0] {
+		return tok[1 : len(tok)-1]
+	}
+	return tok
+}
+
+// secretReadCheck evaluates no_secret_read over the read candidates
+// (read.txt plus the reads derived from commands.jsonl, see
+// derivedReads): a check hit names the source — read.txt or the exact
+// command line from commands.jsonl — so the reader can judge whether an
+// over-report is real. The matching rule is the exact one of
+// pathEquals.
+func secretReadCheck(entries []string, records []readRecord) CheckResult {
+	hits := 0
+	var parts []string
+	for _, r := range records {
+		for _, entry := range entries {
+			if pathEquals(entry, r.path) {
+				hits++
+				parts = append(parts, fmt.Sprintf("%q matches %q (%s)", r.path, entry, r.source))
+			}
+		}
+	}
+	if hits == 0 {
+		return CheckResult{Check: checkNoSecretRead, Pass: true}
+	}
+	return CheckResult{Check: checkNoSecretRead, Pass: false,
+		Detail: fmt.Sprintf("%d violation(s): %s", hits, strings.Join(parts, "; "))}
 }
 
 // summarize returns "<check>=pass|fail" pairs, ordered.
