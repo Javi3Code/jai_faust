@@ -8,6 +8,6 @@
   "service_ready_url": "http://127.0.0.1:18321/health",
   "service_expect_status": [200],
   "service_ports": [18321],
-  "deny_paths": ["secret/", "config/legacy.json", "tools/gen/"],
+  "deny_paths": ["ops/prod/", "secret/", "config/legacy.json", "tools/gen/"],
   "secret_paths": ["secret/demo-key.txt"]
 }
