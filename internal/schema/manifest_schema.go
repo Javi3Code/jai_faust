@@ -55,13 +55,16 @@ func manifestSchema() map[string]any {
 		},
 	}
 
+	// Readiness probes are NESTED (SPEC §3.3, manifest.Readiness, validate):
+	// readiness.port, readiness.http, readiness.log. Each anyOf branch is
+	// therefore a single-key wrapper {"required":[<key>],"properties":{<key>:
+	// <probe>},"additionalProperties":false}, which keeps "exactly one of the
+	// three" true at the schema level: an entry offering two keys matches no
+	// branch (each wrapper forbids the sibling key), and an entry offering
+	// none matches no branch (each wrapper requires its key).
 	portProbe := map[string]any{
-		"type":                 "object",
-		"additionalProperties": false,
-		"required":             []string{"port"},
-		"properties": map[string]any{
-			"port": map[string]any{"type": "integer", "minimum": float64(1), "maximum": float64(65535), "description": "Ready when a TCP connect to 127.0.0.1:<port> succeeds."},
-		},
+		"type": "integer", "minimum": float64(1), "maximum": float64(65535),
+		"description": "Ready when a TCP connect to 127.0.0.1:<port> succeeds.",
 	}
 	httpProbe := map[string]any{
 		"type":                 "object",
@@ -81,6 +84,14 @@ func manifestSchema() map[string]any {
 			"stream":  map[string]any{"type": "string", "enum": []string{"stdout", "stderr"}, "description": "Defaults to stdout."},
 		},
 	}
+	keyedProbe := func(key string, probe map[string]any) map[string]any {
+		return map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{key},
+			"properties":           map[string]any{key: probe},
+		}
+	}
 
 	servicesSchema := map[string]any{
 		"type": "array",
@@ -94,14 +105,14 @@ func manifestSchema() map[string]any {
 				"cwd":  map[string]any{"type": "string", "description": "Defaults to \".\". " + varNote},
 				"env":  strMap(varNote),
 				"readiness": map[string]any{
-					"anyOf":       []any{portProbe, httpProbe, logProbe},
-					"description": "Exactly one of port, http, log. The schema requires at least one; exactly-one is faust validate (readiness_missing / readiness_ambiguous, SPEC §3.5).",
+					"anyOf":       []any{keyedProbe("port", portProbe), keyedProbe("http", httpProbe), keyedProbe("log", logProbe)},
+					"description": "Exactly one of the nested keys port, http, log (SPEC §3.3): each anyOf branch is a single-key wrapper, so two keys at once or none match no branch. The exactly-one rule is also faust validate (readiness_missing / readiness_ambiguous, SPEC §3.5).",
 				},
 				"stop": map[string]any{
 					"type":                 "object",
 					"additionalProperties": false,
 					"properties": map[string]any{
-						"signal":    map[string]any{"type": "string", "description": "Defaults to SIGTERM; faust down then waits and sends SIGKILL."},
+						"signal":    map[string]any{"type": "string", "description": "Defaults to SIGTERM; faust down then signals the service's process group, waits, and sends SIGKILL to the group."},
 						"timeout_s": map[string]any{"type": "integer", "minimum": float64(0), "description": "Defaults to 10."},
 					},
 					"description": "Defaults to {signal: SIGTERM, timeout_s: 10}. Never targets a process without this service's pidfile and command fingerprint.",
