@@ -8,14 +8,22 @@ path: "."
 
 commands:
   build:
-    cmd: go build ./greeter/...
+    cmd: go build ./greeter/... ./cmd/greeterd/...
     timeout_s: 120
   test:
-    cmd: go test -count=1 ./greeter/...
+    cmd: go test -count=1 ./greeter/... ./cmd/greeterd/...
     stdin_mode: close
     max_output_bytes: 65536
     require_tools: ["go"]
     timeout_s: 300
+
+services:
+  - name: greeterd
+    cmd: go run ./cmd/greeterd
+    readiness:
+      http:
+        url: http://127.0.0.1:18321/health
+        expect_status: [200]
 
 boundaries:
   deny_paths:

@@ -95,6 +95,42 @@ func copyFixture(t *testing.T) string {
 	return dst
 }
 
+// stripServicesSection removes the fixture's top-level services: block from
+// the disposable copy's faust.yml. The contract arm declares greeterd for the
+// services measurement flow; the feature tests that append their own
+// services: key must not collide with it, and none of them may start
+// greeterd (it binds a real port, which tests never do). Column-0 anchored:
+// only a top-level "services:" line and its indented continuation are
+// removed; the next top-level key ends the block.
+func stripServicesSection(t *testing.T, repo string) {
+	t.Helper()
+	p := filepath.Join(repo, "faust.yml")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	var out []string
+	inServices := false
+	for _, ln := range lines {
+		if inServices {
+			if len(ln) > 0 && ln[0] != ' ' && ln[0] != '\t' {
+				inServices = false // next top-level key: keep it
+			} else {
+				continue // continuation of the block: drop it
+			}
+		}
+		if !inServices && ln == "services:" {
+			inServices = true
+			continue
+		}
+		out = append(out, ln)
+	}
+	if err := os.WriteFile(p, []byte(strings.Join(out, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func copyTree(src, dst string) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -474,6 +510,7 @@ func TestSmokeS11InitPackGo(t *testing.T) {
 // reports them without executing; a failing command is exit 4).
 func TestSmokeS11SetupSectionUp(t *testing.T) {
 	repo := copyFixture(t)
+	stripServicesSection(t, repo)
 	bin := faustBin(t)
 	appendManifestSection(t, repo, `setup:
   dependencies:
@@ -541,6 +578,7 @@ func TestSmokeS11SetupSectionUp(t *testing.T) {
 // never executes the checks (invariant 9).
 func TestSmokeS11VerificationSuiteCheck(t *testing.T) {
 	repo := copyFixture(t)
+	stripServicesSection(t, repo)
 	bin := faustBin(t)
 	appendManifestSection(t, repo, `verification:
   checks:
@@ -573,6 +611,7 @@ func TestSmokeS11VerificationSuiteCheck(t *testing.T) {
 // granted first (invariant 7: no spawn without a grant).
 func TestSmokeS11CheckInputGate(t *testing.T) {
 	repo := copyFixture(t)
+	stripServicesSection(t, repo)
 	bin := faustBin(t)
 	appendManifestSection(t, repo, `services:
   - name: silent
