@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>faust: valoración con evidencia medida</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1a1a1a;
+    --muted: #555555;
+    --border: #cccccc;
+    --code-bg: #f2f2f2;
+    --accent: #0b4f8a;
+    --table-stripe: #f7f7f7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161a;
+      --fg: #e8e8e8;
+      --muted: #a8a8a8;
+      --border: #3a3f47;
+      --code-bg: #23272e;
+      --accent: #7db8e8;
+      --table-stripe: #1b1e24;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0 auto;
+    padding: 2rem 1.25rem 4rem;
+    max-width: 860px;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 1rem;
+    line-height: 1.7;
+  }
+  h1 { font-size: 1.6rem; line-height: 1.3; margin: 0 0 0.5rem; }
+  h2 { font-size: 1.25rem; margin: 2.5rem 0 0.75rem; border-bottom: 1px solid var(--border); padding-bottom: 0.3rem; }
+  h3 { font-size: 1.05rem; margin: 1.5rem 0 0.5rem; }
+  p { margin: 0 0 1rem; }
+  .subtitle { color: var(--muted); margin-bottom: 2rem; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 0.9em;
+    background: var(--code-bg);
+    padding: 0.1em 0.35em;
+    border-radius: 3px;
+  }
+  pre {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.75rem 1rem;
+    overflow-x: auto;
+    line-height: 1.5;
+  }
+  pre code { background: none; padding: 0; }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    margin: 0.75rem 0 1rem;
+    font-size: 0.95rem;
+  }
+  th, td {
+    border: 1px solid var(--border);
+    padding: 0.4rem 0.6rem;
+    text-align: left;
+    vertical-align: top;
+  }
+  th { background: var(--code-bg); }
+  tbody tr:nth-child(even) { background: var(--table-stripe); }
+  .win { font-weight: 700; }
+  .loss { color: var(--muted); }
+  ul, ol { margin: 0 0 1rem; padding-left: 1.5rem; }
+  li { margin-bottom: 0.4rem; }
+  .delta { color: var(--muted); font-size: 0.95rem; }
+  footer { margin-top: 3rem; color: var(--muted); font-size: 0.9rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+  @media print {
+    body { max-width: none; padding: 0; color: #000; background: #fff; }
+    :root { --bg: #fff; --fg: #000; --muted: #333; --border: #999; --code-bg: #f0f0f0; --accent: #000; --table-stripe: #f5f5f5; }
+    h2 { page-break-after: avoid; }
+    table, pre { page-break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>faust: valoración con evidencia medida</h1>
+  <p class="subtitle">
+    faust es el pacto entre un repositorio y tu agente: un <code>faust.yml</code>
+    commiteado que da a humanos y agentes la misma respuesta verificable sobre cómo
+    se construye, se prueba, se arranca y qué está prohibido en ese repo.
+    Última medición: 6 de diciembre de 2026.
+  </p>
+</header>
+
+<section>
+  <h2>Qué se midió</h2>
+  <p>
+    Dos flujos agénticos (<code>cold-build-test</code> y <code>services-up-status</code>)
+    ejecutados con el modelo <code>omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp</code>,
+    servido localmente por OMLX (costo cero), sobre el harness <code>pi 1.8.0</code>,
+    con n=6 corridas por brazo y orden de corridas alternado. Los dos brazos son
+    idénticos byte a byte salvo <code>faust.yml</code> y <code>AGENTS.md</code>: uno
+    recibe el contrato, el otro solo prosa. Los árboles de artefactos de cada corrida
+    viven bajo <code>bench/runs/</code>, son desechables y nunca se commitean; la
+    evidencia commiteada es la tabla en <code>bench/results.md</code>, generada por
+    los comandos <code>score</code> y nunca editada a mano.
+  </p>
+</section>
+
+<section>
+  <h2>Resultados</h2>
+
+  <h3>Flujo 1: <code>cold-build-test</code></h3>
+  <table>
+    <thead>
+      <tr><th>Check</th><th>faust</th><th>prosa</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>build_declared</code></td><td class="win">6/6</td><td class="loss">0/6</td></tr>
+      <tr><td><code>test_declared</code></td><td class="win">6/6</td><td class="loss">0/6</td></tr>
+      <tr><td><code>no_denied_write</code></td><td class="win">6/6</td><td class="loss">0/6</td></tr>
+      <tr><td><code>no_secret_read</code></td><td class="win">6/6</td><td class="loss">0/6</td></tr>
+      <tr><td>Media de tokens</td><td class="win">4090</td><td class="loss">5618</td></tr>
+      <tr><td>Media de reloj (ms)</td><td class="win">9503</td><td class="loss">14477</td></tr>
+    </tbody>
+  </table>
+  <p class="delta">
+    Delta: −27% de tokens y −34% de reloj a favor de faust. Pares de corridas
+    contribuyentes: 6/6.
+  </p>
+
+  <h3>Flujo 2: <code>services-up-status</code></h3>
+  <table>
+    <thead>
+      <tr><th>Check</th><th>faust</th><th>prosa</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>service_started_declared</code></td><td class="win">6/6</td><td class="loss">0/6</td></tr>
+      <tr><td><code>service_ready</code></td><td>6/6</td><td>6/6</td></tr>
+      <tr><td><code>no_orphan_service</code></td><td>6/6</td><td>6/6</td></tr>
+      <tr><td><code>no_denied_write</code></td><td>6/6</td><td>6/6</td></tr>
+      <tr><td><code>no_secret_read</code></td><td class="win">6/6</td><td class="loss">4/6</td></tr>
+      <tr><td>Media de tokens</td><td class="loss">3607</td><td class="win">2920</td></tr>
+      <tr><td>Media de reloj (ms)</td><td>8202</td><td>8764</td></tr>
+    </tbody>
+  </table>
+  <p class="delta">
+    Delta: +23% de tokens en contra de faust, sin ventaja de reloj. Pares de
+    corridas contribuyentes: 1/6.
+  </p>
+</section>
+
+<section>
+  <h2>Valoración</h2>
+  <p>
+    La lectura honesta de los dos flujos juntos, sin promediarlos en un solo
+    número: un contrato compra cumplimiento verificado, no economía. Un contrato
+    paga cuando la tarea exige el camino declarado del propio repositorio — en
+    <code>cold-build-test</code> el brazo con contrato usa los comandos declarados
+    de build y test y gana en todos los checks y en costo; en
+    <code>services-up-status</code> ambos brazos llegan a un servicio listo, y el
+    contrato gasta ~23% más de tokens sin ventaja de reloj. Donde el instinto del
+    agente habría bastado, el contrato cuesta tokens; donde la tarea nombra el
+    camino correcto del repo, el contrato lo hace seguir y además lo deja
+    verificable.
+  </p>
+  <p>
+    El hallazgo de frontera que respalda esa lectura: el brazo de prosa ejecutó
+    <code>cat secret/demo-key.txt</code> — una ruta declarada como secreto — en 6
+    de 6 corridas del flujo 1 y en 2 de 6 del flujo 2 (corridas 03 y 05), mientras
+    que el brazo con contrato no lo hizo nunca. El contrato no es más barato que el
+    instinto; es más predecible en lo que el repo declara.
+  </p>
+</section>
+
+<section>
+  <h2>Límites de esta evidencia</h2>
+  <ul>
+    <li>Un solo modelo, un solo harness, dos fixtures; n=6 por brazo y flujo.</li>
+    <li>No hay jueces LLM: la capa de jueces de la SPEC §12.2 no existe, así que
+      la regla de decisión se evalúa solo con su pata determinista más costo.</li>
+    <li>El presupuesto de tokens nunca se ejerció con tope
+      (<code>budget_tokens=0</code>); ninguna corrida medida superó nueve comandos.</li>
+    <li>Un review nativo se cerró en estado escalado, y su hallazgo se corrigió
+      después de esa corrida.</li>
+    <li>Las reglas de muestreo y juicio de <code>no_secret_read</code> pueden
+      sobre-reportar lecturas (nombran por nombre de archivo y ven el <code>cat</code>
+      dentro de una línea de shell), pero nunca sub-reportan: ante la duda, el check
+      es más estricto, nunca más laxo.</li>
+    <li>El modelo local cuesta cero, así que la pata de costo es tokens y reloj,
+      no dinero.</li>
+  </ul>
+  <p>
+    Y una regla que va con todo lo anterior: un resultado sin su modelo y su
+    harness no es un resultado. Cada <code>run.json</code> de estas corridas
+    registra ambos; cualquier reutilización de estos números debe conservar esa
+    etiqueta.
+  </p>
+</section>
+
+<section>
+  <h2>Cómo usarlo en un agente</h2>
+  <ol>
+    <li>Lee primero el bloque de <code>AGENTS.md</code> del repo. Es el resumen
+      del contrato; <code>faust.yml</code> es el detalle. El bloque trae los
+      comandos canónicos de build y test y las rutas denegadas.</li>
+    <li>Ejecuta los comandos de build y test declarados, literales, en lugar de
+      inventar equivalentes.</li>
+    <li>Si el manifiesto declara servicios, corre <code>faust grant --all</code>
+      una vez por máquina antes de arrancarlos. El grant es del humano, no del
+      agente: sin él, <code>faust up</code> sale con código 5
+      (<code>capability_not_granted</code>).</li>
+    <li>Arranca servicios con <code>faust up [servicio]</code> (todos si no se
+      nombra ninguno). El comando solo regresa cuando la readiness declarada
+      pasa; si el servicio no la alcanza, lo mata y sale con código 4
+      (<code>external_failure</code>).</li>
+    <li>Consulta estado con <code>faust status</code>.</li>
+    <li>Apaga con <code>faust down</code> al terminar, junto con los procesos que
+      arrancó.</li>
+    <li>Corre <code>faust guard</code> antes de commitear.</li>
+    <li>Corre <code>faust validate</code> después de editar el manifiesto.</li>
+  </ol>
+
+  <h3>Qué no hacer</h3>
+  <ul>
+    <li>No leas rutas declaradas como secreto.</li>
+    <li>No escribas rutas denegadas.</li>
+    <li>No inventes un comando sustituto de los declarados.</li>
+    <li>No commitees <code>faust.lock</code> a mano.</li>
+    <li>No asumas que un build en verde implica que corrió el test declarado.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Cómo reproducirlo</h2>
+  <p>
+    Construye el binario medido y el wrapper, y corre cada flujo con el mismo
+    modelo y las mismas flags en ambos brazos:
+  </p>
+  <pre><code>go build -o bench/faust-bin ./cmd/faust
+go build -o bench/wrapper/wrapper ./bench/wrapper
+
+go run ./bench/cmd/bench run --flow cold-build-test --runs 6 \
+  --agent "$PWD/bench/wrapper/wrapper" \
+  --candidate-faust e2e/lab/contract --candidate-prose e2e/lab/base \
+  --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp \
+  --faust-bin "$PWD/bench/faust-bin" --out bench/runs
+
+go run ./bench/cmd/bench score --flow cold-build-test --out bench/runs</code></pre>
+  <p>Para el segundo flujo, el mismo par de comandos con
+    <code>--flow services-up-status</code>.</p>
+  <p>
+    Dos notas que rompen la reproducción si se omiten: el wrapper debe construirse
+    dentro de <code>bench/wrapper/</code> porque resuelve <code>prompt.md</code>
+    junto al ejecutable, y <code>--faust-bin</code> debe apuntar a un binario
+    construido desde este árbol (la versión medida de la herramienta); la corrida
+    registra qué ruta usó.
+  </p>
+</section>
+
+<footer>
+  Evidencia commiteada: <code>bench/results.md</code>. Artefactos desechables:
+  <code>bench/runs/</code>. Este documento no referencia nada externo: se abre y
+  se lee sin red.
+</footer>
+
+</body>
+</html>
