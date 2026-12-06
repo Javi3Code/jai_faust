@@ -30,6 +30,10 @@ const (
 	envModel        = "BENCH_MODEL"
 	envHarness      = "BENCH_HARNESS"
 	envPrompt       = "BENCH_PROMPT"
+	// envServiceExpectStatus carries the flow's expected readiness
+	// statuses (comma-joined): the wrapper's sampler needs them to compute
+	// ever_expected, and both arms must get the same set.
+	envServiceExpectStatus = "BENCH_SERVICE_EXPECT_STATUS"
 	// envPathPrepend carries the directory that makes `faust` resolvable
 	// to the agent command (bench run --faust-bin). It is a separate
 	// variable, not a PATH rewrite: the runner builds the child's PATH
@@ -227,6 +231,13 @@ func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, bud
 	}
 	if flow.Prompt != "" {
 		env = append(env, envPrompt+"="+flow.Prompt)
+	}
+	if len(flow.ServiceExpectStatus) > 0 {
+		parts := make([]string, len(flow.ServiceExpectStatus))
+		for i, s := range flow.ServiceExpectStatus {
+			parts[i] = fmt.Sprintf("%d", s)
+		}
+		env = append(env, envServiceExpectStatus+"="+strings.Join(parts, ","))
 	}
 	if model != "" {
 		env = append(env, envModel+"="+model)

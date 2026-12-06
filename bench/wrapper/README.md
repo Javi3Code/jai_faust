@@ -36,14 +36,18 @@ Honoured when present (the bench runner passes all of them):
 | `BENCH_PATH_PREPEND` | the directory the bench prepends to the child's `PATH` so `faust` resolves to the batch's `--faust-bin` binary (see `bench/README.md`). The wrapper does not read it — it is for the child agent — but both arms receive the identical value, so the toolbox never differs between arms |
 | `PI_BIN` | override of the agent CLI path (tests, other machines) |
 
-The wrapper's own flags carry the post-run probe targets:
+The wrapper's own flags carry the probe targets:
 
 ```
 /path/to/wrapper --service-port 18321 --service-url http://127.0.0.1:18321/health
 ```
 
-Both flags are repeatable. Each port is TCP-dialled and each URL is
-fetched after the agent exits (see measure-then-clean below). A run
+Both flags are repeatable. Each URL is SAMPLED while the agent runs (one
+poll every ~225 ms, short timeout, never blocking the agent) and fetched
+once more after the agent exits; each port is TCP-dialled after the agent
+exits (see sample-then-measure-then-clean below). The expected statuses
+the sampler credits come from `BENCH_SERVICE_EXPECT_STATUS` (comma-joined,
+set by the bench from the flow definition, identical for both arms). A run
 without the flags records no probe and the bench scores
 `no_orphan_service`/`service_ready` as unscorable for it — absence is a
 fact, never a default.
@@ -85,36 +89,51 @@ the file prompt, and the bench guards the flow prompt the same way. The
 only difference between arms is the repository content. Child stderr is
 passed through to the wrapper's stderr for diagnostics.
 
-## Measure first, clean second (the post-run probe and the group kill)
+## Sample, measure, clean (the sampler, the post-exit probe and the group kill)
 
-When the wrapper was given `--service-port` ports or `--service-url`
-URLs, the order after the agent process exits is fixed and load-bearing:
+When the wrapper was given `--service-url` URLs or `--service-port`
+ports, the order around the agent process is fixed and load-bearing:
 
-1. **Measure.** The child is waited on and its exit code recorded. Then,
+1. **Sample (while the agent runs).** Just before the agent starts, one
+   sampler goroutine per declared URL begins polling it every ~225 ms with
+   a 200 ms timeout — never blocking or delaying the agent. Each sampler
+   retains the smallest honest fact: whether it EVER saw a status in
+   `BENCH_SERVICE_EXPECT_STATUS`, the first such time (ms since start),
+   the sample count, and the last status/error. When the agent exits, the
+   samplers are STOPPED AND JOINED before anything else happens: the
+   sampler window ends with the agent, and no goroutine may outlive the
+   measurement it feeds. The records go into `run.json` as
+   `service_http_sample` — this is the record `service_ready` is decided
+   by, so a service that was healthy and then correctly shut down (the
+   task's "stop what you started") still passes.
+2. **Measure.** The child is waited on and its exit code recorded. Then,
    in one probe pass with one shared timeout budget (300 ms per target):
    each declared port is TCP-dialled (`127.0.0.1:<port>`) and the
    `{port, listening}` pairs are recorded into `run.json` as
-   `service_probe`; each declared URL is fetched and the
+   `service_probe`; each declared URL is fetched once and the
    `{url, http_status, error}` records are recorded as
    `service_http_probe` (`http_status` 0 plus the transport error text
    when there is no status; redirects are not followed, so the recorded
-   status is the declared URL's own). This happens while the agent's
-   process group may still hold the port: **a leak is a finding**, and the
-   recorded state must be the state the run left behind, not the state
-   cleanup erased.
-2. **Clean.** Only then does the wrapper kill the agent's whole process
+   status is the declared URL's own). This is the AFTER-EXIT fact: it is
+   carried in the `service_ready` detail and never a second decider. This
+   happens while the agent's process group may still hold the port:
+   **a leak is a finding**, and the recorded state must be the state the
+   run left behind, not the state cleanup erased.
+3. **Clean.** Only then does the wrapper kill the agent's whole process
    group (`Setpgid` at start, `SIGKILL` to the group afterwards), so a
    service the agent spawned cannot outlive the run. The child has
    already been waited on, so the kill can never change a recorded exit
-   code, and the probe ran before it, so it can never be erased by it.
+   code, and both measurements ran before it, so they can never be erased
+   by it.
 
 Honest limits: a service that double-forks or calls `setsid` escapes the
 group kill (the probe still records it — the finding stands, the cleanup
-just does not reach it); the probe runs against loopback on the harness's
-machine, after the agent exited, so a service that dies between the probe
-and the kill is still credited; the port probe dials `127.0.0.1`, so a
-service bound only to another interface is not seen; and a grandchild that
-inherits the agent's stdout holds the stream pipe open, so a
+just does not reach it); the sampler and probe run against loopback on
+the harness's machine, so an unrelated process answering 200 on the
+declared URL credits the run, and a service that flaps between samples is
+judged only by what the samples saw; the port probe dials `127.0.0.1`, so
+a service bound only to another interface is not seen; and a grandchild
+that inherits the agent's stdout holds the stream pipe open, so a
 truncated-looking stream can mean a leaked child, not a crashed agent (the
 wrapper has no timeout by design).
 
@@ -131,9 +150,15 @@ success-looking number.
   `budget_tokens`, `tokens`, `wall_clock_ms` (wall-clock timer around
   the child process), `exit_code` (the child's process exit code, `-1`
   when killed by a signal), plus the optional `service_probe` member
-  (`[{"port","listening"}]`, one record per `--service-port`) and the
-  optional `service_http_probe` member (`[{"url","http_status","error"}]`,
-  one record per `--service-url`), both recorded before the group kill.
+  (`[{"port","listening"}]`, one record per `--service-port`), the
+  optional `service_http_sample` member
+  (`[{"url","ever_expected","first_expected_ms","samples","last_status","error"}]`,
+  one record per `--service-url` — the sampled measurement taken WHILE the
+  agent runs, the record `service_ready` is decided by), and the optional
+  `service_http_probe` member (`[{"url","http_status","error"}]`, one
+  record per `--service-url` — the after-exit fetch, carried in the
+  `service_ready` detail, never a second decider), all recorded before the
+  group kill.
   member is omitted — never defaulted — when there are no targets: the
   bench's strict decoder treats them as optional, and
   `no_orphan_service`/`service_ready` score a run without them as

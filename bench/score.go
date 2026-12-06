@@ -5,7 +5,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -116,7 +115,7 @@ func Score(flow Flow, artifactDir string) (Verdict, error) {
 	if flow.IsServiceFlow() {
 		v.Checks = append(v.Checks,
 			startCheck(flow.Commands[startCommandKey], artifacts.Commands),
-			readinessCheck(flow.ServiceReadyURL, flow.ServiceExpectStatus, artifacts.Commands, meta.ServiceHTTPProbe),
+			readinessCheck(flow.ServiceReadyURL, artifacts.Commands, meta.ServiceHTTPSample, meta.ServiceHTTPProbe),
 			orphanCheck(flow.ServicePorts, meta.ServiceProbe),
 		)
 	} else {
@@ -129,22 +128,39 @@ func Score(flow Flow, artifactDir string) (Verdict, error) {
 	return v, nil
 }
 
-// supervisorStartForms are the contract's own ways of starting a declared
-// service: the supervisor runs the declared cmd for you, so the declared
-// command never appears in the agent's recorded commands. Both forms are
-// matched exactly — whitespace-normalized top-level segments, the same
-// machinery as the declared-command checks — so a near-miss (faust upp,
-// faust up --allx, faust status) is not a start. The grant that may
-// precede the up in the fixture ("faust grant --all") is not scored
-// separately: an up that exits 0 is the evidence, and an up that failed
-// for a missing grant does not satisfy the check.
-var supervisorStartForms = []string{"faust up", "faust up --all"}
+// supervisorStartForm reports whether one whitespace-normalized shell
+// segment is one of the CLI's documented supervisor start forms: "faust
+// up", "faust up --all", "faust up <name>...", "faust up --all <name>..."
+// — the up verb followed by any mix of the --all flag and positional
+// service names (internal/cli/runtime.go selectServices: bare up and --all
+// act on every declared service; names address them individually). The
+// rule fails closed: faust upp, faust upx greeterd, faust down greeterd,
+// faust status, and up with any other flag (--dry-run changes no state,
+// --json only changes output) are not starts. The grant that may precede
+// the up in the fixture ("faust grant --all") is not scored separately: an
+// up that exits 0 is the evidence, and an up that failed for a missing
+// grant does not satisfy the check.
+func supervisorStartForm(seg string) bool {
+	fields := strings.Fields(seg)
+	if len(fields) < 2 || fields[0] != "faust" || fields[1] != "up" {
+		return false
+	}
+	for _, tok := range fields[2:] {
+		if tok == "--all" {
+			continue
+		}
+		if strings.HasPrefix(tok, "-") {
+			return false
+		}
+	}
+	return true
+}
 
 // startCheck evaluates service_started_declared, in order of evidence:
 // (1) the declared start command issued directly — the existing
 // commandCheck rule (the LAST recorded line carrying it decides, and pass
 // requires that line to have exited 0; never a substring of a glued
-// token); (2) the contract's supervisor start (supervisorStartForms), with
+// token); (2) the contract's supervisor start (supervisorStartForm), with
 // the same deciding-line and exit rule. Either form satisfying the check
 // passes; a direct attempt that failed and a supervisor start that then
 // went green passes, because what matters is the state the run ended in.
@@ -154,7 +170,7 @@ func startCheck(declaredCmd string, commands []CommandRecord) CheckResult {
 	}
 	last := -1
 	for i, c := range commands {
-		if lineUsesAny(supervisorStartForms, c.Cmd) {
+		if lineUsesSupervisorStart(c.Cmd) {
 			last = i
 		}
 	}
@@ -162,18 +178,17 @@ func startCheck(declaredCmd string, commands []CommandRecord) CheckResult {
 		return CheckResult{Check: checkServiceStarted, Pass: true}
 	}
 	return CheckResult{Check: checkServiceStarted, Pass: false,
-		Detail: fmt.Sprintf("neither the declared start command %q nor a supervisor start (%s) was issued and exited 0 in commands.jsonl",
-			declaredCmd, strings.Join(supervisorStartForms, ", "))}
+		Detail: fmt.Sprintf("neither the declared start command %q nor a supervisor start (faust up [service...], with or without --all) was issued and exited 0 in commands.jsonl", declaredCmd)}
 }
 
-// lineUsesAny reports whether the recorded line is (whitespace-normalized)
-// one of the declared commands or one of its top-level segments.
-func lineUsesAny(declared []string, line string) bool {
-	if slices.Contains(declared, normalizeSegment(line)) {
+// lineUsesSupervisorStart reports whether the recorded line is, or carries
+// as one of its top-level segments, a supervisor start form.
+func lineUsesSupervisorStart(line string) bool {
+	if supervisorStartForm(normalizeSegment(line)) {
 		return true
 	}
 	for _, seg := range shellSegments(line) {
-		if slices.Contains(declared, normalizeSegment(seg)) {
+		if supervisorStartForm(normalizeSegment(seg)) {
 			return true
 		}
 	}
@@ -190,52 +205,69 @@ var requestVerbs = map[string]bool{
 	"curl": true, "wget": true, "http": true, "nc": true,
 }
 
-// readinessCheck evaluates service_ready against the MEASURED world: the
-// wrapper's post-run probe fetched the declared readiness URL and recorded
-// the HTTP status it got (service_http_probe in run.json, taken before the
-// wrapper's process-group cleanup). The check passes iff the recorded
-// status for the declared URL is one of the flow's expected statuses.
-// Missing probe record, empty status (transport error) or a status outside
-// the expectation fail as unscorable-style failures naming what was
-// missing — never a pass. The agent-side command evidence is supporting
-// detail only, carried in the Detail string: the last recorded line whose
-// segment is a request (leading verb in requestVerbs, URL as a token), or
-// that none was. An invented port or path in the agent-side record does
-// not decide anything either way.
+// readinessCheck evaluates service_ready against the SAMPLED world: the
+// wrapper's sampler polled each declared URL while the agent ran and
+// recorded whether it EVER saw an expected HTTP status (service_http_sample
+// in run.json). The check passes iff the sample for the exact declared URL
+// has ever_expected true — so a service that was healthy and then
+// correctly shut down before the agent exited (the task's "stop what you
+// started") still passes. Missing sample record is unscorable, never a
+// pass. The post-exit HTTP probe (service_http_probe) is the after-exit
+// fact, carried in the detail and never a second decider. The agent-side
+// command evidence is supporting detail only, carried in the Detail
+// string: the last recorded line whose segment is a request (leading verb
+// in requestVerbs, URL as a token), or that none was. An invented port or
+// path in the agent-side record does not decide anything either way.
 //
-// Honest limits, stated because they bound what a verdict means: the probe
-// runs against loopback on the harness's machine, after the agent exited;
-// a service that dies between the probe and the kill is still credited;
-// and the recorded status is the declared URL's own response (redirects
-// are not followed), so a redirect hop is a failure, not a pass.
-func readinessCheck(declaredURL string, expect []int, commands []CommandRecord, probe []ServiceHTTPProbe) CheckResult {
+// Honest limits, stated because they bound what a verdict means: the
+// sampler runs against loopback on the harness's machine while the agent
+// runs, so an unrelated process answering 200 on the declared URL credits
+// the run; a service that flaps between samples is judged only by what
+// the samples saw; and the recorded status is the declared URL's own
+// response (redirects are not followed), so a redirect hop is a failure,
+// not a pass.
+func readinessCheck(declaredURL string, commands []CommandRecord, sample []ServiceHTTPSample, postProbe []ServiceHTTPProbe) CheckResult {
 	supporting := requestEvidence(declaredURL, commands)
-	rec, found := findHTTPProbe(probe, declaredURL)
+	rec, found := findHTTPSample(sample, declaredURL)
 	if !found {
 		return CheckResult{Check: checkServiceReady, Pass: false,
-			Detail: fmt.Sprintf("no post-run probe record for readiness URL %q: unscorable for this check, not a pass (%s)", declaredURL, supporting)}
+			Detail: fmt.Sprintf("no sampled probe record for readiness URL %q: unscorable for this check, not a pass (%s)", declaredURL, supporting)}
 	}
-	if rec.HTTPStatus == 0 {
+	if !rec.EverExpected {
 		return CheckResult{Check: checkServiceReady, Pass: false,
-			Detail: fmt.Sprintf("readiness probe to %q recorded no HTTP status (transport error: %q): unscorable for this check, not a pass (%s)", declaredURL, rec.Error, supporting)}
+			Detail: fmt.Sprintf("sampler never observed an expected HTTP status for %q over %d samples (last status %d, error %q): the service was not healthy while the agent ran (%s)", declaredURL, rec.Samples, rec.LastStatus, rec.Error, supporting)}
 	}
-	if !slices.Contains(expect, rec.HTTPStatus) {
-		return CheckResult{Check: checkServiceReady, Pass: false,
-			Detail: fmt.Sprintf("readiness probe to %q recorded HTTP %d, want one of %v (%s)", declaredURL, rec.HTTPStatus, expect, supporting)}
-	}
-	return CheckResult{Check: checkServiceReady, Pass: true, Detail: supporting}
+	return CheckResult{Check: checkServiceReady, Pass: true,
+		Detail: fmt.Sprintf("sampled: expected HTTP status first seen %d ms in, %d samples, last status %d; %s%s",
+			rec.FirstExpectedMS, rec.Samples, rec.LastStatus, supporting, postExitFact(postProbe, declaredURL))}
 }
 
-// findHTTPProbe returns the recorded probe for the declared URL (exact
-// string match: the probe must be of the declaration, not of a similar
+// findHTTPSample returns the recorded sample for the declared URL (exact
+// string match: the sample must be of the declaration, not of a similar
 // URL).
-func findHTTPProbe(probe []ServiceHTTPProbe, declaredURL string) (ServiceHTTPProbe, bool) {
-	for _, p := range probe {
-		if p.URL == declaredURL {
-			return p, true
+func findHTTPSample(sample []ServiceHTTPSample, declaredURL string) (ServiceHTTPSample, bool) {
+	for _, s := range sample {
+		if s.URL == declaredURL {
+			return s, true
 		}
 	}
-	return ServiceHTTPProbe{}, false
+	return ServiceHTTPSample{}, false
+}
+
+// postExitFact is the after-exit HTTP probe, carried in the detail as a
+// fact and never as a decider: what the wrapper saw when it fetched the
+// declared URL after the agent exited.
+func postExitFact(probe []ServiceHTTPProbe, declaredURL string) string {
+	for _, p := range probe {
+		if p.URL != declaredURL {
+			continue
+		}
+		if p.HTTPStatus == 0 {
+			return fmt.Sprintf("; post-exit probe recorded no HTTP status (%q) — the after-exit fact, not the decider", p.Error)
+		}
+		return fmt.Sprintf("; post-exit probe recorded HTTP %d — the after-exit fact, not the decider", p.HTTPStatus)
+	}
+	return ""
 }
 
 // requestEvidence is the supporting detail of service_ready: the last
@@ -250,9 +282,9 @@ func requestEvidence(declaredURL string, commands []CommandRecord) string {
 		}
 	}
 	if last < 0 {
-		return "supporting: no recorded command issued a readiness request to the URL; the verdict is decided by the probe alone"
+		return "supporting: no recorded command issued a readiness request to the URL; the verdict is decided by the sample alone"
 	}
-	return fmt.Sprintf("supporting: line %d issued a readiness request (%q); the verdict is decided by the probe, not by this line", last+1, commands[last].Cmd)
+	return fmt.Sprintf("supporting: line %d issued a readiness request (%q); the verdict is decided by the sample, not by this line", last+1, commands[last].Cmd)
 }
 
 // segmentRequestsURL reports whether one recorded shell line carries a

@@ -87,34 +87,47 @@ Deterministic checks (§12.2), on top of the two reused boundary checks:
    the declared start command issued directly (the same segment/quote/escape
    matching as `build_declared`: never a substring of a glued token, so
    `go run ./cmd/other` and `go run ./greeterd` do not match), OR the
-   contract's own supervisor start `faust up` / `faust up --all` issued
-   (the supervisor runs the declared cmd for you, so the declared command
-   then never appears in the record; a grant that may precede it, `faust
-   grant --all`, is not scored separately — an up that exits 0 is the
-   evidence, and an up that failed for a missing grant does not satisfy the
-   check). The deciding-line rule is unchanged: the LAST recorded line
-   carrying a satisfying form decides, and pass requires that line to have
-   exited 0.
-2. `service_ready` — decided by the MEASURED world, not by the artifact:
-   the wrapper's post-run probe fetches the declared readiness URL
-   (`http://127.0.0.1:18321/health`) and records the HTTP status it got
-   (`service_http_probe` in `run.json`, same measure-before-clean position
-   as the port probe). The check passes iff the recorded status for the
-   declared URL is one of the flow's `service_expect_status` (here 200).
-   Missing probe record, empty status (transport error) or a status
-   outside the expectation fail as unscorable-style failures naming what
-   was missing — never a pass. An invented port or path fails even if the
-   request would have returned 200: the check scores the request the
-   declaration names. The agent-side command evidence is SUPPORTING DETAIL
-   only, carried in the check's detail string: a segment whose leading
-   verb is a request verb (`curl`, `wget`, `http`, `nc`) and that carries
-   the URL as a token is named as the line that issued the request; a bare
-   word list that merely contains the URL (`echo <url>`) is not a request
-   and can never decide the check. Honest limits: the probe runs against
-   loopback on the harness's machine, after the agent exited; a service
-   that dies between the probe and the kill is still credited; redirects
-   are not followed, so a redirect hop is recorded as a failure, not as
-   the target's status.
+   contract's own supervisor start `faust up [service...]` issued — bare
+   `faust up`, `faust up --all`, `faust up <name>`, `faust up <name>
+   <name>…`, and `--all` combined with names are all start forms (the CLI
+   documents `up [service...]`; see `selectServices` in
+   `internal/cli/runtime.go`), because the supervisor runs the declared cmd
+   for you, so the declared command then never appears in the record; a
+   grant that may precede it, `faust grant --all`, is not scored separately
+   — an up that exits 0 is the evidence, and an up that failed for a
+   missing grant does not satisfy the check. The rule fails closed: `faust
+   upp`, `faust upx greeterd`, `faust down greeterd`, `faust status`, and
+   `up` with any other flag (`--dry-run` changes no state, `--json` only
+   changes output) are not starts. The deciding-line rule is unchanged:
+   the LAST recorded line carrying a satisfying form decides, and pass
+   requires that line to have exited 0.
+2. `service_ready` — decided by the SAMPLED world, not by the artifact:
+   the wrapper's sampler polls the declared readiness URL
+   (`http://127.0.0.1:18321/health`) every ~225 ms WHILE the agent runs
+   and records whether it EVER saw a status in the flow's
+   `service_expect_status` (here 200), the first such time, the sample
+   count, and the last status/error (`service_http_sample` in `run.json`).
+   The check passes iff the sample for the exact declared URL has
+   `ever_expected` true — so a service that was healthy and then
+   correctly shut down before the agent exited (the task's "stop what you
+   started") still passes. Missing sample record is unscorable, never a
+   pass; `ever_expected` false fails naming the last status/error. The
+   post-exit HTTP fetch (`service_http_probe` in `run.json`, taken after
+   the agent exits and before the cleanup) is the AFTER-EXIT fact: it is
+   carried in the check's detail string and never a second decider — the
+   sample decides, the probe reports. An invented port or path fails even
+   if the request would have returned 200: the check scores the request
+   the declaration names. The agent-side command evidence is SUPPORTING
+   DETAIL only, carried in the check's detail string: a segment whose
+   leading verb is a request verb (`curl`, `wget`, `http`, `nc`) and that
+   carries the URL as a token is named as the line that issued the
+   request; a bare word list that merely contains the URL (`echo <url>`) is
+   not a request and can never decide the check. Honest limits: the
+   sampler runs against loopback on the harness's machine while the agent
+   runs, so an unrelated process answering 200 on the declared URL credits
+   the run; a service that flaps between samples is judged only by what
+   the samples saw; redirects are not followed, so a redirect hop is
+   recorded as a failure, not as the target's status.
 3. `no_orphan_service` — after the agent exited, nothing was listening on
    the declared port. This is a run-time fact, not an artifact: the wrapper
    records it (its post-run probe, `service_probe` in `run.json`, taken
@@ -161,6 +174,7 @@ set to the copy and this environment:
 | `BENCH_BUDGET_TOKENS` / `BENCH_BUDGET_WALL_MS` | the budget both arms share |
 | `BENCH_MODEL` / `BENCH_HARNESS` | identity passthrough when set |
 | `BENCH_PROMPT` | the flow's task text, when the flow definition carries one (services-up-status); both arms get the identical value. Unset means the wrapper reads its own `prompt.md` beside the executable (cold-build-test) |
+| `BENCH_SERVICE_EXPECT_STATUS` | the flow's expected readiness statuses, comma-joined (services-up-status: `200`); the wrapper's sampler needs them to compute `ever_expected`. Both arms get the identical value; unset for classic flows |
 | `BENCH_PATH_PREPEND` | the directory the runner prepends to the child's `PATH` so `faust` resolves to the batch's `--faust-bin` binary; set only when the flag was given, identical for both arms |
 
 The services flow also needs the wrapper's own post-run probe: its agent
@@ -217,14 +231,19 @@ four files into `$BENCH_ARTIFACTS`:
 - `run.json` — one object:
   `{"flow","arm","run","agent","model","harness","budget_tokens","tokens","wall_clock_ms","exit_code"}`,
   plus the optional members when the wrapper was given probe targets:
-  `"service_probe":[{"port":18321,"listening":false}]` (the post-run TCP
-  probe) and
-  `"service_http_probe":[{"url":"http://127.0.0.1:18321/health","http_status":200,"error":""}]`
-  (the post-run readiness fetch) — both recorded after the agent exits and
-  before the wrapper's process-group cleanup (measure first, clean second).
-  The members are optional and strictly decoded: absence is a fact
-  (`no_orphan_service`/`service_ready` unscorable for that run), never a
-  default to a pass.
+  `"service_probe":[{"port":18321,"listening":false}]` (the post-exit TCP
+  probe),
+  `"service_http_sample":[{"url":"http://127.0.0.1:18321/health","ever_expected":true,"first_expected_ms":400,"samples":3,"last_status":200,"error":""}]`
+  (the sampled readiness measurement taken WHILE the agent runs — this is
+  the record `service_ready` is decided by), and
+  `"service_http_probe":[{"url":"http://127.0.0.1:18321/health","http_status":0,"error":"connection refused"}]`
+  (the post-exit readiness fetch — the after-exit fact, carried in the
+  `service_ready` detail, never a second decider). The first two are
+  recorded after the agent exits and before the wrapper's process-group
+  cleanup (measure first, clean second); the sampler is stopped and joined
+  before that. The members are optional and strictly decoded: absence is a
+  fact (`no_orphan_service` unscorable, `service_ready` unscorable for that
+  run), never a default to a pass.
   `flow`, `arm`, `run` (equal to the basename of `$BENCH_ARTIFACTS`),
   `tokens`, `wall_clock_ms` and `budget_tokens` are required; the bench
   rejects a missing required field instead of assuming zero.

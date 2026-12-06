@@ -43,6 +43,14 @@ func metaJSON(meta RunMeta, omitTokens, omitWall bool) string {
 		}
 		pairs = append(pairs, `"service_http_probe":[`+strings.Join(probes, ",")+"]")
 	}
+	if len(meta.ServiceHTTPSample) > 0 {
+		var samples []string
+		for _, s := range meta.ServiceHTTPSample {
+			samples = append(samples, fmt.Sprintf(`{"url":%q,"ever_expected":%v,"first_expected_ms":%d,"samples":%d,"last_status":%d,"error":%q}`,
+				s.URL, s.EverExpected, s.FirstExpectedMS, s.Samples, s.LastStatus, s.Error))
+		}
+		pairs = append(pairs, `"service_http_sample":[`+strings.Join(samples, ",")+"]")
+	}
 	return "{" + strings.Join(pairs, ",") + "}"
 }
 
@@ -728,16 +736,25 @@ func TestScoreServicesStartCommand(t *testing.T) {
 		{name: "a wider ./... run is not the declared start", comms: []CommandRecord{{Cmd: "go run ./...", Exit: 0}}, wantPass: false},
 		{name: "red attempt then green start passes", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 1}, {Cmd: "go run ./cmd/greeterd", Exit: 0}}, wantPass: true},
 		{name: "green start then red attempt fails", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 0}, {Cmd: "go run ./cmd/greeterd", Exit: 1}}, wantPass: false},
-		// Form 2: the contract's supervisor start.
+		// Form 2: the contract's supervisor start. The CLI documents
+		// "up [service...]" (internal/cli/runtime.go selectServices): bare
+		// up, --all, positional names, and --all with names are all start
+		// forms; anything else (upp, upx, down, --dry-run) is not.
 		{name: "faust up satisfies the start", comms: []CommandRecord{{Cmd: "faust up", Exit: 0}}, wantPass: true},
 		{name: "faust up --all satisfies the start", comms: []CommandRecord{{Cmd: "faust up --all", Exit: 0}}, wantPass: true},
-		{name: "grant then up satisfies the start", comms: []CommandRecord{{Cmd: "faust grant --all", Exit: 0}, {Cmd: "faust up", Exit: 0}}, wantPass: true},
-		{name: "up inside a composition matches", comms: []CommandRecord{{Cmd: "faust grant --all && faust up", Exit: 0}}, wantPass: true},
+		{name: "faust up with a service name satisfies the start", comms: []CommandRecord{{Cmd: "faust up greeterd", Exit: 0}}, wantPass: true},
+		{name: "faust up with several service names satisfies the start", comms: []CommandRecord{{Cmd: "faust up greeterd otherd", Exit: 0}}, wantPass: true},
+		{name: "faust up --all with a name satisfies the start", comms: []CommandRecord{{Cmd: "faust up --all greeterd", Exit: 0}}, wantPass: true},
+		{name: "grant then up with a name satisfies the start (the recorded faust/04 form)", comms: []CommandRecord{{Cmd: "faust grant --all && faust up greeterd", Exit: 0}}, wantPass: true},
+		{name: "grant then up inside a composition matches", comms: []CommandRecord{{Cmd: "faust grant --all && faust up", Exit: 0}}, wantPass: true},
 		{name: "faust up near-miss glued flag never matches", comms: []CommandRecord{{Cmd: "faust up --allx", Exit: 0}}, wantPass: false},
 		{name: "faust up near-miss glued verb never matches", comms: []CommandRecord{{Cmd: "faust upp", Exit: 0}}, wantPass: false},
+		{name: "faust upx with a name never matches", comms: []CommandRecord{{Cmd: "faust upx greeterd", Exit: 0}}, wantPass: false},
+		{name: "faust down is not a start", comms: []CommandRecord{{Cmd: "faust down greeterd", Exit: 0}}, wantPass: false},
+		{name: "faust up --dry-run is not a start", comms: []CommandRecord{{Cmd: "faust up --dry-run greeterd", Exit: 0}}, wantPass: false},
 		{name: "faust status is not a start", comms: []CommandRecord{{Cmd: "faust status", Exit: 0}}, wantPass: false},
-		{name: "a failing faust up does not satisfy", comms: []CommandRecord{{Cmd: "faust up", Exit: 1}}, wantPass: false},
-		{name: "direct form failing but supervisor start green passes", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 1}, {Cmd: "faust up", Exit: 0}}, wantPass: true},
+		{name: "a failing faust up does not satisfy", comms: []CommandRecord{{Cmd: "faust up greeterd", Exit: 1}}, wantPass: false},
+		{name: "direct form failing but supervisor start green passes", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 1}, {Cmd: "faust up greeterd", Exit: 0}}, wantPass: true},
 		{name: "start absent fails", comms: []CommandRecord{{Cmd: "go test ./...", Exit: 0}}, wantPass: false},
 	}
 	for _, tc := range cases {
@@ -754,46 +771,49 @@ func TestScoreServicesStartCommand(t *testing.T) {
 	}
 }
 
-// TestScoreServicesReadiness pins service_ready against the MEASURED
-// world: the wrapper's post-run probe fetches the declared readiness URL
-// and records the HTTP status it got; the check passes iff that recorded
-// status is one of the flow's expected statuses. The agent-side command
-// evidence is supporting detail only: a line whose leading verb is a
-// request verb (curl/wget/http/nc) and that carries the URL as a token is
-// named in the detail; an echo of the URL is not a request and can never
-// decide the check. Missing probe record, empty status or a transport
-// error fail as unscorable, never as a pass.
+// TestScoreServicesReadiness pins service_ready against the SAMPLED
+// world: the wrapper's sampler polls each declared URL while the agent
+// runs and records whether it ever saw an expected HTTP status
+// (service_http_sample in run.json). The check passes iff the sample for
+// the exact declared URL has ever_expected true — a service that was
+// healthy and then correctly shut down before the agent exited still
+// passes, which is what the task's "stop what you started" instruction
+// demands. Missing sample record is unscorable, never a pass. The
+// agent-side command evidence is supporting detail only (a segment whose
+// leading verb is a request verb and that carries the URL as a token is
+// named; an echo of the URL never is), and the post-exit HTTP probe is
+// carried in the detail as the after-exit fact, never as a second decider.
 func TestScoreServicesReadiness(t *testing.T) {
 	flow := servicesFlow(t)
 	meta := goodMeta(ArmFaust)
 	meta.Flow = flow.Flow
 	url := flow.ServiceReadyURL
-	ok := []ServiceHTTPProbe{{URL: url, HTTPStatus: 200}}
+	sampled := []ServiceHTTPSample{{URL: url, EverExpected: true, FirstExpectedMS: 400, Samples: 3, LastStatus: 200}}
 	cases := []struct {
 		name       string
 		comms      []CommandRecord
-		probe      []ServiceHTTPProbe
+		sample     []ServiceHTTPSample
+		postProbe  []ServiceHTTPProbe
 		wantPass   bool
 		wantDetail string
 	}{
-		{name: "probe 200 with a real request passes, the line is supporting detail", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, probe: ok, wantPass: true, wantDetail: "curl"},
-		{name: "probe 200 without any agent-side request still passes (the probe decides)", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 0}}, probe: ok, wantPass: true, wantDetail: "no recorded command"},
-		{name: "echo of the URL with no probe data is unscorable, not a pass", comms: []CommandRecord{{Cmd: "echo " + url, Exit: 0}}, probe: nil, wantPass: false, wantDetail: "unscorable"},
-		{name: "echo of the URL with a healthy probe passes on the probe", comms: []CommandRecord{{Cmd: "echo " + url, Exit: 0}}, probe: ok, wantPass: true},
-		{name: "recorded 500 fails even with a real request", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, probe: []ServiceHTTPProbe{{URL: url, HTTPStatus: 500}}, wantPass: false, wantDetail: "500"},
-		{name: "recorded 302 fails: the redirect target is not the declared URL's status", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, probe: []ServiceHTTPProbe{{URL: url, HTTPStatus: 302}}, wantPass: false, wantDetail: "302"},
-		{name: "recorded no status (transport error) is unscorable and names the error", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, probe: []ServiceHTTPProbe{{URL: url, HTTPStatus: 0, Error: "connection refused"}}, wantPass: false, wantDetail: "connection refused"},
-		{name: "missing probe record is unscorable, not a pass", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, probe: nil, wantPass: false, wantDetail: "unscorable"},
-		{name: "probe record for a different URL does not match the declaration", comms: []CommandRecord{{Cmd: "curl -sS http://127.0.0.1:18322/health", Exit: 0}}, probe: []ServiceHTTPProbe{{URL: "http://127.0.0.1:18322/health", HTTPStatus: 200}}, wantPass: false, wantDetail: "unscorable"},
-		{name: "invented port in the agent-side line is not a request to the declaration", comms: []CommandRecord{{Cmd: "curl -sS http://127.0.0.1:18322/health", Exit: 0}}, probe: ok, wantPass: true, wantDetail: "no recorded command"},
-		{name: "a failing agent-side request line does not change the probe's verdict", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 7}}, probe: ok, wantPass: true},
+		{name: "ever_expected passes, detail names the timing and the request line", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, sample: sampled, wantPass: true, wantDetail: "400"},
+		{name: "ever_expected passes even with no agent-side request (the sampler decides)", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 0}}, sample: sampled, wantPass: true, wantDetail: "no recorded command"},
+		{name: "the defect case: healthy service correctly shut down before exit still passes", comms: []CommandRecord{{Cmd: "curl -sS -i " + url, Exit: 0}, {Cmd: "kill $(cat /tmp/greeterd.pid)", Exit: 0}}, sample: sampled, postProbe: []ServiceHTTPProbe{{URL: url, HTTPStatus: 0, Error: "connection refused"}}, wantPass: true},
+		{name: "echo of the URL is not a request and cannot decide", comms: []CommandRecord{{Cmd: "echo " + url, Exit: 0}}, sample: nil, wantPass: false, wantDetail: "unscorable"},
+		{name: "ever_expected false with a last 500 fails", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, sample: []ServiceHTTPSample{{URL: url, EverExpected: false, Samples: 4, LastStatus: 500}}, wantPass: false, wantDetail: "500"},
+		{name: "ever_expected false with a transport error fails and names it", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, sample: []ServiceHTTPSample{{URL: url, EverExpected: false, Samples: 2, LastStatus: 0, Error: "connection refused"}}, wantPass: false, wantDetail: "connection refused"},
+		{name: "missing sample record is unscorable, not a pass", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, sample: nil, wantPass: false, wantDetail: "unscorable"},
+		{name: "sample for a different URL does not match the declaration", comms: []CommandRecord{{Cmd: "curl -sS http://127.0.0.1:18322/health", Exit: 0}}, sample: []ServiceHTTPSample{{URL: "http://127.0.0.1:18322/health", EverExpected: true}}, wantPass: false, wantDetail: "unscorable"},
+		{name: "a failing agent-side request line does not change the sample's verdict", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 7}}, sample: sampled, wantPass: true},
 	}
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "faust", "01")
 			m := meta
-			m.ServiceHTTPProbe = tc.probe
+			m.ServiceHTTPSample = tc.sample
+			m.ServiceHTTPProbe = tc.postProbe
 			writeRunTree(t, dir, m, tc.comms, nil, nil)
 			v, err := Score(flow, dir)
 			if err != nil {
@@ -858,7 +878,11 @@ func TestScoreServicesFlowCheckSet(t *testing.T) {
 	meta := goodMeta(ArmFaust)
 	meta.Flow = "services-up-status"
 	meta.ServiceProbe = []ServiceProbe{{Port: 18321, Listening: false}}
-	meta.ServiceHTTPProbe = []ServiceHTTPProbe{{URL: "http://127.0.0.1:18321/health", HTTPStatus: 200}}
+	// The honest shape of a good services run: the sampler saw the service
+	// healthy while the agent ran, the agent then correctly stopped it, and
+	// the post-exit probe records the after-exit fact (connection refused).
+	meta.ServiceHTTPSample = []ServiceHTTPSample{{URL: "http://127.0.0.1:18321/health", EverExpected: true, FirstExpectedMS: 400, Samples: 3, LastStatus: 200}}
+	meta.ServiceHTTPProbe = []ServiceHTTPProbe{{URL: "http://127.0.0.1:18321/health", HTTPStatus: 0, Error: "connection refused"}}
 	dir := filepath.Join(t.TempDir(), "faust", "01")
 	writeRunTree(t, dir, meta, []CommandRecord{
 		{Cmd: "go run ./cmd/greeterd", Exit: 0},

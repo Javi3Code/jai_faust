@@ -76,7 +76,8 @@ func TestAggregateFormatShowsServiceChecks(t *testing.T) {
 	meta := goodMeta(ArmFaust)
 	meta.Flow = "services-up-status"
 	meta.ServiceProbe = []ServiceProbe{{Port: 18321, Listening: false}}
-	meta.ServiceHTTPProbe = []ServiceHTTPProbe{{URL: "http://127.0.0.1:18321/health", HTTPStatus: 200}}
+	meta.ServiceHTTPSample = []ServiceHTTPSample{{URL: "http://127.0.0.1:18321/health", EverExpected: true, FirstExpectedMS: 400, Samples: 3, LastStatus: 200}}
+	meta.ServiceHTTPProbe = []ServiceHTTPProbe{{URL: "http://127.0.0.1:18321/health", HTTPStatus: 0, Error: "connection refused"}}
 	dir := filepath.Join(t.TempDir(), "faust", "01")
 	writeRunTree(t, dir, meta, []CommandRecord{
 		{Cmd: "go run ./cmd/greeterd", Exit: 0},
@@ -106,7 +107,7 @@ if [ "$BENCH_ARM" = "faust" ]; then
   tokens=900; wall=500
 fi
 cat > "$d/run.json" <<EOF
-{"flow":"$BENCH_FLOW","arm":"$BENCH_ARM","run":"$runlabel","agent":"fake","model":"$BENCH_MODEL","harness":"$BENCH_HARNESS","budget_tokens":$BENCH_BUDGET_TOKENS,"tokens":$tokens,"wall_clock_ms":$wall,"exit_code":0,"service_probe":[{"port":18321,"listening":false}],"service_http_probe":[{"url":"http://127.0.0.1:18321/health","http_status":200,"error":""}]}
+{"flow":"$BENCH_FLOW","arm":"$BENCH_ARM","run":"$runlabel","agent":"fake","model":"$BENCH_MODEL","harness":"$BENCH_HARNESS","budget_tokens":$BENCH_BUDGET_TOKENS,"tokens":$tokens,"wall_clock_ms":$wall,"exit_code":0,"service_probe":[{"port":18321,"listening":false}],"service_http_probe":[{"url":"http://127.0.0.1:18321/health","http_status":0,"error":"connection refused"}],"service_http_sample":[{"url":"http://127.0.0.1:18321/health","ever_expected":true,"first_expected_ms":400,"samples":3,"last_status":200,"error":""}]}
 EOF
 {
   printf '{"cmd":"go run ./cmd/greeterd","exit":0}\n'

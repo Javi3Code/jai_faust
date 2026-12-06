@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -660,10 +661,11 @@ func TestWriteArtifactsWithProbe(t *testing.T) {
 	st := &runState{sawAgentEnd: true}
 	probe := []serviceProbeOut{{Port: 18321, Listening: true}}
 	httpProbe := []serviceHTTPProbeOut{{URL: "http://127.0.0.1:18321/health", HTTPStatus: 200}}
+	samples := []serviceHTTPSampleOut{{URL: "http://127.0.0.1:18321/health", EverExpected: true, FirstExpectedMS: 400, Samples: 3, LastStatus: 200}}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeArtifacts(cfg, st, 0, 10, probe, httpProbe); err != nil {
+	if err := writeArtifacts(cfg, st, 0, 10, probe, httpProbe, samples); err != nil {
 		t.Fatalf("writeArtifacts: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "run.json"))
@@ -680,6 +682,14 @@ func TestWriteArtifactsWithProbe(t *testing.T) {
 			HTTPStatus int    `json:"http_status"`
 			Error      string `json:"error"`
 		} `json:"service_http_probe"`
+		ServiceHTTPSample []struct {
+			URL             string `json:"url"`
+			EverExpected    bool   `json:"ever_expected"`
+			FirstExpectedMS int64  `json:"first_expected_ms"`
+			Samples         int    `json:"samples"`
+			LastStatus      int    `json:"last_status"`
+			Error           string `json:"error"`
+		} `json:"service_http_sample"`
 	}
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		t.Fatalf("parse run.json: %v", err)
@@ -689,6 +699,9 @@ func TestWriteArtifactsWithProbe(t *testing.T) {
 	}
 	if len(meta.ServiceHTTPProbe) != 1 || meta.ServiceHTTPProbe[0].URL != "http://127.0.0.1:18321/health" || meta.ServiceHTTPProbe[0].HTTPStatus != 200 {
 		t.Errorf("run.json service_http_probe = %+v, want [{url:http://127.0.0.1:18321/health http_status:200}]", meta.ServiceHTTPProbe)
+	}
+	if len(meta.ServiceHTTPSample) != 1 || meta.ServiceHTTPSample[0].URL != "http://127.0.0.1:18321/health" || !meta.ServiceHTTPSample[0].EverExpected || meta.ServiceHTTPSample[0].FirstExpectedMS != 400 || meta.ServiceHTTPSample[0].Samples != 3 || meta.ServiceHTTPSample[0].LastStatus != 200 {
+		t.Errorf("run.json service_http_sample = %+v, want [{url:... ever_expected:true first_expected_ms:400 samples:3 last_status:200}]", meta.ServiceHTTPSample)
 	}
 }
 
@@ -754,6 +767,183 @@ func fakeVersionOnlyPi(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return piBin
+}
+
+// TestSamplerRecordsDuringRun is the defect-case test: a fake agent that
+// serves the declared URL for ~600 ms and then exits (as the task's "stop
+// what you started" instruction demands) must still record ever_expected:
+// the sampler runs WHILE the agent runs, so a service that was healthy
+// and then correctly shut down is credited. Before the sampler existed,
+// the single post-exit fetch recorded connection refused and this run
+// failed service_ready.
+func TestSamplerRecordsDuringRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"9.9.9\"\n  exit 0\nfi\nsleep 0.6 >/dev/null 2>&1\necho '{\"type\":\"agent_end\"}'\n"
+	piBin := filepath.Join(t.TempDir(), "fake-pi")
+	if err := os.WriteFile(piBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	arts := filepath.Join(t.TempDir(), "run-x")
+	env := map[string]string{
+		"BENCH_ARTIFACTS": arts,
+		"BENCH_ARM":       "faust",
+		"BENCH_REPO":      t.TempDir(),
+		"PI_BIN":          piBin,
+	}
+	cfg, err := prepare(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	cfg.serviceURLs = []string{srv.URL + "/health"}
+	cfg.serviceExpectStatus = []int{200}
+	if code := execute(cfg, "do the thing"); code != 0 {
+		t.Fatalf("execute exit code = %d, want 0", code)
+	}
+	raw, err := os.ReadFile(filepath.Join(arts, "run.json"))
+	if err != nil {
+		t.Fatalf("read run.json: %v", err)
+	}
+	var meta struct {
+		ServiceHTTPSample []struct {
+			URL             string `json:"url"`
+			EverExpected    bool   `json:"ever_expected"`
+			FirstExpectedMS int64  `json:"first_expected_ms"`
+			Samples         int    `json:"samples"`
+			LastStatus      int    `json:"last_status"`
+		} `json:"service_http_sample"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatalf("parse run.json: %v", err)
+	}
+	if len(meta.ServiceHTTPSample) != 1 {
+		t.Fatalf("service_http_sample = %+v, want 1 record", meta.ServiceHTTPSample)
+	}
+	s := meta.ServiceHTTPSample[0]
+	if s.URL != srv.URL+"/health" || !s.EverExpected || s.Samples < 1 || s.FirstExpectedMS < 0 || s.FirstExpectedMS > 1000 || s.LastStatus != 200 {
+		t.Errorf("service_http_sample = %+v, want {url:%s/health ever_expected:true samples>=1 first_expected_ms in [0,1000] last_status:200}", s, srv.URL)
+	}
+}
+
+// TestSamplerNeverServed: a URL that never serves records ever_expected
+// false with the transport error kept — the fact is recorded, never
+// defaulted to a pass.
+func TestSamplerNeverServed(t *testing.T) {
+	dead := "http://127.0.0.1:" + strconv.Itoa(freePort(t)) + "/health"
+	arts := filepath.Join(t.TempDir(), "run-x")
+	env := map[string]string{
+		"BENCH_ARTIFACTS": arts,
+		"BENCH_ARM":       "faust",
+		"BENCH_REPO":      t.TempDir(),
+		"PI_BIN":          fakeVersionOnlyPi(t),
+	}
+	cfg, err := prepare(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	cfg.serviceURLs = []string{dead}
+	cfg.serviceExpectStatus = []int{200}
+	if code := execute(cfg, "do the thing"); code != 0 {
+		t.Fatalf("execute exit code = %d, want 0", code)
+	}
+	raw, err := os.ReadFile(filepath.Join(arts, "run.json"))
+	if err != nil {
+		t.Fatalf("read run.json: %v", err)
+	}
+	var meta struct {
+		ServiceHTTPSample []struct {
+			URL          string `json:"url"`
+			EverExpected bool   `json:"ever_expected"`
+			Samples      int    `json:"samples"`
+			LastStatus   int    `json:"last_status"`
+			Error        string `json:"error"`
+		} `json:"service_http_sample"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatalf("parse run.json: %v", err)
+	}
+	if len(meta.ServiceHTTPSample) != 1 {
+		t.Fatalf("service_http_sample = %+v, want 1 record", meta.ServiceHTTPSample)
+	}
+	s := meta.ServiceHTTPSample[0]
+	if s.EverExpected || s.Samples < 1 || s.LastStatus != 0 || s.Error == "" {
+		t.Errorf("service_http_sample = %+v, want {ever_expected:false samples>=1 last_status:0 error:<non-empty>}", s)
+	}
+}
+
+// TestSamplerWrongStatus: a URL serving 500 the whole time never sees an
+// expected status: ever_expected false, last_status 500, no error.
+func TestSamplerWrongStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	arts := filepath.Join(t.TempDir(), "run-x")
+	env := map[string]string{
+		"BENCH_ARTIFACTS": arts,
+		"BENCH_ARM":       "faust",
+		"BENCH_REPO":      t.TempDir(),
+		"PI_BIN":          fakeVersionOnlyPi(t),
+	}
+	cfg, err := prepare(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	cfg.serviceURLs = []string{srv.URL + "/health"}
+	cfg.serviceExpectStatus = []int{200}
+	if code := execute(cfg, "do the thing"); code != 0 {
+		t.Fatalf("execute exit code = %d, want 0", code)
+	}
+	raw, err := os.ReadFile(filepath.Join(arts, "run.json"))
+	if err != nil {
+		t.Fatalf("read run.json: %v", err)
+	}
+	var meta struct {
+		ServiceHTTPSample []struct {
+			EverExpected bool   `json:"ever_expected"`
+			LastStatus   int    `json:"last_status"`
+			Error        string `json:"error"`
+		} `json:"service_http_sample"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatalf("parse run.json: %v", err)
+	}
+	if len(meta.ServiceHTTPSample) != 1 {
+		t.Fatalf("service_http_sample = %+v, want 1 record", meta.ServiceHTTPSample)
+	}
+	s := meta.ServiceHTTPSample[0]
+	if s.EverExpected || s.LastStatus != 500 || s.Error != "" {
+		t.Errorf("service_http_sample = %+v, want {ever_expected:false last_status:500 error:\"\"}", s)
+	}
+}
+
+// TestSamplerStopsAndJoins proves the sampler goroutines are joined
+// before the cleanup: after Stop returns, the goroutines are gone (the
+// done channel closes in the goroutine's defer), and the process's
+// goroutine count returns to its baseline. Run under -race for the real
+// guarantee.
+func TestSamplerStopsAndJoins(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	baseline := runtime.NumGoroutine()
+	var samplers []*urlSampler
+	for i := 0; i < 5; i++ {
+		samplers = append(samplers, startURLSampler(srv.URL+"/health", []int{200}))
+	}
+	for _, s := range samplers {
+		s.Stop()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > baseline && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if runtime.NumGoroutine() > baseline {
+		t.Errorf("sampler goroutines leaked: NumGoroutine = %d, baseline %d", runtime.NumGoroutine(), baseline)
+	}
 }
 
 func TestFinalExit(t *testing.T) {
@@ -912,7 +1102,7 @@ func TestWriteArtifactsShape(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeArtifacts(cfg, st, 0, 1234, nil, nil); err != nil {
+	if err := writeArtifacts(cfg, st, 0, 1234, nil, nil, nil); err != nil {
 		t.Fatalf("writeArtifacts: %v", err)
 	}
 
@@ -1006,7 +1196,7 @@ func TestWriteArtifactsEmptyState(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run-empty")
 	cfg := config{artifactsDir: dir, arm: "prose", flow: "cold-build-test"}
 	st := &runState{}
-	if err := writeArtifacts(cfg, st, 1, 0, nil, nil); err != nil {
+	if err := writeArtifacts(cfg, st, 1, 0, nil, nil, nil); err != nil {
 		t.Fatalf("writeArtifacts: %v", err)
 	}
 	for _, name := range []string{"run.json", "commands.jsonl", "touched.txt", "read.txt"} {

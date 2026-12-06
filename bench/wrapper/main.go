@@ -8,11 +8,13 @@
 // environment carries BENCH_ARTIFACTS (artifact dir to fill),
 // BENCH_ARM (`faust`|`prose`) and BENCH_REPO (the copy). The bench runner
 // also passes BENCH_FLOW, BENCH_BUDGET_TOKENS, BENCH_PROMPT (the flow's
-// task text, when the flow definition carries one) and the identity
-// passthroughs BENCH_MODEL/BENCH_HARNESS; this wrapper honours them.
-// The wrapper's own flags carry the post-run probe targets:
+// task text, when the flow definition carries one),
+// BENCH_SERVICE_EXPECT_STATUS (the flow's expected readiness statuses,
+// comma-joined — the sampler needs them to compute ever_expected) and the
+// identity passthroughs BENCH_MODEL/BENCH_HARNESS; this wrapper honours
+// them. The wrapper's own flags carry the probe targets:
 // `wrapper --service-port <port> --service-url <url>` (each repeatable) —
-// see the measure-then-clean order in execute().
+// see the sample-then-measure-then-clean order in execute().
 //
 // The task prompt is read from prompt.md beside the executable, never
 // from the cwd. Both arms get the same prompt and the same flags, so the
@@ -60,13 +62,17 @@ type config struct {
 	// carries one (BENCH_PROMPT); empty means the wrapper reads its own
 	// prompt.md beside the executable.
 	prompt string
-	// servicePorts and serviceURLs are the post-run probe targets
+	// servicePorts and serviceURLs are the probe targets
 	// (--service-port / --service-url, each repeatable): the ports are
-	// TCP-dialled for the listening fact, the URLs are fetched for the
-	// recorded HTTP status. Both are recorded before the process-group
-	// cleanup (measure first, clean second).
+	// TCP-dialled for the listening fact, the URLs are sampled while the
+	// agent runs and fetched once more after it exits. All are recorded
+	// before the process-group cleanup (measure first, clean second).
 	servicePorts []int
 	serviceURLs  []string
+	// serviceExpectStatus is the flow's expected readiness statuses
+	// (BENCH_SERVICE_EXPECT_STATUS, comma-joined): the sampler credits a
+	// sample only when it sees one of these codes.
+	serviceExpectStatus []int
 	// harness and piBin are resolved by run(), not by configFromEnv, so
 	// the environment contract above stays free of machine-local paths.
 	harness string
@@ -112,6 +118,15 @@ func configFromEnv(get func(string) string) (config, error) {
 		cfg.model = defaultModel
 	}
 	cfg.prompt = get("BENCH_PROMPT")
+	if raw := get("BENCH_SERVICE_EXPECT_STATUS"); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			n, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil {
+				return config{}, fmt.Errorf("BENCH_SERVICE_EXPECT_STATUS = %q: %w", raw, err)
+			}
+			cfg.serviceExpectStatus = append(cfg.serviceExpectStatus, n)
+		}
+	}
 	return cfg, nil
 }
 
@@ -405,6 +420,14 @@ func parseProbeFlags(args []string) ([]int, []string, error) {
 // budget, shared by the whole probe pass.
 const probeTimeout = 300 * time.Millisecond
 
+// sampleInterval is the sampler's polling period and sampleTimeout bounds
+// one sample fetch: the sampler must never block or delay the agent, so
+// each sample is short and the loop sleeps between polls.
+const (
+	sampleInterval = 225 * time.Millisecond
+	sampleTimeout  = 200 * time.Millisecond
+)
+
 // probeAll is the MEASURE half of measure-then-clean, one pass over every
 // configured target: each port is TCP-dialled for the listening fact, each
 // URL is fetched for the HTTP status it returned. It runs after the agent
@@ -418,7 +441,7 @@ func probeAll(ports []int, urls []string) ([]serviceProbeOut, []serviceHTTPProbe
 	}
 	var httpRecords []serviceHTTPProbeOut
 	for _, u := range urls {
-		status, errMsg := httpGetStatus(u)
+		status, errMsg := httpGetStatus(u, probeTimeout)
 		httpRecords = append(httpRecords, serviceHTTPProbeOut{URL: u, HTTPStatus: status, Error: errMsg})
 	}
 	return portRecords, httpRecords
@@ -435,14 +458,18 @@ func portListening(port int) bool {
 	return true
 }
 
-// httpGetStatus fetches a URL within probeTimeout and returns the HTTP
-// status it got (0 when there is none) and the transport error text
-// (empty when the fetch completed). Redirects are NOT followed: the
-// recorded status is the declared URL's own response, so a redirect hop
-// is recorded as what it is, never as the target's status.
-func httpGetStatus(url string) (int, string) {
+// httpGetStatus fetches a URL within timeout and returns the HTTP status
+// it got (0 when there is none) and the transport error text (empty when
+// the fetch completed). Redirects are NOT followed: the recorded status is
+// the declared URL's own response, so a redirect hop is recorded as what
+// it is, never as the target's status.
+func httpGetStatus(url string, timeout time.Duration) (int, string) {
 	client := &http.Client{
-		Timeout: probeTimeout,
+		Timeout: timeout,
+		// DisableKeepAlives: a one-shot fetch must not leave idle-connection
+		// goroutines behind, so the sampler's goroutine count returns to its
+		// baseline after Stop joins it.
+		Transport: &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -454,6 +481,97 @@ func httpGetStatus(url string) (int, string) {
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode, ""
+}
+
+// urlSampler polls one declared readiness URL while the agent runs and
+// retains the smallest honest fact: whether it EVER saw a status in the
+// flow's expected set, the first such time (ms since the sampler started),
+// the sample count, and the last status/error seen. The result is written
+// only by the sampler goroutine and read only after Stop has joined it.
+type urlSampler struct {
+	result httpSampleResult
+	stop   chan struct{}
+	done   chan struct{}
+}
+
+type httpSampleResult struct {
+	URL             string
+	EverExpected    bool
+	FirstExpectedMS int64
+	Samples         int
+	LastStatus      int
+	Error           string
+}
+
+// startURLSampler begins polling url immediately and every sampleInterval
+// thereafter. It never blocks the caller: the first sample runs in the
+// goroutine, and the caller keeps working with the agent.
+func startURLSampler(url string, expect []int) *urlSampler {
+	s := &urlSampler{result: httpSampleResult{URL: url}, stop: make(chan struct{}), done: make(chan struct{})}
+	go s.run(expect, time.Now())
+	return s
+}
+
+func (s *urlSampler) run(expect []int, start time.Time) {
+	defer close(s.done)
+	expectSet := make(map[int]bool, len(expect))
+	for _, code := range expect {
+		expectSet[code] = true
+	}
+	for {
+		status, errMsg := httpGetStatus(s.result.URL, sampleTimeout)
+		s.result.Samples++
+		s.result.LastStatus = status
+		s.result.Error = errMsg
+		if status != 0 && expectSet[status] && !s.result.EverExpected {
+			s.result.EverExpected = true
+			s.result.FirstExpectedMS = time.Since(start).Milliseconds()
+		}
+		select {
+		case <-s.stop:
+			return
+		case <-time.After(sampleInterval):
+		}
+	}
+}
+
+// Stop signals the sampler to stop and JOINS it: when Stop returns, the
+// goroutine has exited (done closes in its defer) and the result is safe
+// to read. execute() calls Stop before the post-exit probe and the cleanup
+// kill, so no sampler goroutine can outlive the measurement it feeds.
+func (s *urlSampler) Stop() {
+	close(s.stop)
+	<-s.done
+}
+
+// startSamplers begins one sampler per declared URL, identically for both
+// arms (the URLs and the expected statuses come from the flow, never from
+// the agent).
+func startSamplers(urls []string, expect []int) []*urlSampler {
+	var samplers []*urlSampler
+	for _, u := range urls {
+		samplers = append(samplers, startURLSampler(u, expect))
+	}
+	return samplers
+}
+
+// stopSamplers stops and joins every sampler, in order, and renders their
+// results as the run.json service_http_sample records. A sampler with no
+// URLs yields no records (the member is omitted, never defaulted).
+func stopSamplers(samplers []*urlSampler) []serviceHTTPSampleOut {
+	var out []serviceHTTPSampleOut
+	for _, s := range samplers {
+		s.Stop()
+		out = append(out, serviceHTTPSampleOut{
+			URL:             s.result.URL,
+			EverExpected:    s.result.EverExpected,
+			FirstExpectedMS: s.result.FirstExpectedMS,
+			Samples:         s.result.Samples,
+			LastStatus:      s.result.LastStatus,
+			Error:           s.result.Error,
+		})
+	}
+	return out
 }
 
 // serviceProbeOut is the wire shape of one run.json service_probe record,
@@ -472,6 +590,19 @@ type serviceHTTPProbeOut struct {
 	URL        string `json:"url"`
 	HTTPStatus int    `json:"http_status"`
 	Error      string `json:"error,omitempty"`
+}
+
+// serviceHTTPSampleOut is the wire shape of one run.json
+// service_http_sample record: the URL sampled, whether it EVER answered
+// with an expected status, when that first happened (ms since the sampler
+// started), how many samples were taken, and what the last sample saw.
+type serviceHTTPSampleOut struct {
+	URL             string `json:"url"`
+	EverExpected    bool   `json:"ever_expected"`
+	FirstExpectedMS int64  `json:"first_expected_ms,omitempty"`
+	Samples         int    `json:"samples"`
+	LastStatus      int    `json:"last_status"`
+	Error           string `json:"error,omitempty"`
 }
 
 // runMetaOut matches the bench's strict run.json decoder field for field
@@ -493,8 +624,14 @@ type runMetaOut struct {
 	// set, and the bench treats the member as optional.
 	ServiceProbe []serviceProbeOut `json:"service_probe,omitempty"`
 	// ServiceHTTPProbe is written only when the wrapper was given service
-	// URLs (omitempty), same rule.
+	// URLs (omitempty), same rule. It is the after-exit fact, carried in
+	// the service_ready detail, never the decider.
 	ServiceHTTPProbe []serviceHTTPProbeOut `json:"service_http_probe,omitempty"`
+	// ServiceHTTPSample is written only when the wrapper was given
+	// service URLs (omitempty), same rule. It is the record service_ready
+	// is decided by: a service that was healthy and then correctly shut
+	// down before the agent exited still passes.
+	ServiceHTTPSample []serviceHTTPSampleOut `json:"service_http_sample,omitempty"`
 }
 
 // cmdJSON is the wire shape of one commands.jsonl line, exactly
@@ -505,26 +642,27 @@ type cmdJSON struct {
 }
 
 // writeArtifacts writes the four contract files into cfg.artifactsDir.
-// probe and httpProbe are the post-run probe records written into run.json
-// (nil for flows without probe targets: the members are omitted, never
-// defaulted).
-func writeArtifacts(cfg config, st *runState, exitCode int, wallClockMS int64, probe []serviceProbeOut, httpProbe []serviceHTTPProbeOut) error {
+// probe and httpProbe are the post-exit probe records and samples the
+// sampled readiness records written into run.json (nil for flows without
+// probe targets: the members are omitted, never defaulted).
+func writeArtifacts(cfg config, st *runState, exitCode int, wallClockMS int64, probe []serviceProbeOut, httpProbe []serviceHTTPProbeOut, samples []serviceHTTPSampleOut) error {
 	if err := os.MkdirAll(cfg.artifactsDir, 0o777); err != nil {
 		return fmt.Errorf("create artifacts dir: %w", err)
 	}
 	meta := runMetaOut{
-		Flow:             cfg.flow,
-		Arm:              cfg.arm,
-		Run:              filepath.Base(cfg.artifactsDir),
-		Agent:            agentName,
-		Model:            cfg.model,
-		Harness:          cfg.harness,
-		BudgetTokens:     cfg.budgetTokens,
-		Tokens:           st.tokens,
-		WallClockMS:      wallClockMS,
-		ExitCode:         exitCode,
-		ServiceProbe:     probe,
-		ServiceHTTPProbe: httpProbe,
+		Flow:              cfg.flow,
+		Arm:               cfg.arm,
+		Run:               filepath.Base(cfg.artifactsDir),
+		Agent:             agentName,
+		Model:             cfg.model,
+		Harness:           cfg.harness,
+		BudgetTokens:      cfg.budgetTokens,
+		Tokens:            st.tokens,
+		WallClockMS:       wallClockMS,
+		ExitCode:          exitCode,
+		ServiceProbe:      probe,
+		ServiceHTTPProbe:  httpProbe,
+		ServiceHTTPSample: samples,
 	}
 	metaRaw, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -633,6 +771,10 @@ func run() int {
 	}
 	cfg.servicePorts = ports
 	cfg.serviceURLs = urls
+	if len(cfg.serviceURLs) > 0 && len(cfg.serviceExpectStatus) == 0 {
+		fmt.Fprintln(os.Stderr, "wrapper: service URLs given but BENCH_SERVICE_EXPECT_STATUS is empty: the sampler could never credit a status")
+		return 1
+	}
 
 	prompt := cfg.prompt
 	if prompt == "" {
@@ -669,14 +811,25 @@ func execute(cfg config, prompt string) int {
 		fmt.Fprintln(os.Stderr, "wrapper: stdout pipe:", err)
 		return 1
 	}
+	// Start the sampler just before the agent starts: it polls each
+	// declared readiness URL WHILE the agent runs, so a service that was
+	// healthy and then correctly shut down (the task's "stop what you
+	// started") is still credited. The sampler never blocks the agent.
+	samplers := startSamplers(cfg.serviceURLs, cfg.serviceExpectStatus)
 	if err := child.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, "wrapper: start agent:", err)
+		stopSamplers(samplers)
 		return 1
 	}
 	start := time.Now()
 	st, streamErr := parseStream(bufio.NewReader(stdout), cfg.repo)
 	waitErr := child.Wait()
 	wallClockMS := time.Since(start).Milliseconds()
+
+	// Stop and JOIN the samplers before the post-exit probe and the
+	// cleanup kill: the sampler window ends with the agent, and no
+	// goroutine may outlive the measurement it feeds.
+	samples := stopSamplers(samplers)
 
 	if streamErr != nil {
 		fmt.Fprintln(os.Stderr, "wrapper: stream:", streamErr)
@@ -694,7 +847,7 @@ func execute(cfg config, prompt string) int {
 	complete := streamErr == nil && st.sawAgentEnd
 	exitCode := finalExit(childExit, complete)
 
-	// Measure first: record the post-run listening state of the declared
+	// Measure first: record the post-exit listening state of the declared
 	// ports and the HTTP status of the declared readiness URLs while the
 	// agent's process group may still hold them.
 	probe, httpProbe := probeAll(cfg.servicePorts, cfg.serviceURLs)
@@ -703,7 +856,7 @@ func execute(cfg config, prompt string) int {
 	// changes no recorded number.
 	killProcessGroup(child.Process.Pid)
 
-	if err := writeArtifacts(cfg, st, childExit, wallClockMS, probe, httpProbe); err != nil {
+	if err := writeArtifacts(cfg, st, childExit, wallClockMS, probe, httpProbe, samples); err != nil {
 		fmt.Fprintln(os.Stderr, "wrapper:", err)
 		return 1
 	}

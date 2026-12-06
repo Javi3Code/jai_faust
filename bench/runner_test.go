@@ -294,7 +294,7 @@ func TestRunnerRequiresExec(t *testing.T) {
 // the identical value. A classic flow without a prompt field passes no
 // BENCH_PROMPT at all (the wrapper falls back to its own prompt file).
 func TestAgentEnvPassesFlowPrompt(t *testing.T) {
-	svc := Flow{Flow: "services-up-status", Prompt: "get the service up", Commands: map[string]string{"start": "go run ./cmd/greeterd"}}
+	svc := Flow{Flow: "services-up-status", Prompt: "get the service up", ServiceExpectStatus: []int{200, 204}, Commands: map[string]string{"start": "go run ./cmd/greeterd"}}
 	faust := AgentEnv(svc, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
 	prose := AgentEnv(svc, ArmProse, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
 	find := func(env []string, key string) (string, bool) {
@@ -313,6 +313,14 @@ func TestAgentEnvPassesFlowPrompt(t *testing.T) {
 	classic := Flow{Flow: "cold-build-test", Commands: map[string]string{"build": "b", "test": "t"}}
 	if _, ok := find(AgentEnv(classic, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", ""), "BENCH_PROMPT"); ok {
 		t.Error("classic flow without a prompt field must not pass BENCH_PROMPT")
+	}
+	// The expected statuses are flow ground truth too: the sampler needs
+	// them to compute ever_expected, and both arms must get the same set.
+	if v, ok := find(faust, "BENCH_SERVICE_EXPECT_STATUS"); !ok || v != "200,204" {
+		t.Errorf("BENCH_SERVICE_EXPECT_STATUS = %q (present=%v), want \"200,204\"", v, ok)
+	}
+	if _, ok := find(AgentEnv(classic, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", ""), "BENCH_SERVICE_EXPECT_STATUS"); ok {
+		t.Error("classic flow without expect statuses must not pass BENCH_SERVICE_EXPECT_STATUS")
 	}
 }
 

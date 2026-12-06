@@ -35,10 +35,16 @@ type RunMeta struct {
 	// ServiceProbe is the wrapper's post-run port probe, when the wrapper
 	// was given service ports. Optional: a classic flow never carries it.
 	ServiceProbe []ServiceProbe
-	// ServiceHTTPProbe is the wrapper's post-run readiness fetch, when the
+	// ServiceHTTPProbe is the wrapper's post-exit readiness fetch, when the
 	// wrapper was given service URLs. Optional, same rule: absence is a
-	// fact (service_ready unscorable), never a default to a pass.
+	// fact (carried in the detail, never the decider), never a default.
 	ServiceHTTPProbe []ServiceHTTPProbe
+	// ServiceHTTPSample is the wrapper's sampled measurement of the window
+	// while the agent ran, when the wrapper was given service URLs. This
+	// is the record service_ready is decided by: a service that was
+	// healthy and then correctly shut down before the agent exited still
+	// passes. Optional: absence is unscorable, never a default pass.
+	ServiceHTTPSample []ServiceHTTPSample
 }
 
 // runMetaWire decodes run.json strictly: pointer fields make "wrote a zero
@@ -65,6 +71,11 @@ type runMetaWire struct {
 	// present record must carry url and http_status (0 is a valid
 	// "no status" value; a MISSING one is an error, never a silent 0).
 	ServiceHTTPProbe *[]serviceHTTPProbeWire `json:"service_http_probe,omitempty"`
+	// ServiceHTTPSample is optional and strictly decoded the same way: a
+	// present record must carry url and ever_expected — a missing
+	// ever_expected would silently read as false, which is a fail dressed
+	// up as a measurement.
+	ServiceHTTPSample *[]serviceHTTPSampleWire `json:"service_http_sample,omitempty"`
 }
 
 // serviceHTTPProbeWire is the strict wire shape of one service_http_probe
@@ -74,6 +85,17 @@ type serviceHTTPProbeWire struct {
 	URL        *string `json:"url"`
 	HTTPStatus *int    `json:"http_status"`
 	Error      *string `json:"error,omitempty"`
+}
+
+// serviceHTTPSampleWire is the strict wire shape of one
+// service_http_sample record: pointer fields make "wrote a zero" distinguishable from "never wrote the field".
+type serviceHTTPSampleWire struct {
+	URL             *string `json:"url"`
+	EverExpected    *bool   `json:"ever_expected"`
+	FirstExpectedMS *int64  `json:"first_expected_ms,omitempty"`
+	Samples         *int    `json:"samples,omitempty"`
+	LastStatus      *int    `json:"last_status,omitempty"`
+	Error           *string `json:"error,omitempty"`
 }
 
 // serviceProbeWire is the strict wire shape of one service_probe record:
@@ -102,15 +124,30 @@ type ServiceProbe struct {
 	Listening bool
 }
 
-// ServiceHTTPProbe is one post-run readiness fetch recorded by the
+// ServiceHTTPProbe is one post-exit readiness fetch recorded by the
 // wrapper: the URL it fetched, the HTTP status it got (0 when there was
 // none), and the transport error text (empty when the fetch completed).
-// service_ready reads these: the check is decided by the measured world,
-// not by the artifact's claim that a request was issued.
+// This is the after-exit fact: it is carried in the service_ready detail
+// and never decides the check.
 type ServiceHTTPProbe struct {
 	URL        string
 	HTTPStatus int
 	Error      string
+}
+
+// ServiceHTTPSample is one URL's sampled measurement of the window while
+// the agent ran: the wrapper's sampler polls the declared URL and records
+// whether it EVER saw an expected HTTP status, when (ms since agent
+// start), how often, and what the last sample saw. This is the record
+// service_ready is decided by: a service that was healthy and then
+// correctly shut down before the agent exited still passes.
+type ServiceHTTPSample struct {
+	URL             string
+	EverExpected    bool
+	FirstExpectedMS int64
+	Samples         int
+	LastStatus      int
+	Error           string
 }
 
 // RunArtifacts is the decoded artifact tree of one run.
@@ -231,6 +268,26 @@ func readRunJSON(path string) (RunMeta, error) {
 		}
 		meta.ServiceHTTPProbe = probes
 	}
+	if w.ServiceHTTPSample != nil {
+		samples := make([]ServiceHTTPSample, 0, len(*w.ServiceHTTPSample))
+		for i, rec := range *w.ServiceHTTPSample {
+			if rec.URL == nil || *rec.URL == "" {
+				return RunMeta{}, fmt.Errorf("%s: field service_http_sample[%d]: field url missing", path, i)
+			}
+			if rec.EverExpected == nil {
+				return RunMeta{}, fmt.Errorf("%s: field service_http_sample[%d]: field ever_expected missing", path, i)
+			}
+			samples = append(samples, ServiceHTTPSample{
+				URL:             *rec.URL,
+				EverExpected:    *rec.EverExpected,
+				FirstExpectedMS: derefInt64(rec.FirstExpectedMS),
+				Samples:         derefInt(rec.Samples),
+				LastStatus:      derefInt(rec.LastStatus),
+				Error:           derefString(rec.Error),
+			})
+		}
+		meta.ServiceHTTPSample = samples
+	}
 	return meta, nil
 }
 
@@ -238,6 +295,23 @@ func readRunJSON(path string) (RunMeta, error) {
 func derefString(p *string) string {
 	if p == nil {
 		return ""
+	}
+	return *p
+}
+
+// derefInt and derefInt64 do the same for optional numeric fields: absent
+// means zero, never an error (the required fields are checked by the
+// caller before this point).
+func derefInt(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
 	}
 	return *p
 }
