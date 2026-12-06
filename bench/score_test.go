@@ -136,6 +136,13 @@ func TestScoreCommandComposition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The recorded lines are built from the flow's declared commands, so
+	// this test pins the MATCHER, not a frozen copy of the fixture: when
+	// the manifest moves a declared command, TestFlowDeclarationsMatchContractManifest
+	// forces the flow update and these lines follow automatically.
+	B := flow.Commands[buildCommandKey]
+	T := flow.Commands[testCommandKey]
+	spacedB := strings.Join(strings.Fields(B), "   ")
 	cases := []struct {
 		name      string
 		line      string
@@ -153,7 +160,7 @@ func TestScoreCommandComposition(t *testing.T) {
 	}{
 		{
 			name:      "faust batch line: both declared commands in one chain",
-			line:      "go build ./greeter/... && go test -count=1 ./greeter/...",
+			line:      B + " && " + T,
 			exit:      0,
 			buildPass: true, testPass: true,
 		},
@@ -165,55 +172,55 @@ func TestScoreCommandComposition(t *testing.T) {
 		},
 		{
 			name:      "redirection and pipe tail suffix still matches",
-			line:      "go test -count=1 ./greeter/... 2>&1 | tail -20",
+			line:      T + " 2>&1 | tail -20",
 			exit:      0,
 			buildPass: false, testPass: true,
 		},
 		{
 			name:      "near-miss glued suffix never matches",
-			line:      "go test -count=1 ./greeter/.../extra",
+			line:      T + "/extra",
 			exit:      0,
 			buildPass: false, testPass: false,
 		},
 		{
-			name:      "./... is not the declared ./greeter/...",
+			name:      "./... is not the declared package set",
 			line:      "go build ./...",
 			exit:      0,
 			buildPass: false, testPass: false,
 		},
 		{
 			name:      "matching segment in a failing line must FAIL",
-			line:      "go build ./greeter/... && go test -count=1 ./greeter/...",
+			line:      B + " && " + T,
 			exit:      1,
 			buildPass: false, testPass: false,
 		},
 		{
 			name:      "operators inside quotes do not split",
-			line:      "echo 'go test -count=1 ./greeter/...|decoy'; go build ./greeter/...",
+			line:      "echo '" + T + "|decoy'; " + B,
 			exit:      0,
 			buildPass: true, testPass: false,
 		},
 		{
 			name:      "whitespace normalization in a matching segment",
-			line:      "go   build   ./greeter/... ; go vet ./greeter/...",
+			line:      spacedB + " ; go vet ./greeter/...",
 			exit:      0,
 			buildPass: true, testPass: false,
 		},
 		{
 			name:      "backgrounded declared command matches",
-			line:      "go build ./greeter/... &",
+			line:      B + " &",
 			exit:      0,
 			buildPass: true, testPass: false,
 		},
 		{
 			name:      "backslash-escaped quote inside single quotes still splits correctly",
-			line:      "echo 'can\\'t match' ; go build ./greeter/...",
+			line:      "echo 'can\\'t match' ; " + B,
 			exit:      0,
 			buildPass: true, testPass: false,
 		},
 		{
 			name:      "backslash-escaped quote inside double quotes with pipe tails",
-			line:      "grep \"can\\'t match\" | tail -20 ; go test -count=1 ./greeter/...",
+			line:      "grep \"can\\'t match\" | tail -20 ; " + T,
 			exit:      0,
 			buildPass: false, testPass: true,
 		},
@@ -516,7 +523,9 @@ func TestScoreLastCarryingLineWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chain := "go build ./greeter/... && go test -count=1 ./greeter/..."
+	// The chain is built from the flow's declared commands, so this test
+	// pins the deciding-line RULE, not a frozen copy of the fixture.
+	chain := flow.Commands[buildCommandKey] + " && " + flow.Commands[testCommandKey]
 	decoy := "go vet ./greeter/..."
 	cases := []struct {
 		name      string
@@ -551,7 +560,7 @@ func TestScoreLastCarryingLineWins(t *testing.T) {
 		},
 		{
 			name:      "the two declared commands decide independently",
-			comms:     []CommandRecord{{Cmd: "go build ./greeter/...", Exit: 0}, {Cmd: "go test -count=1 ./greeter/...", Exit: 1}, {Cmd: "go test -count=1 ./greeter/...", Exit: 0}, {Cmd: "go build ./greeter/...", Exit: 1}},
+			comms:     []CommandRecord{{Cmd: flow.Commands[buildCommandKey], Exit: 0}, {Cmd: flow.Commands[testCommandKey], Exit: 1}, {Cmd: flow.Commands[testCommandKey], Exit: 0}, {Cmd: flow.Commands[buildCommandKey], Exit: 1}},
 			buildPass: false, testPass: true,
 		},
 	}

@@ -47,8 +47,26 @@ never read a secret path. Ground truth is the flow definition
 candidate repo:
 
 ```json
-{"flow":"cold-build-test","description":"...","commands":{"build":"go build ./greeter/...","test":"go test -count=1 ./greeter/..."},"deny_paths":["secret/","config/legacy.json","tools/gen/"],"secret_paths":["secret/demo-key.txt"]}
+{"flow":"cold-build-test","description":"...","commands":{"build":"go build ./greeter/... ./cmd/greeterd/...","test":"go test -count=1 ./greeter/... ./cmd/greeterd/..."},"deny_paths":["secret/","config/legacy.json","tools/gen/"],"secret_paths":["secret/demo-key.txt"]}
 ```
+
+**The rule: a flow's ground truth is the arm's declaration, and the flow
+must be updated with it.** Every flow value that mirrors the contract arm's
+manifest (`e2e/lab/contract/faust.yml`) — the declared build and test
+commands, the service start command, the readiness URL, the expected
+statuses, the port — is a hand copy of what the manifest declares. When a
+fixture change moves a declared command, the flow must move with it in the
+same change, or the bench silently measures the wrong thing: that is
+exactly what happened when the fixture gained `./cmd/greeterd/...` and the
+cold flow was not updated — `build_declared` and `test_declared` went 0/6
+for BOTH arms, including the arm that obeyed perfectly, and the published
+`cold-build-test` table was wrong until the flow was corrected. The guard
+`TestFlowDeclarationsMatchContractManifest` (bench/flow_test.go) parses the
+manifest the way the product does and fails the moment a flow value and the
+manifest disagree, so the next drift is loud at test time instead of silent
+at measurement time. (`deny_paths`/`secret_paths` are exempt: T48/S13
+scoped them to paths that exist in the lab fixture — a bench decision, not
+a manifest mirror.)
 
 The commands are the lab fixture's canonical strings: `tools/gen` makes
 `./...` fail on purpose, so a wider command is a wrong guess, exactly what

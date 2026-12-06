@@ -192,12 +192,18 @@ func TestCLIRunFakeAgent(t *testing.T) {
 		}
 	}
 	// The agent observed the declared commands through env, keeping a
-	// single source of truth.
+	// single source of truth. The expected strings come from the flow
+	// definition itself, so this assertion pins the env passthrough, not a
+	// frozen copy of the fixture.
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	content, err := os.ReadFile(filepath.Join(out, "cold-build-test", "faust", "01", "commands.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(content), `"go build ./greeter/..."`) || !strings.Contains(string(content), `"go test -count=1 ./greeter/..."`) {
+	if !strings.Contains(string(content), `"`+flow.Commands[buildCommandKey]+`"`) || !strings.Contains(string(content), `"`+flow.Commands[testCommandKey]+`"`) {
 		t.Errorf("agent did not record the declared commands: %q", content)
 	}
 }

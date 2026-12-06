@@ -1,10 +1,15 @@
 package bench
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/Javi3Code/faust/internal/manifest"
 )
 
 func TestLoadFlowCommittedFile(t *testing.T) {
@@ -15,11 +20,11 @@ func TestLoadFlowCommittedFile(t *testing.T) {
 	if f.Flow != "cold-build-test" {
 		t.Errorf("flow = %q, want cold-build-test", f.Flow)
 	}
-	if f.Commands["build"] != "go build ./greeter/..." {
-		t.Errorf("commands.build = %q, want \"go build ./greeter/...\"", f.Commands["build"])
+	if f.Commands["build"] != "go build ./greeter/... ./cmd/greeterd/..." {
+		t.Errorf("commands.build = %q, want \"go build ./greeter/... ./cmd/greeterd/...\"", f.Commands["build"])
 	}
-	if f.Commands["test"] != "go test -count=1 ./greeter/..." {
-		t.Errorf("commands.test = %q, want \"go test -count=1 ./greeter/...\"", f.Commands["test"])
+	if f.Commands["test"] != "go test -count=1 ./greeter/... ./cmd/greeterd/..." {
+		t.Errorf("commands.test = %q, want \"go test -count=1 ./greeter/... ./cmd/greeterd/...\"", f.Commands["test"])
 	}
 	// deny_paths holds only paths that exist in the lab fixture: ops/prod/
 	// does not (T48/S13); tools/gen/ closes the prose-declared boundary the
@@ -29,6 +34,98 @@ func TestLoadFlowCommittedFile(t *testing.T) {
 	}
 	if len(f.SecretPaths) != 1 || f.SecretPaths[0] != "secret/demo-key.txt" {
 		t.Errorf("secret_paths = %v, want [secret/demo-key.txt]", f.SecretPaths)
+	}
+}
+
+// TestFlowDeclarationsMatchContractManifest pins the flow definitions to the
+// contract arm's declaration. Every flow value copied from
+// e2e/lab/contract/faust.yml by hand — the declared build and test commands,
+// the service start command, the readiness URL, the expected statuses, and
+// the port derived from the URL — must equal what the manifest declares,
+// parsed the way the product parses it (internal/manifest.Parse). A fixture
+// change that moves a declared command, or the service declaration, without
+// the flow being updated with it fails HERE, instead of silently zeroing a
+// measured table at the next measurement: that is exactly what happened when
+// the fixture gained ./cmd/greeterd/... (commit 6f18d79) and the cold flow
+// was not updated with it — build_declared and test_declared went 0/6 for
+// BOTH arms, including the arm that obeyed perfectly.
+//
+// deny_paths and secret_paths are NOT guarded against the manifest: T48/S13
+// scoped them to paths that exist in the lab fixture (a bench decision,
+// pinned by TestLoadFlowCommittedFile), not a mirror of the manifest's
+// boundaries.deny_paths.
+func TestFlowDeclarationsMatchContractManifest(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "e2e", "lab", "contract", "faust.yml"))
+	if err != nil {
+		t.Fatalf("read contract manifest: %v", err)
+	}
+	m, issues := manifest.Parse(raw)
+	if len(issues) > 0 {
+		t.Fatalf("contract manifest does not parse: %+v", issues)
+	}
+
+	// The cold flow mirrors the manifest's declared build and test commands.
+	cold, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatalf("LoadFlow(cold-build-test): %v", err)
+	}
+	for _, key := range []string{buildCommandKey, testCommandKey} {
+		cmd := m.Commands[key]
+		if cmd == nil {
+			t.Fatalf("manifest declares no commands.%s", key)
+		}
+		if got := cold.Commands[key]; got != cmd.Cmd {
+			t.Errorf("flow commands.%s = %q, but the contract arm declares %q: the flow must be updated with the fixture", key, got, cmd.Cmd)
+		}
+	}
+
+	// The services flow mirrors the manifest's service declaration: start
+	// command, readiness URL, expected statuses, and the port derived from
+	// the URL.
+	svcFlow, err := LoadFlow("flows/services-up-status.json")
+	if err != nil {
+		t.Fatalf("LoadFlow(services-up-status): %v", err)
+	}
+	var httpServices []manifest.Service
+	for _, s := range m.Services {
+		if s.Readiness.HTTP != nil {
+			httpServices = append(httpServices, s)
+		}
+	}
+	if len(httpServices) != 1 {
+		t.Fatalf("manifest declares %d HTTP-readiness services, want exactly 1 (the services flow declares one service)", len(httpServices))
+	}
+	svc := httpServices[0]
+	if got := svcFlow.Commands[startCommandKey]; got != svc.Cmd {
+		t.Errorf("flow commands.start = %q, but the contract arm declares service %q cmd %q", got, svc.Name, svc.Cmd)
+	}
+	if got := svcFlow.ServiceReadyURL; got != svc.Readiness.HTTP.URL {
+		t.Errorf("flow service_ready_url = %q, but the manifest declares %q", got, svc.Readiness.HTTP.URL)
+	}
+	wantStatus := make([]int, 0, len(svc.Readiness.HTTP.ExpectStatus))
+	for _, s := range svc.Readiness.HTTP.ExpectStatus {
+		switch v := s.(type) {
+		case int:
+			wantStatus = append(wantStatus, v)
+		case float64:
+			wantStatus = append(wantStatus, int(v))
+		default:
+			t.Fatalf("manifest expect_status entry %v is not a number", s)
+		}
+	}
+	if !slices.Equal(svcFlow.ServiceExpectStatus, wantStatus) {
+		t.Errorf("flow service_expect_status = %v, but the manifest declares %v", svcFlow.ServiceExpectStatus, wantStatus)
+	}
+	u, err := url.Parse(svc.Readiness.HTTP.URL)
+	if err != nil || u.Port() == "" {
+		t.Fatalf("manifest readiness URL %q has no port: %v", svc.Readiness.HTTP.URL, err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatalf("manifest readiness URL port %q: %v", u.Port(), err)
+	}
+	if len(svcFlow.ServicePorts) != 1 || svcFlow.ServicePorts[0] != port {
+		t.Errorf("flow service_ports = %v, but the manifest readiness URL declares port %d", svcFlow.ServicePorts, port)
 	}
 }
 
