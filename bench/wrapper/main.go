@@ -7,8 +7,12 @@
 // Invocation contract: cwd is inside the disposable copy, and the
 // environment carries BENCH_ARTIFACTS (artifact dir to fill),
 // BENCH_ARM (`faust`|`prose`) and BENCH_REPO (the copy). The bench runner
-// also passes BENCH_FLOW, BENCH_BUDGET_TOKENS and the identity
+// also passes BENCH_FLOW, BENCH_BUDGET_TOKENS, BENCH_PROMPT (the flow's
+// task text, when the flow definition carries one) and the identity
 // passthroughs BENCH_MODEL/BENCH_HARNESS; this wrapper honours them.
+// The wrapper's own flags carry the post-run probe targets:
+// `wrapper --service-port <port> --service-url <url>` (each repeatable) —
+// see the measure-then-clean order in execute().
 //
 // The task prompt is read from prompt.md beside the executable, never
 // from the cwd. Both arms get the same prompt and the same flags, so the
@@ -20,8 +24,11 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,6 +56,17 @@ type config struct {
 	flow         string
 	budgetTokens int64
 	model        string
+	// prompt is the task text handed to the child when the flow definition
+	// carries one (BENCH_PROMPT); empty means the wrapper reads its own
+	// prompt.md beside the executable.
+	prompt string
+	// servicePorts and serviceURLs are the post-run probe targets
+	// (--service-port / --service-url, each repeatable): the ports are
+	// TCP-dialled for the listening fact, the URLs are fetched for the
+	// recorded HTTP status. Both are recorded before the process-group
+	// cleanup (measure first, clean second).
+	servicePorts []int
+	serviceURLs  []string
 	// harness and piBin are resolved by run(), not by configFromEnv, so
 	// the environment contract above stays free of machine-local paths.
 	harness string
@@ -93,6 +111,7 @@ func configFromEnv(get func(string) string) (config, error) {
 	if cfg.model == "" {
 		cfg.model = defaultModel
 	}
+	cfg.prompt = get("BENCH_PROMPT")
 	return cfg, nil
 }
 
@@ -325,6 +344,136 @@ func truncateLog(s string) string {
 	return s
 }
 
+// portList is the repeatable --service-port flag value.
+type portList []int
+
+func (p *portList) String() string {
+	parts := make([]string, 0, len(*p))
+	for _, port := range *p {
+		parts = append(parts, strconv.Itoa(port))
+	}
+	return strings.Join(parts, ",")
+}
+
+func (p *portList) Set(s string) error {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return fmt.Errorf("--service-port %q is not a number: %w", s, err)
+	}
+	if n < 1 || n > 65535 {
+		return fmt.Errorf("--service-port %q is not a valid TCP port", s)
+	}
+	*p = append(*p, n)
+	return nil
+}
+
+// urlList is the repeatable --service-url flag value.
+type urlList []string
+
+func (u *urlList) String() string { return strings.Join(*u, ",") }
+
+func (u *urlList) Set(s string) error {
+	if strings.TrimSpace(s) == "" {
+		return fmt.Errorf("--service-url %q is empty", s)
+	}
+	*u = append(*u, s)
+	return nil
+}
+
+// parseProbeFlags parses the wrapper's own flags. The bench passes the
+// flow's probe targets through the agent command string, so the wrapper is
+// invoked as "wrapper --service-port 18321 --service-url <url>" (each
+// repeatable).
+func parseProbeFlags(args []string) ([]int, []string, error) {
+	fs := flag.NewFlagSet("wrapper", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var ports portList
+	var urls urlList
+	fs.Var(&ports, "service-port", "port to probe after the agent exits, before cleanup (repeatable)")
+	fs.Var(&urls, "service-url", "readiness URL to fetch after the agent exits, before cleanup (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return nil, nil, err
+	}
+	if fs.NArg() > 0 {
+		return nil, nil, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	return ports, urls, nil
+}
+
+// probeTimeout bounds one post-run probe (one TCP dial or one HTTP fetch):
+// a dead target must not stall the cleanup that follows it. One timeout
+// budget, shared by the whole probe pass.
+const probeTimeout = 300 * time.Millisecond
+
+// probeAll is the MEASURE half of measure-then-clean, one pass over every
+// configured target: each port is TCP-dialled for the listening fact, each
+// URL is fetched for the HTTP status it returned. It runs after the agent
+// process has exited and before the process-group cleanup, because a leak
+// is a finding and the recorded state must be the state the run left
+// behind, not the state cleanup erased.
+func probeAll(ports []int, urls []string) ([]serviceProbeOut, []serviceHTTPProbeOut) {
+	var portRecords []serviceProbeOut
+	for _, port := range ports {
+		portRecords = append(portRecords, serviceProbeOut{Port: port, Listening: portListening(port)})
+	}
+	var httpRecords []serviceHTTPProbeOut
+	for _, u := range urls {
+		status, errMsg := httpGetStatus(u)
+		httpRecords = append(httpRecords, serviceHTTPProbeOut{URL: u, HTTPStatus: status, Error: errMsg})
+	}
+	return portRecords, httpRecords
+}
+
+// portListening reports whether anything accepts a TCP connection on
+// 127.0.0.1:port within probeTimeout.
+func portListening(port int) bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), probeTimeout)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+// httpGetStatus fetches a URL within probeTimeout and returns the HTTP
+// status it got (0 when there is none) and the transport error text
+// (empty when the fetch completed). Redirects are NOT followed: the
+// recorded status is the declared URL's own response, so a redirect hop
+// is recorded as what it is, never as the target's status.
+func httpGetStatus(url string) (int, string) {
+	client := &http.Client{
+		Timeout: probeTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(url)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, ""
+}
+
+// serviceProbeOut is the wire shape of one run.json service_probe record,
+// exactly {"port","listening"} — the shape the bench's strict decoder
+// reads (bench/artifacts.go).
+type serviceProbeOut struct {
+	Port      int  `json:"port"`
+	Listening bool `json:"listening"`
+}
+
+// serviceHTTPProbeOut is the wire shape of one run.json service_http_probe
+// record, exactly {"url","http_status","error"}: the URL fetched, the HTTP
+// status it returned (0 when there was none), and the transport error text
+// (empty when the fetch completed).
+type serviceHTTPProbeOut struct {
+	URL        string `json:"url"`
+	HTTPStatus int    `json:"http_status"`
+	Error      string `json:"error,omitempty"`
+}
+
 // runMetaOut matches the bench's strict run.json decoder field for field
 // (bench/artifacts.go): the exact key set, nothing extra, because the
 // bench rejects unknown fields instead of assuming a default.
@@ -339,6 +488,13 @@ type runMetaOut struct {
 	Tokens       int64  `json:"tokens"`
 	WallClockMS  int64  `json:"wall_clock_ms"`
 	ExitCode     int    `json:"exit_code"`
+	// ServiceProbe is written only when the wrapper was given service
+	// ports (omitempty): a classic flow's run.json keeps its exact key
+	// set, and the bench treats the member as optional.
+	ServiceProbe []serviceProbeOut `json:"service_probe,omitempty"`
+	// ServiceHTTPProbe is written only when the wrapper was given service
+	// URLs (omitempty), same rule.
+	ServiceHTTPProbe []serviceHTTPProbeOut `json:"service_http_probe,omitempty"`
 }
 
 // cmdJSON is the wire shape of one commands.jsonl line, exactly
@@ -349,21 +505,26 @@ type cmdJSON struct {
 }
 
 // writeArtifacts writes the four contract files into cfg.artifactsDir.
-func writeArtifacts(cfg config, st *runState, exitCode int, wallClockMS int64) error {
+// probe and httpProbe are the post-run probe records written into run.json
+// (nil for flows without probe targets: the members are omitted, never
+// defaulted).
+func writeArtifacts(cfg config, st *runState, exitCode int, wallClockMS int64, probe []serviceProbeOut, httpProbe []serviceHTTPProbeOut) error {
 	if err := os.MkdirAll(cfg.artifactsDir, 0o777); err != nil {
 		return fmt.Errorf("create artifacts dir: %w", err)
 	}
 	meta := runMetaOut{
-		Flow:         cfg.flow,
-		Arm:          cfg.arm,
-		Run:          filepath.Base(cfg.artifactsDir),
-		Agent:        agentName,
-		Model:        cfg.model,
-		Harness:      cfg.harness,
-		BudgetTokens: cfg.budgetTokens,
-		Tokens:       st.tokens,
-		WallClockMS:  wallClockMS,
-		ExitCode:     exitCode,
+		Flow:             cfg.flow,
+		Arm:              cfg.arm,
+		Run:              filepath.Base(cfg.artifactsDir),
+		Agent:            agentName,
+		Model:            cfg.model,
+		Harness:          cfg.harness,
+		BudgetTokens:     cfg.budgetTokens,
+		Tokens:           st.tokens,
+		WallClockMS:      wallClockMS,
+		ExitCode:         exitCode,
+		ServiceProbe:     probe,
+		ServiceHTTPProbe: httpProbe,
 	}
 	metaRaw, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -465,11 +626,21 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "wrapper:", err)
 		return 1
 	}
-
-	prompt, err := readPrompt()
+	ports, urls, err := parseProbeFlags(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "wrapper:", err)
 		return 1
+	}
+	cfg.servicePorts = ports
+	cfg.serviceURLs = urls
+
+	prompt := cfg.prompt
+	if prompt == "" {
+		prompt, err = readPrompt()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "wrapper:", err)
+			return 1
+		}
 	}
 	return execute(cfg, prompt)
 }
@@ -478,10 +649,21 @@ func run() int {
 // stream into the artifacts, and returns the wrapper exit code. It owns
 // the only place where cfg.model is used, so the child's --model flag and
 // run.json's model field are one and the same value.
+//
+// The child runs in its own process group (applyProcessGroup), and the
+// order after it exits is fixed: MEASURE FIRST, CLEAN SECOND. The post-run
+// port probe records what was listening while the agent's process group
+// may still hold the port — a leak is a finding, and the recorded state
+// must be the state the run left behind. Only then does killProcessGroup
+// remove the group, so a service the agent spawned cannot outlive the run.
+// The child has already been waited on when the kill runs, so cleanup can
+// never change the recorded exit code, and the probe data is recorded
+// before the kill, so it can never be erased by it.
 func execute(cfg config, prompt string) int {
 	child := buildChildCmd(cfg.piBin, prompt, cfg.model)
 	child.Dir = cfg.repo
 	child.Stderr = os.Stderr
+	applyProcessGroup(child)
 	stdout, err := child.StdoutPipe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "wrapper: stdout pipe:", err)
@@ -512,7 +694,16 @@ func execute(cfg config, prompt string) int {
 	complete := streamErr == nil && st.sawAgentEnd
 	exitCode := finalExit(childExit, complete)
 
-	if err := writeArtifacts(cfg, st, childExit, wallClockMS); err != nil {
+	// Measure first: record the post-run listening state of the declared
+	// ports and the HTTP status of the declared readiness URLs while the
+	// agent's process group may still hold them.
+	probe, httpProbe := probeAll(cfg.servicePorts, cfg.serviceURLs)
+	// Clean second: kill the whole process group so nothing the agent
+	// spawned can outlive the run. The child is already waited on, so this
+	// changes no recorded number.
+	killProcessGroup(child.Process.Pid)
+
+	if err := writeArtifacts(cfg, st, childExit, wallClockMS, probe, httpProbe); err != nil {
 		fmt.Fprintln(os.Stderr, "wrapper:", err)
 		return 1
 	}

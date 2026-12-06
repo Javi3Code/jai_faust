@@ -29,6 +29,7 @@ const (
 	envBudgetWallMS = "BENCH_BUDGET_WALL_MS"
 	envModel        = "BENCH_MODEL"
 	envHarness      = "BENCH_HARNESS"
+	envPrompt       = "BENCH_PROMPT"
 )
 
 // RunRecord captures where one arm execution landed. CopyDir is recorded
@@ -180,8 +181,10 @@ func ensureFreshDir(dir string) (bool, error) {
 
 // AgentEnv builds the environment the agent command executes under: the
 // paths the wrapper contract needs, the flow's declared commands (one
-// source of truth: the flow definition), and the budget the caller fixed
-// for both arms. Model and harness identity are passed through when set.
+// source of truth: the flow definition), the task prompt when the flow
+// definition carries one (single source: flow.Prompt, identical for both
+// arms), and the budget the caller fixed for both arms. Model and harness
+// identity are passed through when set.
 func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, budgetWallMS int64, model, harness string) []string {
 	env := []string{
 		envArm + "=" + string(arm),
@@ -192,6 +195,9 @@ func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, bud
 		envArtifacts + "=" + artifactDir,
 		fmt.Sprintf("%s=%d", envBudgetTokens, budgetTokens),
 		fmt.Sprintf("%s=%d", envBudgetWallMS, budgetWallMS),
+	}
+	if flow.Prompt != "" {
+		env = append(env, envPrompt+"="+flow.Prompt)
 	}
 	if model != "" {
 		env = append(env, envModel+"="+model)

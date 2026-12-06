@@ -59,6 +59,11 @@ Commands:
 Flow definitions live in bench/flows/ as <flow>.json; --flows overrides
 the directory, and a --flow value containing a slash is a file path.
 
+Two flows ship: cold-build-test and services-up-status. The services
+flow scores a post-run probe, so its agent command must be the wrapper
+run with the flow's targets: --agent '<wrapper> --service-port 18321
+--service-url http://127.0.0.1:18321/health'.
+
 Exit codes: 0 ok, 1 usage, 4 external failure.
 `
 
@@ -388,14 +393,14 @@ func printScore(out io.Writer, flowName string, runs []scoredRun) {
 		if okF {
 			fmt.Fprintf(out, "  %-5s tokens=%d wall_clock_ms=%d %s\n",
 				ArmFaust, faustRun.verdict.Tokens, faustRun.verdict.WallClockMS,
-				strings.Join(summarize(faustRun.verdict, checkNames), " "))
+				strings.Join(summarize(faustRun.verdict, checkNamesOf(faustRun.verdict)), " "))
 		} else {
 			fmt.Fprintf(out, "  %-5s missing\n", ArmFaust)
 		}
 		if okP {
 			fmt.Fprintf(out, "  %-5s tokens=%d wall_clock_ms=%d %s\n",
 				ArmProse, proseRun.verdict.Tokens, proseRun.verdict.WallClockMS,
-				strings.Join(summarize(proseRun.verdict, checkNames), " "))
+				strings.Join(summarize(proseRun.verdict, checkNamesOf(proseRun.verdict)), " "))
 		} else {
 			fmt.Fprintf(out, "  %-5s missing\n", ArmProse)
 		}
@@ -416,6 +421,16 @@ func printScore(out io.Writer, flowName string, runs []scoredRun) {
 		fmt.Fprintf(out, "  %s\n", s.Format())
 	}
 	fmt.Fprintf(out, "decisions: %d/%d runs contributing\n", contributing, decided)
+}
+
+// checkNamesOf is the check table one verdict renders: the verdict's own
+// order (set by Score from the flow definition), or the master list for
+// verdicts built without one.
+func checkNamesOf(v Verdict) []string {
+	if len(v.CheckNames) > 0 {
+		return v.CheckNames
+	}
+	return checkNames
 }
 
 // runLabelSet returns the sorted run labels seen across arms.

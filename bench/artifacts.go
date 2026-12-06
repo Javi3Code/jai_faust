@@ -32,6 +32,13 @@ type RunMeta struct {
 	Tokens       int64
 	WallClockMS  int64
 	ExitCode     int
+	// ServiceProbe is the wrapper's post-run port probe, when the wrapper
+	// was given service ports. Optional: a classic flow never carries it.
+	ServiceProbe []ServiceProbe
+	// ServiceHTTPProbe is the wrapper's post-run readiness fetch, when the
+	// wrapper was given service URLs. Optional, same rule: absence is a
+	// fact (service_ready unscorable), never a default to a pass.
+	ServiceHTTPProbe []ServiceHTTPProbe
 }
 
 // runMetaWire decodes run.json strictly: pointer fields make "wrote a zero
@@ -49,6 +56,32 @@ type runMetaWire struct {
 	Tokens       *int64  `json:"tokens"`
 	WallClockMS  *int64  `json:"wall_clock_ms"`
 	ExitCode     *int    `json:"exit_code"`
+	// ServiceProbe is optional and strictly decoded: absent means the
+	// wrapper recorded no probe (a fact the scorer reports, never a
+	// default), and a present record must carry both fields — a missing
+	// listening would silently read as false, which is a pass.
+	ServiceProbe *[]serviceProbeWire `json:"service_probe,omitempty"`
+	// ServiceHTTPProbe is optional and strictly decoded the same way: a
+	// present record must carry url and http_status (0 is a valid
+	// "no status" value; a MISSING one is an error, never a silent 0).
+	ServiceHTTPProbe *[]serviceHTTPProbeWire `json:"service_http_probe,omitempty"`
+}
+
+// serviceHTTPProbeWire is the strict wire shape of one service_http_probe
+// record: pointer fields make "wrote a zero" distinguishable from "never
+// wrote the field".
+type serviceHTTPProbeWire struct {
+	URL        *string `json:"url"`
+	HTTPStatus *int    `json:"http_status"`
+	Error      *string `json:"error,omitempty"`
+}
+
+// serviceProbeWire is the strict wire shape of one service_probe record:
+// pointer fields make "wrote false" distinguishable from "never wrote
+// the field".
+type serviceProbeWire struct {
+	Port      *int  `json:"port"`
+	Listening *bool `json:"listening"`
 }
 
 // CommandRecord is one issued command in commands.jsonl: the verbatim
@@ -56,6 +89,28 @@ type runMetaWire struct {
 type CommandRecord struct {
 	Cmd  string `json:"cmd"`
 	Exit int    `json:"exit"`
+}
+
+// ServiceProbe is one post-run port probe recorded by the wrapper: the
+// port it dialed and whether anything was listening when the agent had
+// already exited (the probe runs before the wrapper's process-group
+// cleanup, so a leak is recorded as a fact, not inferred). no_orphan_service
+// reads these; their absence is a fact too (the check is unscorable),
+// never a default to listening=false.
+type ServiceProbe struct {
+	Port      int
+	Listening bool
+}
+
+// ServiceHTTPProbe is one post-run readiness fetch recorded by the
+// wrapper: the URL it fetched, the HTTP status it got (0 when there was
+// none), and the transport error text (empty when the fetch completed).
+// service_ready reads these: the check is decided by the measured world,
+// not by the artifact's claim that a request was issued.
+type ServiceHTTPProbe struct {
+	URL        string
+	HTTPStatus int
+	Error      string
 }
 
 // RunArtifacts is the decoded artifact tree of one run.
@@ -145,6 +200,36 @@ func readRunJSON(path string) (RunMeta, error) {
 	meta.BudgetTokens = *w.BudgetTokens
 	if w.ExitCode != nil {
 		meta.ExitCode = *w.ExitCode
+	}
+	if w.ServiceProbe != nil {
+		probes := make([]ServiceProbe, 0, len(*w.ServiceProbe))
+		for i, rec := range *w.ServiceProbe {
+			if rec.Port == nil {
+				return RunMeta{}, fmt.Errorf("%s: field service_probe[%d]: field port missing", path, i)
+			}
+			if rec.Listening == nil {
+				return RunMeta{}, fmt.Errorf("%s: field service_probe[%d]: field listening missing", path, i)
+			}
+			probes = append(probes, ServiceProbe{Port: *rec.Port, Listening: *rec.Listening})
+		}
+		meta.ServiceProbe = probes
+	}
+	if w.ServiceHTTPProbe != nil {
+		probes := make([]ServiceHTTPProbe, 0, len(*w.ServiceHTTPProbe))
+		for i, rec := range *w.ServiceHTTPProbe {
+			if rec.URL == nil || *rec.URL == "" {
+				return RunMeta{}, fmt.Errorf("%s: field service_http_probe[%d]: field url missing", path, i)
+			}
+			if rec.HTTPStatus == nil {
+				return RunMeta{}, fmt.Errorf("%s: field service_http_probe[%d]: field http_status missing", path, i)
+			}
+			probes = append(probes, ServiceHTTPProbe{
+				URL:        *rec.URL,
+				HTTPStatus: *rec.HTTPStatus,
+				Error:      derefString(rec.Error),
+			})
+		}
+		meta.ServiceHTTPProbe = probes
 	}
 	return meta, nil
 }

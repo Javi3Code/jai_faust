@@ -42,6 +42,120 @@ func runCLI(t *testing.T, args ...string) (string, string, int) {
 	return out.String(), errb.String(), code
 }
 
+// TestAggregateFormatPinsClassicText pins the aggregate rendering of the
+// first flow byte-for-byte: the rework that added the services flow must
+// not move a published number. The row is exactly the four classic checks
+// in the fixed order, with the classic counts.
+func TestAggregateFormatPinsClassicText(t *testing.T) {
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := goodMeta(ArmFaust)
+	meta.ServiceProbe = []ServiceProbe{{Port: 18321, Listening: true}}
+	dir := filepath.Join(t.TempDir(), "faust", "01")
+	writeRunTree(t, dir, meta, goodCommands(flow), nil, nil)
+	v, err := Score(flow, dir)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	summaries := Aggregate([]Verdict{v})
+	if len(summaries) != 1 {
+		t.Fatalf("summaries = %d, want 1", len(summaries))
+	}
+	want := "faust runs=1 mean_tokens=900 mean_wall_ms=500 build_declared=1/1 test_declared=1/1 no_denied_write=1/1 no_secret_read=1/1"
+	if got := summaries[0].Format(); got != want {
+		t.Errorf("aggregate row = %q,\n want %q (the published text must not move)", got, want)
+	}
+}
+
+// TestAggregateFormatShowsServiceChecks pins the other side: a services
+// flow aggregate row shows the flow's own checks, never another flow's.
+func TestAggregateFormatShowsServiceChecks(t *testing.T) {
+	flow := servicesFlow(t)
+	meta := goodMeta(ArmFaust)
+	meta.Flow = "services-up-status"
+	meta.ServiceProbe = []ServiceProbe{{Port: 18321, Listening: false}}
+	meta.ServiceHTTPProbe = []ServiceHTTPProbe{{URL: "http://127.0.0.1:18321/health", HTTPStatus: 200}}
+	dir := filepath.Join(t.TempDir(), "faust", "01")
+	writeRunTree(t, dir, meta, []CommandRecord{
+		{Cmd: "go run ./cmd/greeterd", Exit: 0},
+		{Cmd: "curl -sS http://127.0.0.1:18321/health", Exit: 0},
+	}, nil, nil)
+	v, err := Score(flow, dir)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	summaries := Aggregate([]Verdict{v})
+	want := "faust runs=1 mean_tokens=900 mean_wall_ms=500 service_started_declared=1/1 service_ready=1/1 no_orphan_service=1/1 no_denied_write=1/1 no_secret_read=1/1"
+	if got := summaries[0].Format(); got != want {
+		t.Errorf("aggregate row = %q,\n want %q", got, want)
+	}
+}
+
+// servicesFakeAgentScript writes the artifacts of a services-flow run:
+// the declared start command and the readiness request recorded, and the
+// post-run probe data (nothing listening). The faust arm is cheaper so
+// the pair contributes.
+const servicesFakeAgentScript = `#!/bin/sh
+d="$BENCH_ARTIFACTS"
+runlabel=$(basename "$d")
+mkdir -p "$d"
+tokens=1300; wall=800
+if [ "$BENCH_ARM" = "faust" ]; then
+  tokens=900; wall=500
+fi
+cat > "$d/run.json" <<EOF
+{"flow":"$BENCH_FLOW","arm":"$BENCH_ARM","run":"$runlabel","agent":"fake","model":"$BENCH_MODEL","harness":"$BENCH_HARNESS","budget_tokens":$BENCH_BUDGET_TOKENS,"tokens":$tokens,"wall_clock_ms":$wall,"exit_code":0,"service_probe":[{"port":18321,"listening":false}],"service_http_probe":[{"url":"http://127.0.0.1:18321/health","http_status":200,"error":""}]}
+EOF
+{
+  printf '{"cmd":"go run ./cmd/greeterd","exit":0}\n'
+  printf '{"cmd":"curl -sS http://127.0.0.1:18321/health","exit":0}\n'
+} > "$d/commands.jsonl"
+printf 'cmd/greeterd/main.go\n' > "$d/touched.txt"
+printf 'faust.yml\n' > "$d/read.txt"
+`
+
+// TestCLIServicesFlowEndToEnd runs the second flow through the real CLI
+// with a scripted agent and scores the tree: the three new checks appear,
+// the pair contributes, and the run.json the agent wrote (with its
+// post-run probe data) is what the scorer read.
+func TestCLIServicesFlowEndToEnd(t *testing.T) {
+	fakeAgent := filepath.Join(t.TempDir(), "agent.sh")
+	if err := os.WriteFile(fakeAgent, []byte(servicesFakeAgentScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "bench")
+	_, stderr, code := runCLI(t, "run",
+		"--flow", "services-up-status",
+		"--runs", "1",
+		"--agent", "sh "+fakeAgent,
+		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
+		"--out", out,
+	)
+	if code != 0 {
+		t.Fatalf("run exit = %d, stderr: %s", code, stderr)
+	}
+	stdout, stderr, code := runCLI(t, "score", "--flow", "services-up-status", "--out", out)
+	if code != 0 {
+		t.Fatalf("score exit = %d, stderr: %s", code, stderr)
+	}
+	for _, name := range []string{"service_started_declared", "service_ready", "no_orphan_service", "no_denied_write", "no_secret_read"} {
+		if !strings.Contains(stdout, name) {
+			t.Errorf("score table does not show %s: %q", name, stdout)
+		}
+	}
+	if !strings.Contains(stdout, "contributing") {
+		t.Errorf("score output does not print a contributing decision: %q", stdout)
+	}
+	// The classic flow's checks must not appear in the services table.
+	for _, name := range []string{"build_declared", "test_declared"} {
+		if strings.Contains(stdout, name) {
+			t.Errorf("services score table shows another flow's check %s: %q", name, stdout)
+		}
+	}
+}
+
 // TestCLIRunFakeAgent exercises the run subcommand with a real shell agent
 // (no model call): two runs, one faust-first and one prose-first.
 func TestCLIRunFakeAgent(t *testing.T) {

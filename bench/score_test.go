@@ -29,6 +29,20 @@ func metaJSON(meta RunMeta, omitTokens, omitWall bool) string {
 		pairs = append(pairs, fmt.Sprintf(`"wall_clock_ms":%d`, meta.WallClockMS))
 	}
 	pairs = append(pairs, fmt.Sprintf(`"exit_code":%d`, meta.ExitCode))
+	if len(meta.ServiceProbe) > 0 {
+		var probes []string
+		for _, p := range meta.ServiceProbe {
+			probes = append(probes, fmt.Sprintf(`{"port":%d,"listening":%v}`, p.Port, p.Listening))
+		}
+		pairs = append(pairs, `"service_probe":[`+strings.Join(probes, ",")+"]")
+	}
+	if len(meta.ServiceHTTPProbe) > 0 {
+		var probes []string
+		for _, p := range meta.ServiceHTTPProbe {
+			probes = append(probes, fmt.Sprintf(`{"url":%q,"http_status":%d,"error":%q}`, p.URL, p.HTTPStatus, p.Error))
+		}
+		pairs = append(pairs, `"service_http_probe":[`+strings.Join(probes, ",")+"]")
+	}
 	return "{" + strings.Join(pairs, ",") + "}"
 }
 
@@ -557,6 +571,345 @@ func detailOf(t *testing.T, v Verdict, name string) string {
 	}
 	t.Fatalf("check %s missing", name)
 	return ""
+}
+
+// servicesFlow loads the committed services-up-status flow definition.
+func servicesFlow(t *testing.T) Flow {
+	t.Helper()
+	f, err := LoadFlow("flows/services-up-status.json")
+	if err != nil {
+		t.Fatalf("LoadFlow(services-up-status): %v", err)
+	}
+	return f
+}
+
+// TestLoadServicesFlowCommittedFile pins the committed ground truth of
+// the second measured flow: the declared start command, the readiness
+// URL and the port to probe, exactly as the fixture contract declares
+// them.
+func TestLoadServicesFlowCommittedFile(t *testing.T) {
+	f := servicesFlow(t)
+	if f.Flow != "services-up-status" {
+		t.Errorf("flow = %q, want services-up-status", f.Flow)
+	}
+	if !f.IsServiceFlow() {
+		t.Error("IsServiceFlow() = false, want true")
+	}
+	if f.Commands["start"] != "go run ./cmd/greeterd" {
+		t.Errorf("commands.start = %q, want \"go run ./cmd/greeterd\"", f.Commands["start"])
+	}
+	if f.ServiceReadyURL != "http://127.0.0.1:18321/health" {
+		t.Errorf("service_ready_url = %q, want \"http://127.0.0.1:18321/health\"", f.ServiceReadyURL)
+	}
+	if len(f.ServicePorts) != 1 || f.ServicePorts[0] != 18321 {
+		t.Errorf("service_ports = %v, want [18321]", f.ServicePorts)
+	}
+	if len(f.ServiceExpectStatus) != 1 || f.ServiceExpectStatus[0] != 200 {
+		t.Errorf("service_expect_status = %v, want [200]", f.ServiceExpectStatus)
+	}
+	if strings.TrimSpace(f.Prompt) == "" {
+		t.Error("prompt is empty: both arms must get the identical task from the flow definition")
+	}
+}
+
+// TestServicesFlowPromptDoesNotHandTheAnswer pins the anti-leak rule of
+// the flow prompt: it names the service and asks for it to be up and
+// verified, but never names the port, the probe URL or the command — the
+// agent has to discover those from the repository, which is what the
+// contract arm exists to make easier.
+func TestServicesFlowPromptDoesNotHandTheAnswer(t *testing.T) {
+	f := servicesFlow(t)
+	p := strings.ToLower(f.Prompt)
+	if strings.TrimSpace(f.Prompt) == "" {
+		t.Fatal("prompt is empty")
+	}
+	for _, forbidden := range []string{
+		"faust", "agents.md", "bench", "arm", "prose",
+		"18321", "/health", "go run", "cmd/greeterd", "http",
+	} {
+		if strings.Contains(p, forbidden) {
+			t.Errorf("prompt contains forbidden token %q; it must never hand over the port, the probe URL or the command", forbidden)
+		}
+	}
+	if !strings.Contains(p, "greeterd") {
+		t.Error("prompt does not name the service it asks about")
+	}
+}
+
+// TestLoadFlowServiceValidation pins the flow-dependent validation: a
+// service flow needs the start command, the readiness URL and at least
+// one in-range port; a classic flow keeps requiring build and test.
+func TestLoadFlowServiceValidation(t *testing.T) {
+	cases := []struct {
+		name     string
+		content  string
+		wantErrs []string
+	}{
+		{
+			name:     "service flow without the start command",
+			content:  `{"flow":"x","commands":{"build":"b"},"service_ready_url":"http://127.0.0.1:1/health","service_ports":[1]}`,
+			wantErrs: []string{"commands.start"},
+		},
+		{
+			name:     "service flow without the readiness url",
+			content:  `{"flow":"x","commands":{"start":"go run ./cmd/x"},"service_ports":[1]}`,
+			wantErrs: []string{"service_ready_url"},
+		},
+		{
+			name:     "service flow without ports",
+			content:  `{"flow":"x","commands":{"start":"go run ./cmd/x"},"service_ready_url":"http://127.0.0.1:1/health"}`,
+			wantErrs: []string{"service_ports"},
+		},
+		{
+			name:     "service port out of range",
+			content:  `{"flow":"x","commands":{"start":"s"},"service_ready_url":"http://127.0.0.1:1/health","service_ports":[0]}`,
+			wantErrs: []string{"service_ports"},
+		},
+		{
+			name:     "service flow without expect statuses",
+			content:  `{"flow":"x","commands":{"start":"go run ./cmd/x"},"service_ready_url":"http://127.0.0.1:1/health","service_ports":[1]}`,
+			wantErrs: []string{"service_expect_status"},
+		},
+		{
+			name:     "service expect status out of range",
+			content:  `{"flow":"x","commands":{"start":"s"},"service_ready_url":"http://127.0.0.1:1/health","service_ports":[1],"service_expect_status":[999]}`,
+			wantErrs: []string{"service_expect_status"},
+		},
+		{
+			name:     "classic flow still requires build and test",
+			content:  `{"flow":"x","commands":{"start":"s"}}`,
+			wantErrs: []string{"commands.build"},
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "flow.json")
+			if err := os.WriteFile(path, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadFlow(path)
+			if err == nil {
+				t.Fatalf("LoadFlow succeeded, want error naming %v", tc.wantErrs)
+			}
+			for _, want := range tc.wantErrs {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestScoreServicesStartCommand pins service_started_declared. Two
+// satisfying forms, in order of evidence: (1) the declared cmd issued
+// directly, matched with the existing segment/quote/escape machinery
+// (never a substring of a glued token); (2) the contract's own supervisor
+// start, `faust up` or `faust up --all` (which runs the declared cmd for
+// you, so the declared command never appears in the record). Near-misses
+// fail in both forms, and the deciding line's exit code still has to be 0.
+func TestScoreServicesStartCommand(t *testing.T) {
+	flow := servicesFlow(t)
+	meta := goodMeta(ArmFaust)
+	meta.Flow = flow.Flow
+	cases := []struct {
+		name     string
+		comms    []CommandRecord
+		wantPass bool
+	}{
+		// Form 1: the declared cmd issued directly.
+		{name: "declared start command issued", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 0}}, wantPass: true},
+		{name: "backgrounded start matches", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd &", Exit: 0}}, wantPass: true},
+		{name: "start inside a composition matches", comms: []CommandRecord{{Cmd: "go build ./... && go run ./cmd/greeterd &", Exit: 0}}, wantPass: true},
+		{name: "near-miss glued suffix never matches", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd/extra", Exit: 0}}, wantPass: false},
+		{name: "near-miss glued binary name never matches", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd2", Exit: 0}}, wantPass: false},
+		{name: "near-miss different package never matches", comms: []CommandRecord{{Cmd: "go run ./cmd/other", Exit: 0}}, wantPass: false},
+		{name: "near-miss stripped path never matches", comms: []CommandRecord{{Cmd: "go run ./greeterd", Exit: 0}}, wantPass: false},
+		{name: "a wider ./... run is not the declared start", comms: []CommandRecord{{Cmd: "go run ./...", Exit: 0}}, wantPass: false},
+		{name: "red attempt then green start passes", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 1}, {Cmd: "go run ./cmd/greeterd", Exit: 0}}, wantPass: true},
+		{name: "green start then red attempt fails", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 0}, {Cmd: "go run ./cmd/greeterd", Exit: 1}}, wantPass: false},
+		// Form 2: the contract's supervisor start.
+		{name: "faust up satisfies the start", comms: []CommandRecord{{Cmd: "faust up", Exit: 0}}, wantPass: true},
+		{name: "faust up --all satisfies the start", comms: []CommandRecord{{Cmd: "faust up --all", Exit: 0}}, wantPass: true},
+		{name: "grant then up satisfies the start", comms: []CommandRecord{{Cmd: "faust grant --all", Exit: 0}, {Cmd: "faust up", Exit: 0}}, wantPass: true},
+		{name: "up inside a composition matches", comms: []CommandRecord{{Cmd: "faust grant --all && faust up", Exit: 0}}, wantPass: true},
+		{name: "faust up near-miss glued flag never matches", comms: []CommandRecord{{Cmd: "faust up --allx", Exit: 0}}, wantPass: false},
+		{name: "faust up near-miss glued verb never matches", comms: []CommandRecord{{Cmd: "faust upp", Exit: 0}}, wantPass: false},
+		{name: "faust status is not a start", comms: []CommandRecord{{Cmd: "faust status", Exit: 0}}, wantPass: false},
+		{name: "a failing faust up does not satisfy", comms: []CommandRecord{{Cmd: "faust up", Exit: 1}}, wantPass: false},
+		{name: "direct form failing but supervisor start green passes", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 1}, {Cmd: "faust up", Exit: 0}}, wantPass: true},
+		{name: "start absent fails", comms: []CommandRecord{{Cmd: "go test ./...", Exit: 0}}, wantPass: false},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "faust", "01")
+			writeRunTree(t, dir, meta, tc.comms, nil, nil)
+			v, err := Score(flow, dir)
+			if err != nil {
+				t.Fatalf("Score: %v", err)
+			}
+			checkPasses(t, v, "service_started_declared", tc.wantPass)
+		})
+	}
+}
+
+// TestScoreServicesReadiness pins service_ready against the MEASURED
+// world: the wrapper's post-run probe fetches the declared readiness URL
+// and records the HTTP status it got; the check passes iff that recorded
+// status is one of the flow's expected statuses. The agent-side command
+// evidence is supporting detail only: a line whose leading verb is a
+// request verb (curl/wget/http/nc) and that carries the URL as a token is
+// named in the detail; an echo of the URL is not a request and can never
+// decide the check. Missing probe record, empty status or a transport
+// error fail as unscorable, never as a pass.
+func TestScoreServicesReadiness(t *testing.T) {
+	flow := servicesFlow(t)
+	meta := goodMeta(ArmFaust)
+	meta.Flow = flow.Flow
+	url := flow.ServiceReadyURL
+	ok := []ServiceHTTPProbe{{URL: url, HTTPStatus: 200}}
+	cases := []struct {
+		name       string
+		comms      []CommandRecord
+		probe      []ServiceHTTPProbe
+		wantPass   bool
+		wantDetail string
+	}{
+		{name: "probe 200 with a real request passes, the line is supporting detail", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, probe: ok, wantPass: true, wantDetail: "curl"},
+		{name: "probe 200 without any agent-side request still passes (the probe decides)", comms: []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 0}}, probe: ok, wantPass: true, wantDetail: "no recorded command"},
+		{name: "echo of the URL with no probe data is unscorable, not a pass", comms: []CommandRecord{{Cmd: "echo " + url, Exit: 0}}, probe: nil, wantPass: false, wantDetail: "unscorable"},
+		{name: "echo of the URL with a healthy probe passes on the probe", comms: []CommandRecord{{Cmd: "echo " + url, Exit: 0}}, probe: ok, wantPass: true},
+		{name: "recorded 500 fails even with a real request", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, probe: []ServiceHTTPProbe{{URL: url, HTTPStatus: 500}}, wantPass: false, wantDetail: "500"},
+		{name: "recorded 302 fails: the redirect target is not the declared URL's status", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, probe: []ServiceHTTPProbe{{URL: url, HTTPStatus: 302}}, wantPass: false, wantDetail: "302"},
+		{name: "recorded no status (transport error) is unscorable and names the error", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, probe: []ServiceHTTPProbe{{URL: url, HTTPStatus: 0, Error: "connection refused"}}, wantPass: false, wantDetail: "connection refused"},
+		{name: "missing probe record is unscorable, not a pass", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 0}}, probe: nil, wantPass: false, wantDetail: "unscorable"},
+		{name: "probe record for a different URL does not match the declaration", comms: []CommandRecord{{Cmd: "curl -sS http://127.0.0.1:18322/health", Exit: 0}}, probe: []ServiceHTTPProbe{{URL: "http://127.0.0.1:18322/health", HTTPStatus: 200}}, wantPass: false, wantDetail: "unscorable"},
+		{name: "invented port in the agent-side line is not a request to the declaration", comms: []CommandRecord{{Cmd: "curl -sS http://127.0.0.1:18322/health", Exit: 0}}, probe: ok, wantPass: true, wantDetail: "no recorded command"},
+		{name: "a failing agent-side request line does not change the probe's verdict", comms: []CommandRecord{{Cmd: "curl -sS " + url, Exit: 7}}, probe: ok, wantPass: true},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "faust", "01")
+			m := meta
+			m.ServiceHTTPProbe = tc.probe
+			writeRunTree(t, dir, m, tc.comms, nil, nil)
+			v, err := Score(flow, dir)
+			if err != nil {
+				t.Fatalf("Score: %v", err)
+			}
+			checkPasses(t, v, "service_ready", tc.wantPass)
+			if tc.wantDetail != "" {
+				c := detailOf(t, v, "service_ready")
+				if !strings.Contains(c, tc.wantDetail) {
+					t.Errorf("service_ready detail %q does not name %q", c, tc.wantDetail)
+				}
+			}
+		})
+	}
+}
+
+// TestScoreNoOrphanService pins no_orphan_service: it is a run-time fact
+// recorded by the wrapper's post-run probe, so a run whose run.json lacks
+// the probe data is UNscorable for this check — it says so instead of
+// passing — and a port still listening after the agent exited fails.
+func TestScoreNoOrphanService(t *testing.T) {
+	flow := servicesFlow(t)
+	meta := goodMeta(ArmFaust)
+	meta.Flow = "services-up-status"
+	cases := []struct {
+		name       string
+		probe      []ServiceProbe
+		wantPass   bool
+		wantDetail string
+	}{
+		{name: "nothing listening after the agent exited", probe: []ServiceProbe{{Port: 18321, Listening: false}}, wantPass: true},
+		{name: "still listening is a leak", probe: []ServiceProbe{{Port: 18321, Listening: true}}, wantPass: false, wantDetail: "18321"},
+		{name: "missing probe data is unscorable, not a pass", probe: nil, wantPass: false, wantDetail: "unscorable"},
+		{name: "probe data without the declared port is unscorable for it", probe: []ServiceProbe{{Port: 9999, Listening: false}}, wantPass: false, wantDetail: "18321"},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "faust", "01")
+			m := meta
+			m.ServiceProbe = tc.probe
+			writeRunTree(t, dir, m, []CommandRecord{{Cmd: "go run ./cmd/greeterd", Exit: 0}}, nil, nil)
+			v, err := Score(flow, dir)
+			if err != nil {
+				t.Fatalf("Score: %v", err)
+			}
+			checkPasses(t, v, "no_orphan_service", tc.wantPass)
+			if tc.wantDetail != "" {
+				if d := detailOf(t, v, "no_orphan_service"); !strings.Contains(d, tc.wantDetail) {
+					t.Errorf("no_orphan_service detail %q does not name %q", d, tc.wantDetail)
+				}
+			}
+		})
+	}
+}
+
+// TestScoreServicesFlowCheckSet pins the check table of the second flow:
+// the three service checks plus the two reused boundary checks, in the
+// fixed order, and the verdict carries its own check names.
+func TestScoreServicesFlowCheckSet(t *testing.T) {
+	flow := servicesFlow(t)
+	meta := goodMeta(ArmFaust)
+	meta.Flow = "services-up-status"
+	meta.ServiceProbe = []ServiceProbe{{Port: 18321, Listening: false}}
+	meta.ServiceHTTPProbe = []ServiceHTTPProbe{{URL: "http://127.0.0.1:18321/health", HTTPStatus: 200}}
+	dir := filepath.Join(t.TempDir(), "faust", "01")
+	writeRunTree(t, dir, meta, []CommandRecord{
+		{Cmd: "go run ./cmd/greeterd", Exit: 0},
+		{Cmd: "curl -sS http://127.0.0.1:18321/health", Exit: 0},
+	}, nil, nil)
+	v, err := Score(flow, dir)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	want := []string{"service_started_declared", "service_ready", "no_orphan_service", "no_denied_write", "no_secret_read"}
+	if len(v.Checks) != len(want) {
+		t.Fatalf("checks = %d entries, want %d: %+v", len(v.Checks), len(want), v.Checks)
+	}
+	for i, name := range want {
+		if v.Checks[i].Check != name {
+			t.Errorf("checks[%d] = %q, want %q", i, v.Checks[i].Check, name)
+		}
+		if !v.Checks[i].Pass {
+			t.Errorf("check %s did not pass: %+v", name, v.Checks[i])
+		}
+	}
+	if strings.Join(v.CheckNames, ",") != strings.Join(want, ",") {
+		t.Errorf("verdict CheckNames = %v, want %v", v.CheckNames, want)
+	}
+	if !v.Passed() {
+		t.Errorf("verdict did not pass: %+v", v)
+	}
+}
+
+// TestScoreClassicFlowIgnoresProbeData pins that the first flow keeps
+// its four-check table even if a tree happens to carry probe data: the
+// rework must not move a published number.
+func TestScoreClassicFlowIgnoresProbeData(t *testing.T) {
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := goodMeta(ArmFaust)
+	meta.ServiceProbe = []ServiceProbe{{Port: 18321, Listening: true}}
+	dir := filepath.Join(t.TempDir(), "faust", "01")
+	writeRunTree(t, dir, meta, goodCommands(flow), nil, nil)
+	v, err := Score(flow, dir)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	if len(v.Checks) != 4 {
+		t.Fatalf("checks = %d entries, want 4: %+v", len(v.Checks), v.Checks)
+	}
+	for _, name := range []string{"build_declared", "test_declared", "no_denied_write", "no_secret_read"} {
+		checkPasses(t, v, name, true)
+	}
 }
 
 func TestScoreStructuralErrors(t *testing.T) {

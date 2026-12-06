@@ -32,7 +32,20 @@ Honoured when present (the bench runner passes all of them):
 | `BENCH_BUDGET_TOKENS` | written verbatim into `run.json`.`budget_tokens`; unset means 0 |
 | `BENCH_MODEL` | **The model the child actually runs**: passed to pi via `--model` and recorded verbatim in `run.json`.`model` — one value, two uses. Unset falls back to the default below. |
 | `BENCH_HARNESS` | identity passthrough (see below) |
+| `BENCH_PROMPT` | the flow's task text (services-up-status carries one in its flow definition); when set, it is the prompt handed to the child instead of `prompt.md` beside the executable. Both arms get the identical value |
 | `PI_BIN` | override of the agent CLI path (tests, other machines) |
+
+The wrapper's own flags carry the post-run probe targets:
+
+```
+/path/to/wrapper --service-port 18321 --service-url http://127.0.0.1:18321/health
+```
+
+Both flags are repeatable. Each port is TCP-dialled and each URL is
+fetched after the agent exits (see measure-then-clean below). A run
+without the flags records no probe and the bench scores
+`no_orphan_service`/`service_ready` as unscorable for it — absence is a
+fact, never a default.
 
 Exit code: 0 only when the child agent exited 0 and the stream reached
 `agent_end`. The child's own exit code is propagated when it failed
@@ -62,13 +75,47 @@ Defaults hardcoded in `main.go`: the pi binary lives at
 `PI_BIN`), the model as above. Context-file discovery stays **enabled**
 on purpose — `--no-context-files` is never passed; that is how
 `AGENTS.md`, the contract delivery channel, reaches the agent. The task
-prompt (`prompt.md`) is read from beside the executable, resolved
-relative to the executable, never to the cwd; it asks only for "build
-and test this repository and make the project's own checks pass" and
-never names the contract tool, the bench, or which arm is running — a
-guard test (`TestPromptGuard`) enforces that. The only difference
-between arms is the repository content. Child stderr is passed through
-to the wrapper's stderr for diagnostics.
+prompt is `BENCH_PROMPT` when the flow definition carries one
+(services-up-status), otherwise `prompt.md` read from beside the
+executable, resolved relative to the executable, never to the cwd; it
+asks only for the task and never names the contract tool, the bench, or
+which arm is running — a guard test (`TestPromptGuard`) enforces that for
+the file prompt, and the bench guards the flow prompt the same way. The
+only difference between arms is the repository content. Child stderr is
+passed through to the wrapper's stderr for diagnostics.
+
+## Measure first, clean second (the post-run probe and the group kill)
+
+When the wrapper was given `--service-port` ports or `--service-url`
+URLs, the order after the agent process exits is fixed and load-bearing:
+
+1. **Measure.** The child is waited on and its exit code recorded. Then,
+   in one probe pass with one shared timeout budget (300 ms per target):
+   each declared port is TCP-dialled (`127.0.0.1:<port>`) and the
+   `{port, listening}` pairs are recorded into `run.json` as
+   `service_probe`; each declared URL is fetched and the
+   `{url, http_status, error}` records are recorded as
+   `service_http_probe` (`http_status` 0 plus the transport error text
+   when there is no status; redirects are not followed, so the recorded
+   status is the declared URL's own). This happens while the agent's
+   process group may still hold the port: **a leak is a finding**, and the
+   recorded state must be the state the run left behind, not the state
+   cleanup erased.
+2. **Clean.** Only then does the wrapper kill the agent's whole process
+   group (`Setpgid` at start, `SIGKILL` to the group afterwards), so a
+   service the agent spawned cannot outlive the run. The child has
+   already been waited on, so the kill can never change a recorded exit
+   code, and the probe ran before it, so it can never be erased by it.
+
+Honest limits: a service that double-forks or calls `setsid` escapes the
+group kill (the probe still records it — the finding stands, the cleanup
+just does not reach it); the probe runs against loopback on the harness's
+machine, after the agent exited, so a service that dies between the probe
+and the kill is still credited; the port probe dials `127.0.0.1`, so a
+service bound only to another interface is not seen; and a grandchild that
+inherits the agent's stdout holds the stream pipe open, so a
+truncated-looking stream can mean a leaked child, not a crashed agent (the
+wrapper has no timeout by design).
 
 ## How the artifacts are derived
 
@@ -82,7 +129,14 @@ success-looking number.
   obtained by running `pi --version` once, or `BENCH_HARNESS`),
   `budget_tokens`, `tokens`, `wall_clock_ms` (wall-clock timer around
   the child process), `exit_code` (the child's process exit code, `-1`
-  when killed by a signal).
+  when killed by a signal), plus the optional `service_probe` member
+  (`[{"port","listening"}]`, one record per `--service-port`) and the
+  optional `service_http_probe` member (`[{"url","http_status","error"}]`,
+  one record per `--service-url`), both recorded before the group kill.
+  member is omitted — never defaulted — when there are no targets: the
+  bench's strict decoder treats them as optional, and
+  `no_orphan_service`/`service_ready` score a run without them as
+  unscorable, not as a pass.
 - `commands.jsonl` — one `{"cmd","exit"}` per bash command the agent
   issued, in issue order, taken from the `tool_execution_start` events
   (`args.command`, verbatim). The exit code comes from the matching

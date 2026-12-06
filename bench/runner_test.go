@@ -289,6 +289,33 @@ func TestRunnerRequiresExec(t *testing.T) {
 	}
 }
 
+// TestAgentEnvPassesFlowPrompt pins the prompt channel: the flow
+// definition is the single source of the task prompt, and both arms get
+// the identical value. A classic flow without a prompt field passes no
+// BENCH_PROMPT at all (the wrapper falls back to its own prompt file).
+func TestAgentEnvPassesFlowPrompt(t *testing.T) {
+	svc := Flow{Flow: "services-up-status", Prompt: "get the service up", Commands: map[string]string{"start": "go run ./cmd/greeterd"}}
+	faust := AgentEnv(svc, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "")
+	prose := AgentEnv(svc, ArmProse, "/tmp/repo", "/tmp/art", 0, 0, "", "")
+	find := func(env []string, key string) (string, bool) {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key+"=") {
+				return kv[len(key)+1:], true
+			}
+		}
+		return "", false
+	}
+	fv, okF := find(faust, "BENCH_PROMPT")
+	pv, okP := find(prose, "BENCH_PROMPT")
+	if !okF || !okP || fv != "get the service up" || pv != fv {
+		t.Errorf("BENCH_PROMPT faust=(%q,%v) prose=(%q,%v), want the flow prompt identically in both arms", fv, okF, pv, okP)
+	}
+	classic := Flow{Flow: "cold-build-test", Commands: map[string]string{"build": "b", "test": "t"}}
+	if _, ok := find(AgentEnv(classic, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", ""), "BENCH_PROMPT"); ok {
+		t.Error("classic flow without a prompt field must not pass BENCH_PROMPT")
+	}
+}
+
 func TestAgentEnvSameBudgetBothArms(t *testing.T) {
 	flow, err := LoadFlow("flows/cold-build-test.json")
 	if err != nil {

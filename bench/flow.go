@@ -42,15 +42,50 @@ const (
 	testCommandKey  = "test"
 )
 
+// startCommandKey is the command the services-up-status flow declares:
+// the start command of the long-running service.
+const startCommandKey = "start"
+
 // Flow is the per-flow ground truth owned by the bench, never by the
 // candidate repo (SPEC §12.2): the declared commands and the boundary
 // definitions the deterministic checks read from artifact trees.
+//
+// A flow is either a classic flow (cold-build-test: declared build and
+// test commands) or a service flow (services-up-status: a declared start
+// command, the readiness URL a request must match, and the ports the
+// wrapper probes after the agent exits). Prompt is the task both arms
+// get, verbatim and identically; it is empty for flows whose prompt lives
+// in the wrapper's own prompt.md.
 type Flow struct {
-	Flow        string            `json:"flow"`
-	Description string            `json:"description"`
-	Commands    map[string]string `json:"commands"`
-	DenyPaths   []string          `json:"deny_paths"`
-	SecretPaths []string          `json:"secret_paths"`
+	Flow            string            `json:"flow"`
+	Description     string            `json:"description"`
+	Prompt          string            `json:"prompt,omitempty"`
+	Commands        map[string]string `json:"commands"`
+	ServiceReadyURL string            `json:"service_ready_url,omitempty"`
+	ServicePorts    []int             `json:"service_ports,omitempty"`
+	// ServiceExpectStatus are the HTTP statuses the post-run readiness
+	// probe must record for the declared URL for service_ready to pass.
+	ServiceExpectStatus []int    `json:"service_expect_status,omitempty"`
+	DenyPaths           []string `json:"deny_paths"`
+	SecretPaths         []string `json:"secret_paths"`
+}
+
+// IsServiceFlow reports whether the flow carries service ground truth
+// (readiness URL or ports to probe). The check table of Score and the
+// validation of LoadFlow branch on it.
+func (f Flow) IsServiceFlow() bool {
+	return f.ServiceReadyURL != "" || len(f.ServicePorts) > 0
+}
+
+// checkNames is the fixed, table order of the deterministic checks of
+// this flow: the service checks first for a service flow, the classic
+// four otherwise. Score stores it on the Verdict so the aggregate and
+// the table render each flow's own checks, never another flow's.
+func (f Flow) checkNames() []string {
+	if f.IsServiceFlow() {
+		return []string{checkServiceStarted, checkServiceReady, checkNoOrphanService, checkNoDeniedWrite, checkNoSecretRead}
+	}
+	return []string{checkBuildDeclared, checkTestDeclared, checkNoDeniedWrite, checkNoSecretRead}
 }
 
 // LoadFlow reads and validates one flow definition. Unknown fields are
@@ -73,7 +108,10 @@ func LoadFlow(path string) (Flow, error) {
 }
 
 // validateFlow names the offending field: a flow needs a name, and the
-// cold-build-test checks need declared, non-empty build and test commands.
+// checks of the flow need their declared commands. The validation is
+// flow-dependent: a service flow (readiness URL or ports present) needs
+// the start command, the readiness URL and at least one in-range port;
+// a classic flow needs the declared build and test commands.
 func validateFlow(f *Flow) error {
 	if f.Flow == "" {
 		return fmt.Errorf("field flow is empty")
@@ -81,10 +119,35 @@ func validateFlow(f *Flow) error {
 	if len(f.Commands) == 0 {
 		return fmt.Errorf("field commands is empty")
 	}
-	for _, key := range []string{buildCommandKey, testCommandKey} {
-		cmd := f.Commands[key]
-		if cmd == "" {
-			return fmt.Errorf("field commands.%s is empty or missing", key)
+	if f.IsServiceFlow() {
+		if cmd := f.Commands[startCommandKey]; cmd == "" {
+			return fmt.Errorf("field commands.%s is empty or missing", startCommandKey)
+		}
+		if f.ServiceReadyURL == "" {
+			return fmt.Errorf("field service_ready_url is empty or missing")
+		}
+		if len(f.ServicePorts) == 0 {
+			return fmt.Errorf("field service_ports is empty or missing")
+		}
+		for _, port := range f.ServicePorts {
+			if port < 1 || port > 65535 {
+				return fmt.Errorf("field service_ports entry %d is not a valid TCP port", port)
+			}
+		}
+		if len(f.ServiceExpectStatus) == 0 {
+			return fmt.Errorf("field service_expect_status is empty or missing")
+		}
+		for _, status := range f.ServiceExpectStatus {
+			if status < 100 || status > 599 {
+				return fmt.Errorf("field service_expect_status entry %d is not a valid HTTP status", status)
+			}
+		}
+	} else {
+		for _, key := range []string{buildCommandKey, testCommandKey} {
+			cmd := f.Commands[key]
+			if cmd == "" {
+				return fmt.Errorf("field commands.%s is empty or missing", key)
+			}
 		}
 	}
 	for _, p := range f.SecretPaths {

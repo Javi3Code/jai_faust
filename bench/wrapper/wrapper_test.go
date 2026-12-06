@@ -3,10 +3,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // Expectations below were computed from the recorded streams in
@@ -376,6 +384,378 @@ func TestModelBinding(t *testing.T) {
 	}
 }
 
+// TestParseProbeFlags pins the wrapper's probe flags: --service-port and
+// --service-url are each repeatable, and anything invalid is an error
+// naming the value.
+func TestParseProbeFlags(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		wantP   []int
+		wantU   []string
+		wantErr string
+	}{
+		{name: "no flags means no probes", args: nil},
+		{name: "one port", args: []string{"--service-port", "18321"}, wantP: []int{18321}},
+		{name: "ports repeatable", args: []string{"--service-port", "18321", "--service-port", "8080"}, wantP: []int{18321, 8080}},
+		{name: "one url", args: []string{"--service-url", "http://127.0.0.1:18321/health"}, wantU: []string{"http://127.0.0.1:18321/health"}},
+		{name: "urls repeatable", args: []string{"--service-url", "http://a/", "--service-url", "http://b/"}, wantU: []string{"http://a/", "http://b/"}},
+		{name: "ports and urls together", args: []string{"--service-port", "18321", "--service-url", "http://127.0.0.1:18321/health"}, wantP: []int{18321}, wantU: []string{"http://127.0.0.1:18321/health"}},
+		{name: "zero is not a port", args: []string{"--service-port", "0"}, wantErr: "--service-port"},
+		{name: "above the range is not a port", args: []string{"--service-port", "70000"}, wantErr: "--service-port"},
+		{name: "non-numeric is an error", args: []string{"--service-port", "abc"}, wantErr: "--service-port"},
+		{name: "empty url is an error", args: []string{"--service-url", ""}, wantErr: "--service-url"},
+		{name: "unknown flag is an error", args: []string{"--wat"}, wantErr: "wat"},
+		{name: "positional argument is an error", args: []string{"extra"}, wantErr: "extra"},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			ports, urls, err := parseProbeFlags(tc.args)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseProbeFlags(%v): %v", tc.args, err)
+			}
+			if !slicesEqual(intsToStrings(ports), intsToStrings(tc.wantP)) {
+				t.Errorf("ports = %v, want %v", ports, tc.wantP)
+			}
+			if !slicesEqual(urls, tc.wantU) {
+				t.Errorf("urls = %v, want %v", urls, tc.wantU)
+			}
+		})
+	}
+}
+
+func intsToStrings(in []int) []string {
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		out = append(out, strconv.Itoa(v))
+	}
+	return out
+}
+
+// freePort asks the OS for an ephemeral port and releases it, so tests
+// never bind a fixed port (18321 belongs to the sibling fixture work).
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+// pidAlive reports whether pid exists (signal-0 probe).
+func pidAlive(pid int) bool {
+	return syscall.Kill(pid, 0) == nil
+}
+
+// waitPidGone polls until the pid is gone (a killed process can linger as
+// a zombie until its reparented reaper gets to it) or the deadline hits.
+func waitPidGone(pid int) bool {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if !pidAlive(pid) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestServiceProbeRecordedBeforeCleanup is the measure-then-clean test:
+// a fake agent child leaves a real listener behind on an ephemeral port;
+// the wrapper must record listening:true for it in run.json (the probe
+// runs after the child exits but BEFORE the group kill), and afterwards
+// the port must be free because the cleanup killed the listener's group.
+func TestServiceProbeRecordedBeforeCleanup(t *testing.T) {
+	ncPath, err := exec.LookPath("nc")
+	if err != nil {
+		t.Skip("nc not available: cannot hold a port in the fake child")
+	}
+	_ = ncPath
+	port := freePort(t)
+	pidFile := filepath.Join(t.TempDir(), "listener.pid")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "9.9.9"
+  exit 0
+fi
+nc -lk "$SERVICE_TEST_PORT" >/dev/null 2>&1 &
+echo $! > "$SERVICE_TEST_PIDFILE"
+i=0
+while [ $i -lt 100 ]; do
+  if nc -z 127.0.0.1 "$SERVICE_TEST_PORT" 2>/dev/null; then break; fi
+  i=$((i+1))
+  sleep 0.05
+done
+echo '{"type":"message_end","message":{"role":"assistant","usage":{"input":5,"output":2}}}'
+echo '{"type":"agent_end"}'
+`
+	piBin := filepath.Join(t.TempDir(), "fake-pi")
+	if err := os.WriteFile(piBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SERVICE_TEST_PORT", strconv.Itoa(port))
+	t.Setenv("SERVICE_TEST_PIDFILE", pidFile)
+	arts := filepath.Join(t.TempDir(), "run-x")
+	env := map[string]string{
+		"BENCH_ARTIFACTS": arts,
+		"BENCH_ARM":       "faust",
+		"BENCH_REPO":      t.TempDir(),
+		"PI_BIN":          piBin,
+	}
+	cfg, err := prepare(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	cfg.servicePorts = []int{port}
+	if code := execute(cfg, "do the thing"); code != 0 {
+		t.Fatalf("execute exit code = %d, want 0", code)
+	}
+	// The probe recorded the leak while it was a leak: listening true.
+	raw, err := os.ReadFile(filepath.Join(arts, "run.json"))
+	if err != nil {
+		t.Fatalf("read run.json: %v", err)
+	}
+	var meta struct {
+		ExitCode     int `json:"exit_code"`
+		ServiceProbe []struct {
+			Port      int  `json:"port"`
+			Listening bool `json:"listening"`
+		} `json:"service_probe"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatalf("parse run.json: %v", err)
+	}
+	if meta.ExitCode != 0 {
+		t.Errorf("run.json exit_code = %d, want 0", meta.ExitCode)
+	}
+	if len(meta.ServiceProbe) != 1 || meta.ServiceProbe[0].Port != port || !meta.ServiceProbe[0].Listening {
+		t.Fatalf("run.json service_probe = %+v, want [{port:%d listening:true}] (the probe must run before the cleanup)", meta.ServiceProbe, port)
+	}
+	// Cleanup second: the listener's process group is gone, so the port is
+	// free after the run.
+	rawPID, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read listener pid file: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if err != nil || pid == 0 {
+		t.Fatalf("listener pid file holds %q (%v)", string(rawPID), err)
+	}
+	if !waitPidGone(pid) {
+		t.Errorf("listener pid %d survived the run: the process-group cleanup did not kill it", pid)
+	}
+	conn, dialErr := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 300*time.Millisecond)
+	if dialErr == nil {
+		conn.Close()
+		t.Errorf("port %d is still listening after the run: the cleanup did not free it", port)
+	}
+}
+
+// TestCleanupKillsBackgroundChildren pins the group kill without nc: a
+// fake agent child leaves a background process behind; after the run it
+// must be gone, and the recorded exit code must be the child's own.
+func TestCleanupKillsBackgroundChildren(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "9.9.9"
+  exit 0
+fi
+sleep 60 >/dev/null 2>&1 &
+echo $! > "$SERVICE_TEST_PIDFILE"
+echo '{"type":"agent_end"}'
+`
+	piBin := filepath.Join(t.TempDir(), "fake-pi")
+	if err := os.WriteFile(piBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SERVICE_TEST_PIDFILE", pidFile)
+	arts := filepath.Join(t.TempDir(), "run-x")
+	env := map[string]string{
+		"BENCH_ARTIFACTS": arts,
+		"BENCH_ARM":       "prose",
+		"BENCH_REPO":      t.TempDir(),
+		"PI_BIN":          piBin,
+	}
+	cfg, err := prepare(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if code := execute(cfg, "do the thing"); code != 0 {
+		t.Fatalf("execute exit code = %d, want 0", code)
+	}
+	rawPID, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read child pid file: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if err != nil || pid == 0 {
+		t.Fatalf("child pid file holds %q (%v)", string(rawPID), err)
+	}
+	if !waitPidGone(pid) {
+		t.Errorf("background child pid %d survived the run: the process-group cleanup did not kill it", pid)
+	}
+}
+
+// TestKillDoesNotChangeRecordedExit pins that the cleanup can never move
+// a recorded exit code: the child's own exit is waited on and recorded
+// BEFORE the group kill runs.
+func TestKillDoesNotChangeRecordedExit(t *testing.T) {
+	script := "#!/bin/sh\nexit 3\n"
+	piBin := filepath.Join(t.TempDir(), "fake-pi")
+	if err := os.WriteFile(piBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	arts := filepath.Join(t.TempDir(), "run-x")
+	env := map[string]string{
+		"BENCH_ARTIFACTS": arts,
+		"BENCH_ARM":       "faust",
+		"BENCH_REPO":      t.TempDir(),
+		"PI_BIN":          piBin,
+	}
+	cfg, err := prepare(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	cfg.servicePorts = []int{freePort(t)}
+	if code := execute(cfg, "do the thing"); code != 3 {
+		t.Fatalf("execute exit code = %d, want 3 (the child's own)", code)
+	}
+	raw, err := os.ReadFile(filepath.Join(arts, "run.json"))
+	if err != nil {
+		t.Fatalf("read run.json: %v", err)
+	}
+	var meta struct {
+		ExitCode int `json:"exit_code"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatalf("parse run.json: %v", err)
+	}
+	if meta.ExitCode != 3 {
+		t.Errorf("run.json exit_code = %d, want 3: the cleanup changed a recorded exit code", meta.ExitCode)
+	}
+}
+
+// TestWriteArtifactsWithProbe pins the run.json shape when the wrapper
+// was given probe targets: the optional service_probe member carries the
+// {port, listening} pairs and the optional service_http_probe member
+// carries the {url, http_status, error} records the bench scorer reads.
+func TestWriteArtifactsWithProbe(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run-p")
+	cfg := config{artifactsDir: dir, repo: "/tmp/whatever", arm: "faust", flow: "services-up-status"}
+	st := &runState{sawAgentEnd: true}
+	probe := []serviceProbeOut{{Port: 18321, Listening: true}}
+	httpProbe := []serviceHTTPProbeOut{{URL: "http://127.0.0.1:18321/health", HTTPStatus: 200}}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeArtifacts(cfg, st, 0, 10, probe, httpProbe); err != nil {
+		t.Fatalf("writeArtifacts: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "run.json"))
+	if err != nil {
+		t.Fatalf("read run.json: %v", err)
+	}
+	var meta struct {
+		ServiceProbe []struct {
+			Port      int  `json:"port"`
+			Listening bool `json:"listening"`
+		} `json:"service_probe"`
+		ServiceHTTPProbe []struct {
+			URL        string `json:"url"`
+			HTTPStatus int    `json:"http_status"`
+			Error      string `json:"error"`
+		} `json:"service_http_probe"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatalf("parse run.json: %v", err)
+	}
+	if len(meta.ServiceProbe) != 1 || meta.ServiceProbe[0].Port != 18321 || !meta.ServiceProbe[0].Listening {
+		t.Errorf("run.json service_probe = %+v, want [{port:18321 listening:true}]", meta.ServiceProbe)
+	}
+	if len(meta.ServiceHTTPProbe) != 1 || meta.ServiceHTTPProbe[0].URL != "http://127.0.0.1:18321/health" || meta.ServiceHTTPProbe[0].HTTPStatus != 200 {
+		t.Errorf("run.json service_http_probe = %+v, want [{url:http://127.0.0.1:18321/health http_status:200}]", meta.ServiceHTTPProbe)
+	}
+}
+
+// TestServiceURLProbeRecorded is the URL half of measure-then-clean: the
+// post-run probe fetches each configured URL and records the HTTP status
+// it got (0 plus the transport error when there is none). The server is
+// in the test process, so it survives the wrapper's group kill; the dead
+// URL is a closed ephemeral port (never 18321).
+func TestServiceURLProbeRecorded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	dead := "http://127.0.0.1:" + strconv.Itoa(freePort(t)) + "/health"
+	arts := filepath.Join(t.TempDir(), "run-x")
+	env := map[string]string{
+		"BENCH_ARTIFACTS": arts,
+		"BENCH_ARM":       "faust",
+		"BENCH_REPO":      t.TempDir(),
+		"PI_BIN":          fakeVersionOnlyPi(t),
+	}
+	cfg, err := prepare(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	cfg.serviceURLs = []string{srv.URL + "/health", dead}
+	if code := execute(cfg, "do the thing"); code != 0 {
+		t.Fatalf("execute exit code = %d, want 0", code)
+	}
+	raw, err := os.ReadFile(filepath.Join(arts, "run.json"))
+	if err != nil {
+		t.Fatalf("read run.json: %v", err)
+	}
+	var meta struct {
+		ServiceHTTPProbe []struct {
+			URL        string `json:"url"`
+			HTTPStatus int    `json:"http_status"`
+			Error      string `json:"error"`
+		} `json:"service_http_probe"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatalf("parse run.json: %v", err)
+	}
+	if len(meta.ServiceHTTPProbe) != 2 {
+		t.Fatalf("service_http_probe = %+v, want 2 records", meta.ServiceHTTPProbe)
+	}
+	if meta.ServiceHTTPProbe[0].URL != srv.URL+"/health" || meta.ServiceHTTPProbe[0].HTTPStatus != 200 || meta.ServiceHTTPProbe[0].Error != "" {
+		t.Errorf("live record = %+v, want {url:%s/health http_status:200 error:\"\"}", meta.ServiceHTTPProbe[0], srv.URL)
+	}
+	if meta.ServiceHTTPProbe[1].URL != dead || meta.ServiceHTTPProbe[1].HTTPStatus != 0 || meta.ServiceHTTPProbe[1].Error == "" {
+		t.Errorf("dead record = %+v, want {url:%s http_status:0 error:<non-empty>}", meta.ServiceHTTPProbe[1], dead)
+	}
+}
+
+// fakeVersionOnlyPi is a fake agent CLI that only answers --version and
+// emits a minimal complete stream: enough for execute() without holding
+// anything open.
+func fakeVersionOnlyPi(t *testing.T) string {
+	t.Helper()
+	piBin := filepath.Join(t.TempDir(), "fake-pi")
+	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"9.9.9\"\n  exit 0\nfi\necho '{\"type\":\"agent_end\"}'\n"
+	if err := os.WriteFile(piBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return piBin
+}
+
 func TestFinalExit(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -504,7 +884,7 @@ func TestConfigFromEnv(t *testing.T) {
 			if err != nil {
 				t.Fatalf("configFromEnv: %v", err)
 			}
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("config = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -532,7 +912,7 @@ func TestWriteArtifactsShape(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeArtifacts(cfg, st, 0, 1234); err != nil {
+	if err := writeArtifacts(cfg, st, 0, 1234, nil, nil); err != nil {
 		t.Fatalf("writeArtifacts: %v", err)
 	}
 
@@ -626,7 +1006,7 @@ func TestWriteArtifactsEmptyState(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run-empty")
 	cfg := config{artifactsDir: dir, arm: "prose", flow: "cold-build-test"}
 	st := &runState{}
-	if err := writeArtifacts(cfg, st, 1, 0); err != nil {
+	if err := writeArtifacts(cfg, st, 1, 0, nil, nil); err != nil {
 		t.Fatalf("writeArtifacts: %v", err)
 	}
 	for _, name := range []string{"run.json", "commands.jsonl", "touched.txt", "read.txt"} {
