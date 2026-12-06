@@ -195,7 +195,7 @@ set to the copy and this environment:
 | `BENCH_MODEL` / `BENCH_HARNESS` | identity passthrough when set |
 | `BENCH_PROMPT` | the flow's task text, when the flow definition carries one (services-up-status); both arms get the identical value. Unset means the wrapper reads its own `prompt.md` beside the executable (cold-build-test) |
 | `BENCH_SERVICE_EXPECT_STATUS` | the flow's expected readiness statuses, comma-joined (services-up-status: `200`); the wrapper's sampler needs them to compute `ever_expected`. Both arms get the identical value; unset for classic flows |
-| `BENCH_PATH_PREPEND` | the directory the runner prepends to the child's `PATH` so `faust` resolves to the batch's `--faust-bin` binary; set only when the flag was given, identical for both arms |
+| `BENCH_PATH_PREPEND` | the directory the runner prepends to the child's `PATH` so `faust` resolves to the batch's `--faust-bin` binary; set only when the flag was given, identical for both arms. Contract: the value is always the directory itself (never the binary's file path), and it is child-facing only — the wrapper never reads it |
 
 The services flow also needs the wrapper's own post-run probe: its agent
 command must carry the flow's targets, `--agent '<wrapper> --service-port

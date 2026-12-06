@@ -33,7 +33,7 @@ Honoured when present (the bench runner passes all of them):
 | `BENCH_MODEL` | **The model the child actually runs**: passed to pi via `--model` and recorded verbatim in `run.json`.`model` — one value, two uses. Unset falls back to the default below. |
 | `BENCH_HARNESS` | identity passthrough (see below) |
 | `BENCH_PROMPT` | the flow's task text (services-up-status carries one in its flow definition); when set, it is the prompt handed to the child instead of `prompt.md` beside the executable. Both arms get the identical value |
-| `BENCH_PATH_PREPEND` | the directory the bench prepends to the child's `PATH` so `faust` resolves to the batch's `--faust-bin` binary (see `bench/README.md`). The wrapper does not read it — it is for the child agent — but both arms receive the identical value, so the toolbox never differs between arms |
+| `BENCH_PATH_PREPEND` | the directory the bench prepends to the child's `PATH` so `faust` resolves to the batch's `--faust-bin` binary (see `bench/README.md`); the value is always the directory itself, never the binary's file path. The wrapper does not read it — it is child-facing only — but both arms receive the identical value, so the toolbox never differs between arms |
 | `PI_BIN` | override of the agent CLI path (tests, other machines) |
 
 The wrapper's own flags carry the probe targets:

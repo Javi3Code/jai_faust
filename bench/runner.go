@@ -35,7 +35,9 @@ const (
 	// ever_expected, and both arms must get the same set.
 	envServiceExpectStatus = "BENCH_SERVICE_EXPECT_STATUS"
 	// envPathPrepend carries the directory that makes `faust` resolvable
-	// to the agent command (bench run --faust-bin). It is a separate
+	// to the agent command (bench run --faust-bin). The value is always
+	// the directory itself, never the binary's file path, and it is
+	// child-facing only: the wrapper never reads it. It is a separate
 	// variable, not a PATH rewrite: the runner builds the child's PATH
 	// from it, so the env contract itself stays arm-identical.
 	envPathPrepend = "BENCH_PATH_PREPEND"
@@ -216,8 +218,9 @@ func ensureFreshDir(dir string) (bool, error) {
 // arms), and the budget the caller fixed for both arms. Model and harness
 // identity are passed through when set. faustBinDir, when non-empty, is
 // passed as BENCH_PATH_PREPEND: the directory the runner prepends to the
-// child's PATH so `faust` resolves to the batch's binary. Both arms get
-// the identical value.
+// child's PATH so `faust` resolves to the batch's binary. The value is
+// the directory itself (callers pass a directory, never a file path),
+// child-facing only, and both arms get the identical value.
 func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, budgetWallMS int64, model, harness, faustBinDir string) []string {
 	env := []string{
 		envArm + "=" + string(arm),
@@ -255,18 +258,24 @@ func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, bud
 // command runs via `sh -c` inside the disposable repo copy with
 // AgentEnv's environment, output passed through, and returns exactly when
 // the process exits. Both arms receive the same budget because one
-// closure is shared, never one budget per arm. faustBinDir, when
-// non-empty, is prepended to the child's PATH (the directory holding the
-// batch's faust binary), identically for both arms: the contrast is the
-// contract, never the toolbox.
-func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, model, harness, faustBinDir string) Executor {
+// closure is shared, never one budget per arm. faustBin, when non-empty,
+// is the batch's faust binary path; its directory is derived once here —
+// the single place that knows the binary path — and that directory is
+// what BENCH_PATH_PREPEND carries and what gets prepended to the child's
+// PATH, identically for both arms: the contrast is the contract, never
+// the toolbox.
+func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, model, harness, faustBin string) Executor {
+	var binDir string
+	if faustBin != "" {
+		binDir = filepath.Dir(faustBin)
+	}
 	return func(ctx context.Context, arm Arm, copyDir, artifactDir string) error {
 		cmd := exec.CommandContext(ctx, "sh", "-c", agent)
 		cmd.Dir = copyDir
-		env := AgentEnv(flow, arm, copyDir, artifactDir, budgetTokens, budgetWallMS, model, harness, faustBinDir)
+		env := AgentEnv(flow, arm, copyDir, artifactDir, budgetTokens, budgetWallMS, model, harness, binDir)
 		cmd.Env = append(os.Environ(), env...)
-		if faustBinDir != "" {
-			cmd.Env = prependPath(cmd.Env, filepath.Dir(faustBinDir))
+		if binDir != "" {
+			cmd.Env = prependPath(cmd.Env, binDir)
 		}
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr

@@ -215,6 +215,63 @@ func TestAgentEnvFaustBinDirPrependsPath(t *testing.T) {
 	}
 }
 
+// TestAgentExecutorPathPrependCarriesDirectory pins the name/value
+// contract of BENCH_PATH_PREPEND (R2-001): the variable carries the
+// DIRECTORY the runner prepends to the child's PATH — an existing
+// directory that contains the configured binary — never the binary's
+// file path, and the child resolves `faust` to the configured binary.
+// If the name and the value ever disagree again, this fails.
+func TestAgentExecutorPathPrependCarriesDirectory(t *testing.T) {
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	faustBin := fakeFaustBin(t, binDir, "faust")
+	t.Setenv("PATH", "/usr/bin:/bin")
+	agent := `#!/bin/sh
+resolved=$(command -v faust) || exit 9
+printf 'prepend=%s\nresolved=%s\n' "$BENCH_PATH_PREPEND" "$resolved" > "$BENCH_ARTIFACTS/saw.txt"
+`
+	agentPath := filepath.Join(t.TempDir(), "agent.sh")
+	if err := os.WriteFile(agentPath, []byte(agent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exec := AgentExecutor(flow, "sh "+agentPath, 0, 0, "", "", faustBin)
+	for _, arm := range []Arm{ArmFaust, ArmProse} {
+		art := t.TempDir()
+		if err := exec(context.Background(), arm, t.TempDir(), art); err != nil {
+			t.Fatalf("%s arm: %v", arm, err)
+		}
+		saw, err := os.ReadFile(filepath.Join(art, "saw.txt"))
+		if err != nil {
+			t.Fatalf("%s arm: %v", arm, err)
+		}
+		var prepend, resolved string
+		for _, line := range strings.Split(strings.TrimSpace(string(saw)), "\n") {
+			if v, ok := strings.CutPrefix(line, "prepend="); ok {
+				prepend = v
+			}
+			if v, ok := strings.CutPrefix(line, "resolved="); ok {
+				resolved = v
+			}
+		}
+		info, err := os.Stat(prepend)
+		if err != nil {
+			t.Fatalf("%s arm: BENCH_PATH_PREPEND = %q is not an existing directory: %v", arm, prepend, err)
+		}
+		if !info.IsDir() {
+			t.Errorf("%s arm: BENCH_PATH_PREPEND = %q is a file, want the directory the runner prepends to PATH", arm, prepend)
+		}
+		if got := filepath.Join(prepend, filepath.Base(faustBin)); got != faustBin {
+			t.Errorf("%s arm: BENCH_PATH_PREPEND = %q does not contain the configured binary %q (joined: %q)", arm, prepend, faustBin, got)
+		}
+		if resolved != faustBin {
+			t.Errorf("%s arm resolved faust to %q, want %q", arm, resolved, faustBin)
+		}
+	}
+}
+
 // TestAgentExecutorHonoursPathPrepend proves the prepend reaches the
 // child's PATH ahead of the host PATH, for both arms, from the same
 // directory.
