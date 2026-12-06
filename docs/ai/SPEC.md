@@ -561,14 +561,20 @@ harness does read: `AGENTS.md`.
 
 - **`faust show --agents-md`** emits, in text mode, a compact markdown block for
   `AGENTS.md`: one line saying `faust.yml` at the repository root is the contract
-  and must be read before running commands, the canonical build and test
-  commands, and the denied paths. When the manifest declares `services[]`, the
-  block also names each service with where it serves (`readiness.http.url` or
-  the port) and states that `faust up` starts the declared services, `faust
-  down` stops them, and starting them requires a grant (`faust grant --all`);
-  without one `faust up` exits 5 (`capability_not_granted`). It never prints
-  service env values or command strings. A manifest with no services renders
-  exactly the block without that section. It is not a JSON mode: `--agents-md` and
+  and that the block is its summary — the manifest carries detail beyond it —
+  never an imperative telling the agent to read the manifest (the block is the
+  channel that makes that read optional; a read imperative was measured to cost
+  more than it saves), the canonical build and test commands, and the denied
+  paths. When the manifest declares `services[]`, the block also names each
+  service with where it serves (`readiness.http.url` or the port) and states
+  that `faust up [service...]` starts the named services (all when none are
+  named) and returns only once the declared readiness passes — a service that
+  fails readiness is killed and `faust up` exits 4 — that `faust down
+  [service...]` stops them together with the processes they started, and that
+  starting them requires a grant (`faust grant --all`); without one `faust up`
+  exits 5 (`capability_not_granted`). It never prints service env values or
+  command strings. A manifest with no services renders exactly the block
+  without that section. It is not a JSON mode: `--agents-md` and
   `--json` are mutually exclusive, and passing both exits 1 (usage). Text output
   stays free to change and is never parsed by anything.
 - **`faust init --agents-md`** installs that block into `AGENTS.md` at the

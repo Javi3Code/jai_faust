@@ -5,6 +5,7 @@ package cli
 // special-character containment.
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -33,7 +34,7 @@ func testManifest() *manifest.Manifest {
 }
 
 // The services section: one line per service (name + where it serves), then
-// the faust up/down grant line. Exact bytes.
+// the faust up/down semantics line and the grant line. Exact bytes.
 func TestAgentsMDBlockServicesSection(t *testing.T) {
 	m := testManifest()
 	port := 5432
@@ -52,7 +53,7 @@ func TestAgentsMDBlockServicesSection(t *testing.T) {
 	want := `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract. Read it before running commands." + `
+` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
 
 Commands:
 - build: ` + "`go build ./...`" + `
@@ -62,7 +63,7 @@ Services:
 - greeterd: http://127.0.0.1:18321/health
 - db: port 5432
 
-` + "`faust up` starts the declared services and `faust down` stops them. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`)." + `
+` + "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`)." + `
 
 Denied paths:
 - ` + "`secret/**`" + `
@@ -74,13 +75,14 @@ Denied paths:
 	}
 }
 
-// A manifest with no services renders exactly the previous block: byte-for-
-// byte pin so the arms' diff stays limited to the new section.
+// A manifest with no services renders the block without any services
+// content: byte-for-byte pin (new definition) so the no-services case never
+// grows a Services section or an up/down/grant mention.
 func TestAgentsMDBlockNoServicesPinned(t *testing.T) {
 	want := `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract. Read it before running commands." + `
+` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
 
 Commands:
 - build: ` + "`go build ./...`" + `
@@ -135,6 +137,25 @@ func TestAgentsMDBlockSpecialCharsContained(t *testing.T) {
 	}
 	if !strings.Contains(svcLines[0], "[faust:end]") {
 		t.Fatalf("injected marker text must be neutralized, not literal: %q", svcLines[0])
+	}
+}
+
+// The block must never tell the reader to go read faust.yml: that imperative
+// is the measured cost — the agent pays for the block AND the YAML. The block
+// is the summary; faust.yml is the detail source. Word-boundary match, so
+// "readiness" never trips it.
+func TestAgentsMDBlockNoReadImperative(t *testing.T) {
+	m := testManifest()
+	port := 5432
+	m.Services = []manifest.Service{
+		{Name: "db", Cmd: "true", Readiness: manifest.Readiness{Port: &port}},
+	}
+	re := regexp.MustCompile(`(?i)\b(read|reading|cat)\b`)
+	for name, m := range map[string]*manifest.Manifest{"with services": m, "without services": testManifest()} {
+		got := renderAgentsMDString(m)
+		if loc := re.FindString(got); loc != "" {
+			t.Fatalf("%s block contains the imperative %q — the block must be the summary, not a pointer that forces a read:\n%s", name, loc, got)
+		}
 	}
 }
 

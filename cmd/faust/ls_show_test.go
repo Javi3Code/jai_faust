@@ -578,12 +578,12 @@ func TestShowIdempotent(t *testing.T) {
 // ---- show --agents-md: the AGENTS.md delivery block (SPEC §4.3.1) ---------
 
 // wantAgentsMD is the delivery block for a manifest WITHOUT services: the
-// pre-T58 shape, pinned byte-for-byte so a service-less contract renders
-// exactly as before.
+// same structure as every block, pinned byte-for-byte so a service-less
+// contract never grows service content.
 const wantAgentsMD = `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract. Read it before running commands." + `
+` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
 
 Commands:
 - build: ` + "`go build ./...`" + `
@@ -596,11 +596,11 @@ Denied paths:
 
 // wantAgentsMDWithServices is the block for lsShowManifest, which declares
 // the db service (port readiness): the services section plus the faust
-// up/down grant line (T58/S9).
+// up/down semantics and grant lines (T58/T59, S9).
 const wantAgentsMDWithServices = `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract. Read it before running commands." + `
+` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
 
 Commands:
 - build: ` + "`go build ./...`" + `
@@ -609,7 +609,7 @@ Commands:
 Services:
 - db: port 5432
 
-` + "`faust up` starts the declared services and `faust down` stops them. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`)." + `
+` + "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`)." + `
 
 Denied paths:
 - ` + "`secrets/**`" + `

@@ -40,7 +40,7 @@ commands:
 const wantAgentsBlockGo = `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract. Read it before running commands." + `
+` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
 
 Commands:
 - build: ` + "`go build ./...`" + `

@@ -461,7 +461,7 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 	fmt.Fprintln(w, agentsBeginMarker)
 	fmt.Fprintln(w, "## faust")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "`faust.yml` at the repository root is the contract. Read it before running commands.")
+	fmt.Fprintln(w, "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it.")
 	build, hasBuild := m.Commands["build"]
 	test, hasTest := m.Commands["test"]
 	buildStr := ""
@@ -496,7 +496,7 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 			}
 		}
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "`faust up` starts the declared services and `faust down` stops them. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`).")
+		fmt.Fprintln(w, "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`).")
 	}
 	if m.Boundaries != nil && len(m.Boundaries.DenyPaths) > 0 {
 		fmt.Fprintln(w)
