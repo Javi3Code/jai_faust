@@ -183,6 +183,24 @@ func TestScoreCommandComposition(t *testing.T) {
 			exit:      0,
 			buildPass: true, testPass: false,
 		},
+		{
+			name:      "backslash-escaped quote inside single quotes still splits correctly",
+			line:      "echo 'can\\'t match' ; go build ./greeter/...",
+			exit:      0,
+			buildPass: true, testPass: false,
+		},
+		{
+			name:      "backslash-escaped quote inside double quotes with pipe tails",
+			line:      "grep \"can\\'t match\" | tail -20 ; go test -count=1 ./greeter/...",
+			exit:      0,
+			buildPass: false, testPass: true,
+		},
+		{
+			name:      "escaped-quote composition with a genuinely different command",
+			line:      "grep \"can\\'t match\" ; go build ./...",
+			exit:      0,
+			buildPass: false, testPass: false,
+		},
 	}
 	for _, tc := range cases {
 		tc := tc

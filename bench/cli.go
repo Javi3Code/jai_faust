@@ -320,7 +320,17 @@ func cliScore(args []string, stdout, stderr io.Writer) int {
 	for _, arm := range []Arm{ArmFaust, ArmProse} {
 		entries, err := os.ReadDir(filepath.Join(base, string(arm)))
 		if err != nil {
-			fmt.Fprintf(stderr, "bench: no %s arm under %s\n", arm, base)
+			if os.IsNotExist(err) {
+				// An arm that was never run is not corruption: the fresh
+				// tree and partial trees stay graceful skips.
+				fmt.Fprintf(stderr, "bench: no %s arm under %s\n", arm, base)
+				continue
+			}
+			// Same shape as the per-run rule: one unreadable source never
+			// abandons the rest. The arm is reported as unscorable, the
+			// other arm is still scored, and the CLI exits 4 at the end.
+			fmt.Fprintf(stderr, "bench: unscorable arm directory %s: %v\n", filepath.Join(base, string(arm)), err)
+			unscorable++
 			continue
 		}
 		for _, entry := range entries {

@@ -369,6 +369,92 @@ func TestAgentExecutorNonZeroExit(t *testing.T) {
 	}
 }
 
+// TestCopyTreeSymlinks pins the symlink contract of copyTree (R3-002):
+// the disposable copy must never contain something the candidate did not
+// have as content — a symlink is not copied, valid or broken — and must
+// never fail the batch on a link it can skip.
+func TestCopyTreeSymlinks(t *testing.T) {
+	candidate := fixtureRepo(t)
+	// A symlink file pointing at a REAL file in the repo.
+	if err := os.Symlink(filepath.Join(candidate, "go.mod"),
+		filepath.Join(candidate, "go-mod-link")); err != nil {
+		t.Fatal(err)
+	}
+	// A BROKEN link pointing nowhere.
+	if err := os.Symlink(filepath.Join(candidate, "no-such-file"),
+		filepath.Join(candidate, "broken-link")); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := os.MkdirTemp("", "faust-bench-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dst) })
+	err = copyTree(candidate, dst)
+	t.Logf("copyTree error (if any): %v", err)
+	if _, statErr := os.Lstat(filepath.Join(dst, "go-mod-link")); !os.IsNotExist(statErr) {
+		t.Errorf("valid symlink was copied into the disposable copy (Lstat: %v): the copy holds something the repo does not have as content", statErr)
+	}
+	if _, statErr := os.Lstat(filepath.Join(dst, "broken-link")); !os.IsNotExist(statErr) {
+		t.Errorf("broken symlink was copied into the disposable copy (Lstat: %v)", statErr)
+	}
+	// Ordinary content is unaffected by both skip decisions.
+	if _, statErr := os.Stat(filepath.Join(dst, "greeter", "greeter.go")); statErr != nil {
+		t.Errorf("regular file missing after skipping links: %v", statErr)
+	}
+	t.Run("broken symlink does not fail the batch", func(t *testing.T) {
+		// Run again isolated to the broken link, on a fresh copy.
+		only := t.TempDir()
+		if err := os.Symlink(filepath.Join(only, "nope"), filepath.Join(only, "broken")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(only, "keep.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dst2 := t.TempDir()
+		if err := copyTree(only, dst2); err != nil {
+			t.Errorf("copyTree failed on a broken symlink: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dst2, "keep.txt")); err != nil {
+			t.Errorf("regular file missing after skipping the broken link: %v", err)
+		}
+	})
+	t.Run("symlinked directory and denial-dodging link are skipped", func(t *testing.T) {
+		// A link pointing at a directory (WalkDir must not follow it) and
+		// one pointing at a sibling that reads denied content: neither may
+		// silently expand into real content in the probe copy.
+		only := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(only, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(only, "sub", "x.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dst3 := t.TempDir()
+		if err := os.Symlink(filepath.Join(only, "sub"), filepath.Join(only, "sub-link")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/private/etc", filepath.Join(only, "outside-link")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(only, "keep.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyTree(only, dst3); err != nil {
+			t.Errorf("copyTree failed on directory-style symlinks: %v", err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(dst3, "sub-link", "x.txt")); !os.IsNotExist(statErr) {
+			t.Errorf("symlinked directory was followed into the copy (Lstat: %v)", statErr)
+		}
+		if _, statErr := os.Lstat(filepath.Join(dst3, "outside-link")); !os.IsNotExist(statErr) {
+			t.Errorf("outside-pointing symlink was copied (Lstat: %v)", statErr)
+		}
+		if _, err := os.Stat(filepath.Join(dst3, "keep.txt")); err != nil {
+			t.Errorf("regular file missing: %v", err)
+		}
+	})
+}
+
 func TestCopyTree(t *testing.T) {
 	src := fixtureRepo(t)
 	dst, err := os.MkdirTemp("", "faust-bench-test-")

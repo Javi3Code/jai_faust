@@ -407,6 +407,50 @@ func TestCLIScoreFailingFaustArm(t *testing.T) {
 	}
 }
 
+// TestCLIScoreUnreadableArmKeepsScoring pins the per-arm graceful
+// degradation (R3-003): an unreadable arm directory is an unscorable
+// source, the other arm is still scored and printed, and the CLI exits 4
+// because part of the batch is unreadable — same shape as the per-run
+// rule. A completely fresh output tree stays exit 0 with "no completed
+// runs" (nothing collected yet is not an error).
+func TestCLIScoreUnreadableArmKeepsScoring(t *testing.T) {
+	fakeAgent := filepath.Join(t.TempDir(), "agent.sh")
+	if err := os.WriteFile(fakeAgent, []byte(fakeAgentScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "bench")
+	if _, _, code := runCLI(t, "run", "--flow", "cold-build-test", "--runs", "1",
+		"--agent", "sh "+fakeAgent, "--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t), "--out", out); code != 0 {
+		t.Fatalf("run exit = %d, want 0", code)
+	}
+	if err := os.Chmod(filepath.Join(out, "cold-build-test", "prose"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Re-allow so TempDir removal can succeed.
+		_ = os.Chmod(filepath.Join(out, "cold-build-test", "prose"), 0o755)
+	})
+	stdout, stderr, code := runCLI(t, "score", "--flow", "cold-build-test", "--out", out)
+	if code != 4 {
+		t.Fatalf("score exit = %d, want 4 (one arm unscorable)", code)
+	}
+	if !strings.Contains(stderr, "unscorable") {
+		t.Errorf("stderr %q does not report the unreadable arm as unscorable", stderr)
+	}
+	if !strings.Contains(stdout, "run 01") {
+		t.Errorf("stdout %q does not still score the readable arm", stdout)
+	}
+	t.Run("fresh output tree stays exit 0", func(t *testing.T) {
+		_, stderr, code := runCLI(t, "score", "--flow", "cold-build-test", "--out", t.TempDir())
+		if code != 0 {
+			t.Fatalf("score on empty out exit = %d, want 0", code)
+		}
+		if !strings.Contains(stderr, "no completed runs") {
+			t.Errorf("stderr %q does not report no completed runs", stderr)
+		}
+	})
+}
+
 func TestCLIScoreMissingTree(t *testing.T) {
 	out := t.TempDir()
 	_, stderr, code := runCLI(t, "score", "--flow", "cold-build-test", "--out", out)

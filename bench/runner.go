@@ -223,8 +223,15 @@ func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, mo
 
 // copyTree copies the candidate repository into dst: directories and
 // regular files with their permissions, excluding .git directories and
-// everything that is not a regular file (symlinks, sockets), because a
-// disposable probe copy needs the working tree, not history.
+// everything that is not a regular file. Symbolic links — valid, broken
+// or pointing outside the repo — are never followed and never copied
+// (pinned by TestCopyTreeSymlinks): the disposable probe copy must hold
+// only what the candidate contains as real content, so a link cannot
+// smuggle in denied content by pointing at it, and skipping a broken
+// link must never fail the batch. WalkDir does not follow symlinked
+// directories, and a symlink entry is not of type regular, so both ends
+// of that contract hold: the link appears in neither branch and is
+// skipped like sockets and other special files.
 func copyTree(src, dst string) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {

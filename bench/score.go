@@ -157,6 +157,9 @@ func lineUses(declared, line string) bool {
 // shellSegments splits a shell command line into its top-level segments
 // on &&, ||, ;, | and single & (background). Single and double quotes
 // protect their contents; parentheses count as nesting (subshell).
+// A backslash escapes the next character, inside and outside quotes
+// (shell rule: \" does not open a quote, \\' inside single quotes does
+// not close it), so an escaped operator or quote is ordinary text.
 func shellSegments(line string) []string {
 	var segs []string
 	var cur strings.Builder
@@ -171,6 +174,13 @@ func shellSegments(line string) []string {
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		if quote != 0 {
+			if c == '\\' && i+1 < len(line) {
+				// Backslash escapes the next character inside quotes too.
+				cur.WriteByte(c)
+				i++
+				cur.WriteByte(line[i])
+				continue
+			}
 			if c == quote {
 				quote = 0
 			}
@@ -178,6 +188,15 @@ func shellSegments(line string) []string {
 			continue
 		}
 		switch c {
+		case '\\':
+			if i+1 < len(line) {
+				i++
+				cur.WriteByte(c)
+				cur.WriteByte(line[i])
+				continue
+			}
+			cur.WriteByte(c)
+			continue
 		case '\'', '"':
 			quote = c
 			cur.WriteByte(c)
