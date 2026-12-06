@@ -34,6 +34,7 @@ Commands:
   bench run --flow <name|path> --runs <N> --agent '<cmd>'
       --candidate-faust <dir> --candidate-prose <dir> --out <dir>
       [--budget-tokens <N>] [--budget-wall-ms <N>] [--model <s>] [--harness <s>] [--flows <dir>]
+      [--faust-bin <path>]
       Executes the two-arm loop: run 01 faust then prose, run 02 prose then
       faust, ... The two candidates are read separately, one per arm, and
       must be identical except for faust.yml and the AGENTS.md block — the
@@ -46,7 +47,12 @@ Commands:
       $BENCH_ARTIFACTS (see the wrapper contract in bench/README.md).
       A failed arm execution is recorded with its run and arm (marked
       FAILED in the output) and does not discard the other executions'
-      results. Exit 0 ok, 1 usage, 4 when at least one run failed.
+      results. --faust-bin makes the faust binary available to the agent
+      under that exact name on its PATH, identically for both arms (the
+      contrast is the contract, never the toolbox); the path is validated
+      at batch start (absolute, executable regular file) and the resolved
+      path is logged once and recorded in every run record. Exit 0 ok,
+      1 usage, 4 when at least one run failed.
   bench score --flow <name|path> --out <dir> [--flows <dir>]
       Re-scores an existing tree. Pure function of the flow definition and
       the artifact directories: no model call. An unreadable artifact tree
@@ -122,6 +128,7 @@ type benchFlags struct {
 	budgetWallMS   int64
 	model          string
 	harness        string
+	faustBin       string
 	help           bool
 }
 
@@ -227,6 +234,12 @@ func flagsOf(args []string, stderr io.Writer) (*benchFlags, bool) {
 			}
 			f.harness = v
 			i++
+		case "--faust-bin":
+			if v, ok = get(i+1, args[i]); !ok {
+				return nil, false
+			}
+			f.faustBin = v
+			i++
 		default:
 			fmt.Fprintf(stderr, "bench: unknown flag %q\n", args[i])
 			usageExit(stderr)
@@ -278,15 +291,21 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 		CandidateFaust: f.candidateFaust,
 		CandidateProse: f.candidateProse,
 		Out:            f.out,
-		Exec:           AgentExecutor(flow, f.agent, f.budgetTokens, f.budgetWallMS, f.model, f.harness),
+		FaustBin:       f.faustBin,
+		Exec:           AgentExecutor(flow, f.agent, f.budgetTokens, f.budgetWallMS, f.model, f.harness, f.faustBin),
 	}
 	records, err := r.RunAll(context.Background())
+	if r.FaustBin != "" {
+		// The resolved tool path is logged once per batch (SPEC §12.4:
+		// a result states the tool it ran against).
+		fmt.Fprintf(stdout, "faust_bin=%s\n", r.FaustBin)
+	}
 	for _, rec := range records {
 		if rec.Err != nil {
-			fmt.Fprintf(stdout, "run=%s arm=%s dir=%s FAILED: %v\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.Err)
+			fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s FAILED: %v\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin, rec.Err)
 			continue
 		}
-		fmt.Fprintf(stdout, "run=%s arm=%s dir=%s\n", rec.Run, rec.Arm, rec.ArtifactDir)
+		fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "bench: %v\n", err)

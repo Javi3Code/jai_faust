@@ -20,19 +20,28 @@ harness is not a result (SPEC 12.4), and a local model lets the sample size
 grow at no cost. The agent-side reviewer models of receipt-driven development
 are a different thing and are not what this note governs.
 
-To run a measurement:
+Every measurement run also needs `--faust-bin` pointing at the `faust`
+binary built from this tree: the agent runs inside a disposable copy with
+no `faust` on its `PATH`, so without the flag the faust arm's contract
+names a supervisor the agent cannot reach. The flag makes the binary
+available under that exact name on the agent's `PATH`, identically for
+both arms, and the run records the resolved path (SPEC 12.4). Build the
+binary first, then:
 
 ```
+go build -o bench/faust-bin ./cmd/faust
 go build -o bench/wrapper/wrapper ./bench/wrapper
 go run ./bench/cmd/bench run --flow cold-build-test --runs 6 \
   --agent "$PWD/bench/wrapper/wrapper" \
   --candidate-faust e2e/lab/contract --candidate-prose e2e/lab/base \
-  --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --out bench/runs
+  --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --faust-bin "$PWD/bench/faust-bin" --out bench/runs
 go run ./bench/cmd/bench score --flow cold-build-test --out bench/runs
 ```
 
 - The wrapper must be built inside `bench/wrapper/` because it resolves
   `prompt.md` beside the executable.
+- `--faust-bin` must be a binary built from this tree (the measured tool
+  version); the run records which path it used.
 - Artifact trees land under the gitignored `bench/runs/` and are disposable.
 - The committed evidence is `bench/results.md`.
 - The arms differ only in `faust.yml` and `AGENTS.md`; both arms get identical

@@ -600,7 +600,7 @@ func TestRunnerAndScoreShareOneFlowDefinition(t *testing.T) {
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	exec := AgentExecutor(flow, "sh "+path, 5000, 60000, "test-model", "test-harness")
+	exec := AgentExecutor(flow, "sh "+path, 5000, 60000, "test-model", "test-harness", "")
 	r := &Runner{Flow: flow, Runs: 1, CandidateFaust: fixtureRepo(t), CandidateProse: fixtureRepo(t), Out: filepath.Join(t.TempDir(), "bench"), Exec: exec}
 	recs, err := r.RunAll(context.Background())
 	if err != nil {

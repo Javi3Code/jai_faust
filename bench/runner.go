@@ -30,18 +30,27 @@ const (
 	envModel        = "BENCH_MODEL"
 	envHarness      = "BENCH_HARNESS"
 	envPrompt       = "BENCH_PROMPT"
+	// envPathPrepend carries the directory that makes `faust` resolvable
+	// to the agent command (bench run --faust-bin). It is a separate
+	// variable, not a PATH rewrite: the runner builds the child's PATH
+	// from it, so the env contract itself stays arm-identical.
+	envPathPrepend = "BENCH_PATH_PREPEND"
 )
 
 // RunRecord captures where one arm execution landed. CopyDir is recorded
 // before cleanup so diagnostics can name it. Err is the executor failure
 // of this execution, if any: the failure belongs to the run's outcome and
-// the other executions still happen (R4-002).
+// the other executions still happen (R4-002). FaustBin is the validated
+// --faust-bin path the batch exposed to the agent (empty when the flag
+// was not given), so a result can state the tool it ran against (SPEC
+// §12.4).
 type RunRecord struct {
 	Flow        string
 	Arm         Arm
 	Run         string
 	ArtifactDir string
 	CopyDir     string
+	FaustBin    string
 	Err         error
 }
 
@@ -62,6 +71,12 @@ type Runner struct {
 	CandidateProse string
 	Out            string
 	Exec           Executor
+	// FaustBin is the faust binary the batch makes available to the
+	// agent under that exact name on its PATH (bench run --faust-bin).
+	// Empty means the flag was not given. It is validated at batch start
+	// (absolute, executable regular file) and never refreshed at run
+	// time: the binary the caller built is the one used.
+	FaustBin string
 }
 
 // RunAll performs every run in order and returns where each arm execution
@@ -76,6 +91,16 @@ func (r *Runner) RunAll(ctx context.Context) ([]RunRecord, error) {
 	}
 	if r.Runs < 1 {
 		return nil, fmt.Errorf("bench: Runner.Runs = %d, want at least 1", r.Runs)
+	}
+	// Validate the faust binary once, here, before any execution: a bad
+	// path fails the whole batch with the reason named, never a silent
+	// fallback to whatever faust happens to be on the machine.
+	if r.FaustBin != "" {
+		resolved, err := validateFaustBin(r.FaustBin)
+		if err != nil {
+			return nil, err
+		}
+		r.FaustBin = resolved
 	}
 	// The artifact directories must survive the disposable copy they are
 	// used from: the agent's cwd is the copy, so a relative path resolves
@@ -149,6 +174,7 @@ func (r *Runner) runOne(ctx context.Context, arm Arm, candidate, label string) (
 		Run:         label,
 		ArtifactDir: artifactDir,
 		CopyDir:     copyDir,
+		FaustBin:    r.FaustBin,
 	}
 	if err := r.Exec(ctx, arm, copyDir, artifactDir); err != nil {
 		rec.Err = fmt.Errorf("bench: run %s arm %s: %w", label, arm, err)
@@ -184,8 +210,11 @@ func ensureFreshDir(dir string) (bool, error) {
 // source of truth: the flow definition), the task prompt when the flow
 // definition carries one (single source: flow.Prompt, identical for both
 // arms), and the budget the caller fixed for both arms. Model and harness
-// identity are passed through when set.
-func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, budgetWallMS int64, model, harness string) []string {
+// identity are passed through when set. faustBinDir, when non-empty, is
+// passed as BENCH_PATH_PREPEND: the directory the runner prepends to the
+// child's PATH so `faust` resolves to the batch's binary. Both arms get
+// the identical value.
+func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, budgetWallMS int64, model, harness, faustBinDir string) []string {
 	env := []string{
 		envArm + "=" + string(arm),
 		envFlow + "=" + flow.Flow,
@@ -205,6 +234,9 @@ func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, bud
 	if harness != "" {
 		env = append(env, envHarness+"="+harness)
 	}
+	if faustBinDir != "" {
+		env = append(env, envPathPrepend+"="+faustBinDir)
+	}
 	return env
 }
 
@@ -212,12 +244,19 @@ func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, bud
 // command runs via `sh -c` inside the disposable repo copy with
 // AgentEnv's environment, output passed through, and returns exactly when
 // the process exits. Both arms receive the same budget because one
-// closure is shared, never one budget per arm.
-func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, model, harness string) Executor {
+// closure is shared, never one budget per arm. faustBinDir, when
+// non-empty, is prepended to the child's PATH (the directory holding the
+// batch's faust binary), identically for both arms: the contrast is the
+// contract, never the toolbox.
+func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, model, harness, faustBinDir string) Executor {
 	return func(ctx context.Context, arm Arm, copyDir, artifactDir string) error {
 		cmd := exec.CommandContext(ctx, "sh", "-c", agent)
 		cmd.Dir = copyDir
-		cmd.Env = append(os.Environ(), AgentEnv(flow, arm, copyDir, artifactDir, budgetTokens, budgetWallMS, model, harness)...)
+		env := AgentEnv(flow, arm, copyDir, artifactDir, budgetTokens, budgetWallMS, model, harness, faustBinDir)
+		cmd.Env = append(os.Environ(), env...)
+		if faustBinDir != "" {
+			cmd.Env = prependPath(cmd.Env, filepath.Dir(faustBinDir))
+		}
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
@@ -225,6 +264,57 @@ func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, mo
 		}
 		return nil
 	}
+}
+
+// prependPath returns environ with dir prepended to PATH, ahead of every
+// other entry, so `faust` resolves to the batch's binary and never to
+// whatever the host PATH happens to hold. The PATH variable itself is
+// replaced in place (no duplicate), and the result is otherwise the
+// untouched environ.
+func prependPath(environ []string, dir string) []string {
+	out := make([]string, 0, len(environ)+1)
+	pre := "PATH=" + dir + string(os.PathListSeparator)
+	seen := false
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, "PATH=") {
+			if !seen {
+				out = append(out, pre+kv[len("PATH="):])
+				seen = true
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !seen {
+		out = append(out, pre)
+	}
+	return out
+}
+
+// validateFaustBin checks the --faust-bin path at batch start: an
+// absolute path to an executable regular file. Every rejection names the
+// reason; there is no fallback to the host PATH.
+func validateFaustBin(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("bench: --faust-bin %q is not an absolute path", path)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("bench: --faust-bin %q not found", path)
+		}
+		return "", fmt.Errorf("bench: --faust-bin %q: %w", path, err)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("bench: --faust-bin %q is a directory, not an executable file", path)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("bench: --faust-bin %q is not a regular file", path)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("bench: --faust-bin %q is not executable", path)
+	}
+	return path, nil
 }
 
 // copyTree copies the candidate repository into dst: directories and

@@ -295,8 +295,8 @@ func TestRunnerRequiresExec(t *testing.T) {
 // BENCH_PROMPT at all (the wrapper falls back to its own prompt file).
 func TestAgentEnvPassesFlowPrompt(t *testing.T) {
 	svc := Flow{Flow: "services-up-status", Prompt: "get the service up", Commands: map[string]string{"start": "go run ./cmd/greeterd"}}
-	faust := AgentEnv(svc, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "")
-	prose := AgentEnv(svc, ArmProse, "/tmp/repo", "/tmp/art", 0, 0, "", "")
+	faust := AgentEnv(svc, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
+	prose := AgentEnv(svc, ArmProse, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
 	find := func(env []string, key string) (string, bool) {
 		for _, kv := range env {
 			if strings.HasPrefix(kv, key+"=") {
@@ -311,7 +311,7 @@ func TestAgentEnvPassesFlowPrompt(t *testing.T) {
 		t.Errorf("BENCH_PROMPT faust=(%q,%v) prose=(%q,%v), want the flow prompt identically in both arms", fv, okF, pv, okP)
 	}
 	classic := Flow{Flow: "cold-build-test", Commands: map[string]string{"build": "b", "test": "t"}}
-	if _, ok := find(AgentEnv(classic, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", ""), "BENCH_PROMPT"); ok {
+	if _, ok := find(AgentEnv(classic, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", ""), "BENCH_PROMPT"); ok {
 		t.Error("classic flow without a prompt field must not pass BENCH_PROMPT")
 	}
 }
@@ -321,8 +321,8 @@ func TestAgentEnvSameBudgetBothArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	faust := AgentEnv(flow, ArmFaust, "/tmp/repo", "/tmp/art", 7000, 60000, "m", "h")
-	prose := AgentEnv(flow, ArmProse, "/tmp/repo", "/tmp/art", 7000, 60000, "m", "h")
+	faust := AgentEnv(flow, ArmFaust, "/tmp/repo", "/tmp/art", 7000, 60000, "m", "h", "")
+	prose := AgentEnv(flow, ArmProse, "/tmp/repo", "/tmp/art", 7000, 60000, "m", "h", "")
 	budget := func(env []string, key string) string {
 		for _, kv := range env {
 			if strings.HasPrefix(kv, key+"=") {
@@ -361,7 +361,7 @@ func TestAgentExecutorRunsCommandInCopyDir(t *testing.T) {
 	}
 	copyDir := t.TempDir()
 	artifactDir := t.TempDir()
-	exec := AgentExecutor(flow, `printf '%s' "cwd=$PWD arm=$BENCH_ARM" > "$BENCH_ARTIFACTS/saw.txt"`, 1000, 5000, "model-x", "harness-y")
+	exec := AgentExecutor(flow, `printf '%s' "cwd=$PWD arm=$BENCH_ARM" > "$BENCH_ARTIFACTS/saw.txt"`, 1000, 5000, "model-x", "harness-y", "")
 	if err := exec(context.Background(), ArmProse, copyDir, artifactDir); err != nil {
 		t.Fatalf("AgentExecutor: %v", err)
 	}
@@ -386,7 +386,7 @@ func TestAgentExecutorNonZeroExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec := AgentExecutor(flow, "exit 7", 0, 0, "", "")
+	exec := AgentExecutor(flow, "exit 7", 0, 0, "", "", "")
 	err = exec(context.Background(), ArmFaust, t.TempDir(), t.TempDir())
 	if err == nil {
 		t.Fatal("non-zero agent exit succeeded, want error")

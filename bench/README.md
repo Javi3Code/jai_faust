@@ -161,12 +161,38 @@ set to the copy and this environment:
 | `BENCH_BUDGET_TOKENS` / `BENCH_BUDGET_WALL_MS` | the budget both arms share |
 | `BENCH_MODEL` / `BENCH_HARNESS` | identity passthrough when set |
 | `BENCH_PROMPT` | the flow's task text, when the flow definition carries one (services-up-status); both arms get the identical value. Unset means the wrapper reads its own `prompt.md` beside the executable (cold-build-test) |
+| `BENCH_PATH_PREPEND` | the directory the runner prepends to the child's `PATH` so `faust` resolves to the batch's `--faust-bin` binary; set only when the flag was given, identical for both arms |
 
 The services flow also needs the wrapper's own post-run probe: its agent
 command must carry the flow's targets, `--agent '<wrapper> --service-port
 18321 --service-url http://127.0.0.1:18321/health'` (repeatable flags;
 see bench/wrapper/README.md for the measure-then-clean order they
 control).
+
+### Making `faust` reachable: `--faust-bin`
+
+The faust arm's contract names the supervisor `faust up`, but the agent
+runs inside a disposable copy with no `faust` on its `PATH` — the only
+declared path would be unreachable and the arm measured on a crippled
+environment. `bench run --faust-bin <path>` fixes that: when given, the
+batch makes the binary available to the agent under that exact name on
+its `PATH`, identically for both arms — the contrast is the contract,
+never the toolbox.
+
+- The path is validated at batch start: absolute, an executable regular
+  file. A bad path fails the whole batch before any run with the reason
+  named; there is no silent fallback to whatever `faust` happens to be
+  on the machine.
+- The binary is never copied into the disposable tree. The runner
+  prepends the binary's directory to the child's `PATH` (via
+  `BENCH_PATH_PREPEND` in the agent environment), so nothing in the arm's
+  tree changes its content compared to the other arm.
+- Nothing is refreshed at run time: the binary the caller built is the
+  one used, and the resolved path is logged once per batch
+  (`faust_bin=<path>`) and recorded in every run record, so a result can
+  state its tool version (SPEC §12.4).
+- Both arms get the same environment; the host `PATH` does not need a
+  `faust` at all.
 
 Then re-score (pure function of the tree; no model call):
 
