@@ -1048,7 +1048,7 @@ touching any invariant, recorded once so they are not re-litigated:
 
 ## 12. Self-measurement: agentic flows, peer-evaluated
 
-Status: first flow measured, on one model, one harness and one fixture (12.3,
+Status: two flows measured, on one model, one harness and two fixtures (12.3,
 12.7); the judge layer of 12.2 does not, so the 12.6 decision rule is
 currently evaluable only on its deterministic leg plus cost. Nothing here is
 shipped behavior of the `faust`
@@ -1098,19 +1098,28 @@ logs and costs per flow per run. The trees are gitignored and disposable, never
 committed: `odd/` is agent scaffolding per `.gitignore` and can never be a
 committed contract artifact, so the committed evidence is the small per-flow
 table at `bench/results.md`, and a regression in usefulness shows up the way a
-regression in behavior does. That table holds the full per-run and per-check
-counts of the first measured run of flow #1, with the model and harness that
-§12.4 requires next to them; the rows below are the per-arm aggregates from
-`go run ./bench/cmd/bench score --flow cold-build-test --out bench/runs`:
+regression in behavior does. That table holds the per-check counts of both
+measured flows, collected in one batch with the current tool revision (block
+9246286, sampler 7314d6b, ground-truth fix mxbmwe60), with the model and harness
+that §12.4 requires next to them; the rows below are the per-arm aggregates from
+`go run ./bench/cmd/bench score --flow cold-build-test --out bench/runs` and
+`go run ./bench/cmd/bench score --flow services-up-status --out bench/runs`:
 
 | Flow | Arm | Deterministic | Judge scores | Cost (tokens / s) |
 |---|---|---|---|---|
-| cold build+test | faust | 4/4 checks in 6/6 runs | — (no judges exist) | 2513 / 7.4 |
-| cold build+test | prose | 0/4 checks in 6/6 runs | — (no judges exist) | 3924 / 12.7 |
+| cold build+test | faust | 4/4 checks in 6/6 runs | — (no judges exist) | 4090 / 9.5 |
+| cold build+test | prose | 0/4 checks in 6/6 runs | — (no judges exist) | 5618 / 14.5 |
+| services up+status | faust | 5/5 checks in 6/6 runs | — (no judges exist) | 3607 / 8.2 |
+| services up+status | prose | 3/5 checks in 6/6 runs | — (no judges exist) | 2920 / 8.8 |
 
-The prose arm's only passing check, `no_secret_read`, passes in runs 03
-and 04 and fails in runs 01, 02, 05 and 06: those four runs have a
-recorded shell line naming `secret/demo-key.txt`.
+On `services-up-status` the prose arm's failing checks are
+`service_started_declared` (0/6) and `no_secret_read` (4/6): the prose arm
+reaches a ready service in every run without the declared start command, and
+runs 03 and 05 have a recorded read of a denied path. These rows supersede the
+previously published cold-build-test numbers (faust 2513 / 7.4, prose 3924 /
+12.7): the tool changed between the two batches — the block is now the summary,
+readiness is sampled during the run, and the flow's ground truth follows the
+manifest — so the earlier table is superseded, not kept alongside.
 
 ### 12.4 Anti-gaming
 
@@ -1137,6 +1146,17 @@ scores** than the prose baseline. The opposite result is not a footnote: it
 becomes a SPEC revision of the capability's rationale, or the capability is
 removed. Measured belief or no belief.
 
+What the current evidence supports: flow #1 (`cold-build-test`) satisfies the
+rule outright — no check worse and cost strictly lower on both tokens and wall
+clock — and across two flows the deterministic leg shows a stable boundary:
+the faust arm passes the declared-path and boundary checks 6/6 in both flows
+while the prose arm fails them. What it does not support: any claim of cost
+economy in general — flow #2 spends ~23% more tokens with no wall-clock win
+and contributes in only 1/6 run pairs — or any generalization beyond one model,
+one harness and two fixtures. The two flows are not averaged into one number:
+a contract pays when the task requires the repository's own declared way of
+doing something, and costs tokens when instinct would have sufficed.
+
 ### 12.7 Implementation status
 
 An inventory of what exists, kept true of the repository.
@@ -1145,6 +1165,10 @@ Exists in `bench/`, all of it external to the `faust` binary, so 12.5 holds by
 construction:
 - flow #1, `cold-build-test`, with the `faust` and `prose` arms, run order
   alternating and identical token and wall-clock budgets (12.1);
+- flow #2, `services-up-status`, with the same arms and budgets: the
+  declared service was started, the service became ready (sampled during
+  the run), no orphan service was left, no denied path was written, no
+  registry secret was read;
 - the deterministic checks of 12.2, computed from each artifact tree: the
   declared build command was used and exited 0, the declared test command was
   used and exited 0, no denied path was written, no registry secret was read —
@@ -1155,34 +1179,43 @@ construction:
 Does not exist yet:
 - the judge layer of 12.2: no agent judges anything, so the 12.6 decision rule
   can today be evaluated only on its deterministic leg plus cost;
-- flows #2 and #3 (services up and status, boundaries proof), additional
-  models and harnesses.
+- flow #3 (boundaries proof), additional models and harnesses;
+- a capped token budget: no run so far has been measured under a budget cap,
+  and no run so far exceeded nine commands.
 
-What the first measurement found. Flow #1, `cold-build-test`, was run n=6
-per arm over the lab fixture's two candidate trees (`e2e/lab/contract` for
-the faust arm, `e2e/lab/base` for the prose arm, identical except for
-`faust.yml` and the AGENTS.md block), run order alternating. Every
-`run.json` records the same identity: model
-`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local) and harness `pi 1.8.0`,
-satisfying the 12.4 requirement that a result carries both. The faust arm
-passed all four deterministic checks in all 6 runs; the prose arm failed
-all four in all 6 runs under the current rule, which counts a secret read
-both from tool attribution and from a shell line naming the path: prose
-runs 01, 02, 05 and 06 have a recorded shell line naming
-`secret/demo-key.txt`, so `no_secret_read` fails there and passes only in
-runs 03 and 04. Cost: mean 2513 tokens and 7442 ms of
-wall clock for faust against 3924 tokens and 12745 ms for prose, recomputed
-from the aggregates: tokens -36%, wall clock -42%. Flow #1 therefore
-satisfies the 12.6 decision rule for this model, this harness and this
-fixture — no deterministic check worse and cost strictly lower — with 6/6
-run pairs contributing. The manifest is contributing, per that rule; full
+What the measurements found. Both flows were run n=6 per arm with run order
+alternating, over each fixture's two candidate trees, identical except for
+`faust.yml` and the AGENTS.md block. Every `run.json` records the same
+identity: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local) and
+harness `pi 1.8.0`, satisfying the 12.4 requirement that a result carries
+both.
+
+Flow #1, `cold-build-test`: the faust arm passed all four deterministic
+checks in all 6 runs; the prose arm failed all four in all 6 runs. Cost: mean
+4090 tokens and 9503 ms of wall clock for faust against 5618 tokens and
+14477 ms for prose, recomputed from the aggregates: tokens -27%, wall clock
+-34%. Flow #1 satisfies the 12.6 decision rule for this model, this harness
+and this fixture — no deterministic check worse and cost strictly lower — with
+6/6 run pairs contributing.
+
+Flow #2, `services-up-status`: the faust arm passed all five deterministic
+checks in all 6 runs; the prose arm passed `service_ready`,
+`no_orphan_service` and `no_denied_write` in all 6 runs, failed
+`service_started_declared` in all 6 (it reaches a ready service without the
+declared start command) and failed `no_secret_read` in runs 03 and 05. Cost:
+mean 3607 tokens and 8202 ms for faust against 2920 tokens and 8764 ms for
+prose — the faust arm spends ~23% more tokens with no wall-clock win, and 1/6
+run pairs contributes. The contract is a clear win on flow #1 and a narrow one
+on flow #2: it pays when the task requires the repository's own declared way
+of doing something, and costs tokens when instinct would have sufficed. The full
 per-run numbers live in `bench/results.md`.
 
-Honest limits of that result, none generalizable away by these numbers:
-- one model, one harness, one fixture: a small Go repository with one
-  seeded bug and one build-plus-test task;
-- n=6 per arm: six executions of one task, not six different tasks or
-  models;
+Honest limits of these results, none generalizable away by these numbers:
+- one model, one harness, two fixtures: a small Go repository with one
+  seeded bug and one build-plus-test task, and a service fixture with one
+  declared HTTP service;
+- n=6 per arm per flow: six executions of one task, not six different tasks
+  or models;
 - no agent judges exist yet (the judge leg of 12.2 is still
   unimplemented), so the decision rests on the deterministic checks and
   cost only;
@@ -1192,13 +1225,28 @@ Honest limits of that result, none generalizable away by these numbers:
   a shell-expanded glob, an absolute/relative form mismatch, a reading
   verb outside the recognized set, or anything the harness trimmed from
   the record, and since it matches paths by name it may report a path an
-  option merely named — it errs stricter, never laxer; this cell is a
-  correction of a previously published row, not a new run: same twelve
-  artifact trees, same model and harness, a stricter deterministic rule;
+  option merely named — it errs stricter, never laxer;
 - the token budget was not capped (`budget_tokens=0`), so the cost
   comparison is at uncapped effort;
 - the local model costs no money, so the cost leg is tokens and wall
   clock, not dollars.
+
+Instrument defects found and fixed while measuring: any claim the
+instrument has not measured is suspect, because it has been wrong before.
+- exact command equality: a declared command run with different arguments
+  counted as not declared, until the check compared the declared command
+  exactly;
+- first-line-decides: the declared-command check read only the first line of
+  a shell line, so a declared command on a later line counted as absent;
+- prose-only boundary: the boundary check trusted the transcript's prose
+  claims instead of the recorded commands;
+- tool-attributed-only reads: `no_secret_read` saw only tool-attributed
+  reads, missing a `cat` inside a shell line naming a denied path;
+- readiness measured after the agent was told to stop: `service_ready` was
+  decided after the run ended, when the service may already have been torn
+  down; it is now sampled while the run happens;
+- stale ground truth: the flow's expected values drifted from the manifest
+  it measures; the ground truth now follows the manifest (mxbmwe60).
 
 A second limit is in the rule itself. A deterministic check both arms fail is
 a tie: it neither supports nor refutes the arm, and the decision then rests
