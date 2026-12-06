@@ -577,6 +577,9 @@ func TestShowIdempotent(t *testing.T) {
 
 // ---- show --agents-md: the AGENTS.md delivery block (SPEC §4.3.1) ---------
 
+// wantAgentsMD is the delivery block for a manifest WITHOUT services: the
+// pre-T58 shape, pinned byte-for-byte so a service-less contract renders
+// exactly as before.
 const wantAgentsMD = `<!-- faust:begin -->
 ## faust
 
@@ -591,6 +594,28 @@ Denied paths:
 <!-- faust:end -->
 `
 
+// wantAgentsMDWithServices is the block for lsShowManifest, which declares
+// the db service (port readiness): the services section plus the faust
+// up/down grant line (T58/S9).
+const wantAgentsMDWithServices = `<!-- faust:begin -->
+## faust
+
+` + "`faust.yml` at the repository root is the contract. Read it before running commands." + `
+
+Commands:
+- build: ` + "`go build ./...`" + `
+- test: ` + "`go test ./... -race`" + `
+
+Services:
+- db: port 5432
+
+` + "`faust up` starts the declared services and `faust down` stops them. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`)." + `
+
+Denied paths:
+- ` + "`secrets/**`" + `
+<!-- faust:end -->
+`
+
 func TestShowAgentsMD(t *testing.T) {
 	bin := faustBin(t)
 	repo := lsShowRepo(t)
@@ -599,8 +624,8 @@ func TestShowAgentsMD(t *testing.T) {
 	if r.exit != 0 {
 		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
-	if r.stdout != wantAgentsMD {
-		t.Fatalf("stdout = %q, want %q", r.stdout, wantAgentsMD)
+	if r.stdout != wantAgentsMDWithServices {
+		t.Fatalf("stdout = %q, want %q", r.stdout, wantAgentsMDWithServices)
 	}
 	if r.stderr != "" {
 		t.Fatalf("stderr = %q, want empty", r.stderr)
@@ -609,6 +634,34 @@ func TestShowAgentsMD(t *testing.T) {
 	r2 := runFaust(t, bin, repo, "show", "--agents-md")
 	if r2.exit != r.exit || r2.stdout != r.stdout || r2.stderr != r.stderr {
 		t.Fatalf("--agents-md not idempotent:\n%+v\n%+v", r, r2)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+}
+
+// A manifest with no services renders the previous block byte-for-byte.
+func TestShowAgentsMDNoServicesPinned(t *testing.T) {
+	bin := faustBin(t)
+	manifestNoSvc := strings.Replace(lsShowManifest, `services:
+  - name: db
+    cmd: docker compose up postgres
+    readiness:
+      port: 5432
+
+`, "", 1)
+	if manifestNoSvc == lsShowManifest {
+		t.Fatal("fixture edit failed: services block not found in lsShowManifest")
+	}
+	repo := lsShowRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "faust.yml"), []byte(manifestNoSvc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, repo)
+	r := runFaust(t, bin, repo, "show", "--agents-md")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if r.stdout != wantAgentsMD {
+		t.Fatalf("no-services block changed:\ngot:\n%s\nwant:\n%s", r.stdout, wantAgentsMD)
 	}
 	assertSnapshotUnchanged(t, repo, before)
 }

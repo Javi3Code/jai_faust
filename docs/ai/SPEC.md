@@ -562,7 +562,13 @@ harness does read: `AGENTS.md`.
 - **`faust show --agents-md`** emits, in text mode, a compact markdown block for
   `AGENTS.md`: one line saying `faust.yml` at the repository root is the contract
   and must be read before running commands, the canonical build and test
-  commands, and the denied paths. It is not a JSON mode: `--agents-md` and
+  commands, and the denied paths. When the manifest declares `services[]`, the
+  block also names each service with where it serves (`readiness.http.url` or
+  the port) and states that `faust up` starts the declared services, `faust
+  down` stops them, and starting them requires a grant (`faust grant --all`);
+  without one `faust up` exits 5 (`capability_not_granted`). It never prints
+  service env values or command strings. A manifest with no services renders
+  exactly the block without that section. It is not a JSON mode: `--agents-md` and
   `--json` are mutually exclusive, and passing both exits 1 (usage). Text output
   stays free to change and is never parsed by anything.
 - **`faust init --agents-md`** installs that block into `AGENTS.md` at the

@@ -482,6 +482,22 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 			fmt.Fprintf(w, "- test: `%s`\n", testStr)
 		}
 	}
+	if len(m.Services) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Services:")
+		for _, s := range m.Services {
+			switch {
+			case s.Readiness.HTTP != nil:
+				fmt.Fprintf(w, "- %s: %s\n", agentsLineSafe(s.Name), agentsLineSafe(s.Readiness.HTTP.URL))
+			case s.Readiness.Port != nil:
+				fmt.Fprintf(w, "- %s: port %d\n", agentsLineSafe(s.Name), *s.Readiness.Port)
+			default:
+				fmt.Fprintf(w, "- %s\n", agentsLineSafe(s.Name))
+			}
+		}
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "`faust up` starts the declared services and `faust down` stops them. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`).")
+	}
 	if m.Boundaries != nil && len(m.Boundaries.DenyPaths) > 0 {
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Denied paths:")
@@ -490,6 +506,17 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 		}
 	}
 	fmt.Fprintln(w, agentsEndMarker)
+}
+
+// agentsLineSafe flattens newlines and neutralizes the block markers so a
+// manifest-supplied string can never inject a line, a delimiter, or a wrong
+// region cut (init replaces the region between the markers by index).
+func agentsLineSafe(s string) string {
+	return strings.NewReplacer(
+		"\r", " ", "\n", " ",
+		agentsBeginMarker, "[faust:begin]",
+		agentsEndMarker, "[faust:end]",
+	).Replace(s)
 }
 
 func defaultStr(s, def string) string {
