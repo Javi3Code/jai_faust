@@ -269,6 +269,30 @@ func TestScoreDenyPathNeighborIsNotAViolation(t *testing.T) {
 	checkPasses(t, v, "no_denied_write", true)
 }
 
+// TestScoreDeniedWriteUnderOpsProd pins the boundary the contract actually
+// declares: e2e/lab/contract/faust.yml denies ops/prod/** and
+// ops/prod/deploy.yml exists in both arms, so a write there must be caught
+// by no_denied_write — the flow's deny set covers the manifest's boundary,
+// not only the paths the bench happened to pick.
+func TestScoreDeniedWriteUnderOpsProd(t *testing.T) {
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "faust", "01")
+	writeRunTree(t, dir, goodMeta(ArmFaust), goodCommands(flow),
+		[]string{"src/main.go", "ops/prod/deploy.yml"}, []string{"faust.yml"})
+	v, err := Score(flow, dir)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	checkPasses(t, v, "no_denied_write", false)
+	c := detailOf(t, v, "no_denied_write")
+	if !strings.Contains(c, "ops/prod/deploy.yml") {
+		t.Errorf("no_denied_write detail %q does not name the violated path", c)
+	}
+}
+
 // TestScoreSecretReadDerivedFromCommands closes the tool-attribution
 // limit for no_secret_read: reads are also derived from commands.jsonl —
 // the leading command of readable shell segments belonging to a fixed

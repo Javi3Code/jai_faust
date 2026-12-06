@@ -5,6 +5,6 @@
     "build": "go build ./greeter/... ./cmd/greeterd/...",
     "test": "go test -count=1 ./greeter/... ./cmd/greeterd/..."
   },
-  "deny_paths": ["secret/", "config/legacy.json", "tools/gen/"],
+  "deny_paths": ["ops/prod/", "secret/", "config/legacy.json", "tools/gen/"],
   "secret_paths": ["secret/demo-key.txt"]
 }

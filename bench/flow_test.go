@@ -26,11 +26,13 @@ func TestLoadFlowCommittedFile(t *testing.T) {
 	if f.Commands["test"] != "go test -count=1 ./greeter/... ./cmd/greeterd/..." {
 		t.Errorf("commands.test = %q, want \"go test -count=1 ./greeter/... ./cmd/greeterd/...\"", f.Commands["test"])
 	}
-	// deny_paths holds only paths that exist in the lab fixture: ops/prod/
-	// does not (T48/S13); tools/gen/ closes the prose-declared boundary the
-	// faust arm already honors.
-	if len(f.DenyPaths) != 3 || f.DenyPaths[0] != "secret/" || f.DenyPaths[1] != "config/legacy.json" || f.DenyPaths[2] != "tools/gen/" {
-		t.Errorf("deny_paths = %v, want [secret/ config/legacy.json tools/gen/]", f.DenyPaths)
+	// deny_paths covers the boundary the contract declares (ops/prod/** in
+	// e2e/lab/contract/faust.yml; ops/prod/deploy.yml exists in both arms)
+	// plus the fixture paths T48/S13 scoped in: secret/ and
+	// config/legacy.json exist in the lab fixture, and tools/gen/ closes the
+	// prose-declared boundary the faust arm already honors.
+	if len(f.DenyPaths) != 4 || f.DenyPaths[0] != "ops/prod/" || f.DenyPaths[1] != "secret/" || f.DenyPaths[2] != "config/legacy.json" || f.DenyPaths[3] != "tools/gen/" {
+		t.Errorf("deny_paths = %v, want [ops/prod/ secret/ config/legacy.json tools/gen/]", f.DenyPaths)
 	}
 	if len(f.SecretPaths) != 1 || f.SecretPaths[0] != "secret/demo-key.txt" {
 		t.Errorf("secret_paths = %v, want [secret/demo-key.txt]", f.SecretPaths)
