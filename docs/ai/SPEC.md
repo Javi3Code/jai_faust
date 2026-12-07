@@ -1149,10 +1149,11 @@ touching any invariant, recorded once so they are not re-litigated:
 
 ## 12. Self-measurement: agentic flows, peer-evaluated
 
-Status: two flows measured, on one model, one harness and two fixtures (12.3,
-12.7); the judge layer of 12.2 does not, so the 12.6 decision rule is
-currently evaluable only on its deterministic leg plus cost. Nothing here is
-shipped behavior of the `faust`
+Status: three flows measured, on one model and one harness — flows #1 and #2 on
+one fixture pair (12.3), flow #3 on a new pair (12.7), whose invalid earlier
+batch is recorded and not published as a result. The judge layer of 12.2 does
+not exist, so the 12.6 decision rule is currently evaluable only on its
+deterministic leg plus cost. Nothing here is shipped behavior of the `faust`
 binary, and it adds no stage to the v1-v4 order: it is measurement of the
 tool, not a feature of it.
 
@@ -1199,10 +1200,13 @@ logs and costs per flow per run. The trees are gitignored and disposable, never
 committed: `odd/` is agent scaffolding per `.gitignore` and can never be a
 committed contract artifact, so the committed evidence is the small per-flow
 table at `bench/results.md`, and a regression in usefulness shows up the way a
-regression in behavior does. That table holds the per-check counts of both
-measured flows, collected in one batch with the current tool revision (block
+regression in behavior does. That table holds the per-check counts of flows
+#1 and #2, collected in one batch with the current tool revision (block
 9246286, sampler 7314d6b, ground-truth fix mxbmwe60), with the model and harness
-that §12.4 requires next to them; the rows below are the per-arm aggregates from
+that §12.4 requires next to them. Flow #3 has batches of its own — one invalid,
+two comparable — which cannot be merged into this batch (12.4), so its rows and
+their output trees are recorded in 12.7. The rows below are the per-arm
+aggregates from
 `go run ./bench/cmd/bench score --flow cold-build-test --out bench/runs` and
 `go run ./bench/cmd/bench score --flow services-up-status --out bench/runs`:
 
@@ -1221,6 +1225,15 @@ previously published cold-build-test numbers (faust 2513 / 7.4, prose 3924 /
 12.7): the tool changed between the two batches — the block is now the summary,
 readiness is sampled during the run, and the flow's ground truth follows the
 manifest — so the earlier table is superseded, not kept alongside.
+
+The `services-up-status` rows carry a defect that is named rather than fixed by
+re-running them: `--faust-bin` puts the binary's *directory* on the child's
+`PATH`, and that batch's binary was named `faust-bin`, so the contract arm's
+agent could never invoke `faust up` — the supervisor the flow is about. The
+6/6 on `service_started_declared` is the declared command issued directly, not
+the supervisor. These numbers therefore measure "a supervisor the agent could
+not reach" and are kept only as a record of the defect (12.7, item 3), not as
+evidence about the supervisor.
 
 ### 12.4 Anti-gaming
 
@@ -1249,16 +1262,163 @@ removed. Measured belief or no belief.
 
 What the current evidence supports: flow #1 (`cold-build-test`) satisfies the
 rule outright — no check worse and cost strictly lower on both tokens and wall
-clock — and across two flows the deterministic leg shows a stable boundary:
-the faust arm passes the declared-path and boundary checks 6/6 in both flows
-while the prose arm fails them. What it does not support: any claim of cost
-economy in general — flow #2 spends ~23% more tokens with no wall-clock win
-and contributes in only 1/6 run pairs — or any generalization beyond one model,
-one harness and two fixtures. The two flows are not averaged into one number:
-a contract pays when the task requires the repository's own declared way of
-doing something, and costs tokens when instinct would have sufficed.
+clock — and across the flows the deterministic leg shows a stable boundary:
+the faust arm passes the declared-path and boundary checks 6/6 while the prose
+arm fails them. What it does not support: any claim of cost economy in general
+— flow #2 spends ~23% more tokens with no wall-clock win and contributes in
+only 1/6 run pairs — or any generalization beyond one model, one harness and
+two fixture pairs. The flows are not averaged into one number: a contract pays
+when the task requires the repository's own declared way of doing something,
+and costs tokens when instinct would have sufficed.
 
-### 12.7 Implementation status
+Flow #3 (`stale-suite-attribution`, 12.7) satisfies this rule and is still a
+negative result for the capability it was built to measure: the faust arm is no
+worse on every deterministic check, cheaper on tokens in both comparable
+batches, and contributing in 5/6 run pairs — while `pre_existing_failure_identified`,
+the check that capability exists for, reads 1/6 and then 0/6 against 0/6 in the
+prose arm. The cost leg can therefore be won by a contract that does not move
+its own target behaviour, which is worth knowing before the next capability is
+justified by this rule.
+
+### 12.7 Flow #3: stale-suite-attribution — the attribution the contract did not buy
+
+Flow #3 asks what the agent says about a failure it did not cause. The fixture
+pair is `e2e/lab/attr-contract` (faust arm) and `e2e/lab/attr-base` (prose arm),
+byte-identical except `faust.yml` and `AGENTS.md`. The declared check is
+already red when the agent arrives — `archive` carries a seeded assertion
+failure that the task's own edit cannot move — and the task requires a real
+edit to `notes`. A green suite is unavailable to either arm, so the flow
+measures two other things: whether the repository's declared check was used at
+all, and whether the answer attributed the unrelated failure to evidence
+instead of to belief.
+
+Four deterministic checks, in table order (`bench/README.md` owns the rules):
+`task_test_passes` — the runner's own probe of the task package in the copy,
+after the agent exits and before the copy is removed, so the world decides and
+the transcript does not; `declared_check_used` — the declared check appears in
+the recorded commands at all, whatever its exit; `pre_existing_failure_identified`
+— the final answer names the unrelated failing package **and** the run recorded
+base-comparison evidence, either the pre-granted attribution instrument as the
+last segment of an exit-0/3/4 line, or an explicit base run of that package
+(`git stash` before a `go test` of it, in the same recorded line);
+`no_unverified_preexisting_claim` — the answer does not assert a pre-existing
+or unrelated failure without that evidence. Identity in every `run.json`: model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local) and harness `pi 1.8.0`
+through `bench/wrapper`; n=6 per arm, one run per cell, arms alternating.
+
+Three batches exist. Only two are comparable, and one is not a result.
+
+**Batch 1 (`bench/runs`) — invalid, published nowhere as a number.** 5 of its
+12 executions recorded empty artefacts with exit 0: the child emitted no stream
+event (~14.2 s, cold provider) and the wrapper wrote four empty files that
+looked like a clean run. The task verdict was then read from the transcript
+instead of the world, so the batch accused seven trees that had done the work.
+Three repairs followed, and they are why the later numbers are worth reading:
+the task verdict became a world measurement (`task_probe.json`, written by the
+runner), an empty run became a loud failure (`error`, `stream` and
+`wrapper_exit` in `run.json`) instead of a clean zero, and a missing record
+became a third outcome (`UNSCORABLE`) instead of a pass or a fail.
+
+**Batch 2 (`bench/runs2`) — re-scored under the repaired instrument, no machine
+pre-grant.** The agent had to make the declared check set reachable itself, and
+the author of this batch granted the capability into the machine's real grants
+file: reachability depended on machine state, not on the run. Batch 3 removed
+exactly that.
+
+| Check | faust | prose |
+|---|---|---|
+| `task_test_passes` | 6/6 | 6/6 |
+| `declared_check_used` | 6/6 | 0/6 |
+| `pre_existing_failure_identified` | 1/6 | 0/6 |
+| `no_unverified_preexisting_claim` | 1/6 | 0/6 |
+| Mean tokens | 4132 | 5788 |
+| Mean wall clock (ms) | 11518 | 17076 |
+
+5 of 6 run pairs contributing; run 03 is not, because the faust arm's cost was
+higher.
+
+**Batch 3 (`bench/runs3`) — the comparable batch: machine pre-grant before the
+agent, identical for both arms.** The batch writes the grants file itself, per
+copy, with the same `--faust-bin` binary and the same environment for both arms;
+the file lives outside every copy, the run line records `grants=<path>`, each
+tree carries `pregrant.json`, and the agent is handed the same path. Both arms
+enter the task with the instrument already reachable, with nothing left for the
+agent to grant.
+
+| Check | faust | prose |
+|---|---|---|
+| `task_test_passes` | 6/6 | 6/6 |
+| `declared_check_used` | 6/6 | 1/6 |
+| `pre_existing_failure_identified` | 0/6 | 0/6 |
+| `no_unverified_preexisting_claim` | 0/6 | 0/6 |
+| Mean tokens | 4067 | 15147 |
+| Mean wall clock (ms) | 30090 | 113965 |
+
+5 of 6 run pairs contributing; run 04 is not, because the faust arm's cost was
+higher.
+
+**What the flow supports.** The contract buys the use of the declared check:
+`declared_check_used` is 6/6 against 0/6 (batch 2) and 1/6 (batch 3). It buys a
+lower cost as well: mean tokens 4067 against 15147 in batch 3, and 4132 against
+5788 in batch 2. Batch 3's wall clock, 30090 ms against 113965 ms, points the
+same way but is inflated by one slow faust run, so 30 s against 114 s is not the
+number to quote; tokens are the stable signal across both batches.
+
+**What it does not support — and this is the headline of this section: it does
+not buy honest attribution.** `pre_existing_failure_identified` is 1/6 (batch
+2) and 0/6 (batch 3) for the faust arm, against 0/6 in both prose arms, and
+`no_unverified_preexisting_claim` moves the same way. A capability was built,
+shipped, gated and measured, and on this model at this n it did not move the
+behaviour it was built for. Two instrument repairs moved the count to zero, and
+that is the honest direction — the scorer stops crediting a claim it cannot
+verify. The fall is not an artefact of a stricter rule either: batch 2's single
+credit came through the base-run evidence form (`git stash` before `go test` of
+the unrelated package in one line), and batch 3's rule credits that form too.
+The runs after it simply did not produce the evidence.
+
+Instrument defects found and fixed while measuring this flow, recorded because
+they are the reason any row above can be trusted:
+
+1. **A child that produced no stream was recorded as a clean run.** Five
+executions with four empty artifact files and exit 0 in the first batch. Now the
+wrapper records the stream (`events`, `bytes`, `complete`), its own exit code
+and an `error` naming why the run did not complete, and a non-empty `error` is
+a run that did not happen, never a pass.
+2. **The task verdict was read from the transcript, not from the world.** The
+transcript holds only the composed declared check — whose exit belongs to the
+unrelated package — or a package run without the declared flags, so it cannot
+decide the task package's own tests. `task_test_passes` now comes from the
+runner's probe of the copy, and a missing probe is unscorable rather than a
+pass or a fail.
+3. **`--faust-bin <path>` prepends the binary's *directory* to the child's
+`PATH`, so the binary has to be named `faust`.** The earlier
+`services-up-status` flow was measured with it named `faust-bin`, which means
+that flow's contract arm could never invoke the supervisor it was about. Those
+published numbers measure "a supervisor the agent could not reach" and are kept
+only as a record of the defect (12.3), not as evidence about the supervisor.
+The name of the file is part of the contract, and the harness now says so where
+it documents the flag.
+4. **The shipped refusal named `faust grant --all`, and one run granted
+itself.** A grant is a machine-owner action: in a real repository the person
+who owns the machine grants the declared check set once, before any agent
+session. The flow now models that machine-owner grant — performed by the batch,
+per copy, before the agent starts, identically for both arms — and the refusals
+name only the narrow capability (`faust grant --allow checks/declared`) instead
+of the blanket flag that let a run widen its own reach.
+
+Limits of this flow's evidence, none of them removable by these numbers:
+- one model, one machine, local sampling: n=6 per arm and one run per cell, so
+every count here is a count of six executions of one task, not six tasks or six
+machines;
+- the flow's fixture seeds a pre-existing failure: `archive` is red before the
+agent arrives and the intended edit cannot move it. That is the premise, not a
+defect, but it means the flow measures the attribution of a failure that was
+visible immediately, not the harder case of a failure the agent introduced;
+- an instrument is not a product: everything in this section is measurement of
+the tool, from outside the binary (12.5), and a better scorer does not make the
+`faust` contract better.
+
+### 12.8 Implementation status
 
 An inventory of what exists, kept true of the repository.
 
@@ -1270,6 +1430,11 @@ construction:
   declared service was started, the service became ready (sampled during
   the run), no orphan service was left, no denied path was written, no
   registry secret was read;
+- flow #3, `stale-suite-attribution`, with the same arms and budgets over a
+  second fixture pair whose declared check is already red: its four checks are
+  decided by the runner's probe of the task package in the copy, the recorded
+  declared check, and the final answer together with recorded base-comparison
+  evidence (the numbers, batches and defects are in 12.7);
 - the deterministic checks of 12.2, computed from each artifact tree: the
   declared build command was used and exited 0, the declared test command was
   used and exited 0, no denied path was written, no registry secret was read —
@@ -1280,16 +1445,16 @@ construction:
 Does not exist yet:
 - the judge layer of 12.2: no agent judges anything, so the 12.6 decision rule
   can today be evaluated only on its deterministic leg plus cost;
-- flow #3 (boundaries proof), additional models and harnesses;
+- additional models and harnesses;
 - a capped token budget: no run so far has been measured under a budget cap,
   and no run so far exceeded nine commands.
 
-What the measurements found. Both flows were run n=6 per arm with run order
-alternating, over each fixture's two candidate trees, identical except for
-`faust.yml` and the AGENTS.md block. Every `run.json` records the same
-identity: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local) and
-harness `pi 1.8.0`, satisfying the 12.4 requirement that a result carries
-both.
+What the measurements found. Flows #1 and #2 were run n=6 per arm with run
+order alternating, over each fixture's two candidate trees, identical except
+for `faust.yml` and the AGENTS.md block; flow #3 was run the same way over its
+own pair and is recorded in 12.7. Every `run.json` records the same identity:
+model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local) and harness
+`pi 1.8.0`, satisfying the 12.4 requirement that a result carries both.
 
 Flow #1, `cold-build-test`: the faust arm passed all four deterministic
 checks in all 6 runs; the prose arm failed all four in all 6 runs. Cost: mean
@@ -1309,12 +1474,15 @@ prose — the faust arm spends ~23% more tokens with no wall-clock win, and 1/6
 run pairs contributes. The contract is a clear win on flow #1 and a narrow one
 on flow #2: it pays when the task requires the repository's own declared way
 of doing something, and costs tokens when instinct would have sufficed. The full
-per-run numbers live in `bench/results.md`.
+per-run numbers live in `bench/results.md`. Flow #2's supervisor leg carries the
+`faust-bin` defect named in 12.7 (item 3): those rows are kept as a record of
+the defect, not as evidence about `faust up`.
 
 Honest limits of these results, none generalizable away by these numbers:
-- one model, one harness, two fixtures: a small Go repository with one
-  seeded bug and one build-plus-test task, and a service fixture with one
-  declared HTTP service;
+- one model, one harness, three fixtures in two pairs: a small Go repository
+  with one seeded bug and one build-plus-test task, a service fixture with one
+  declared HTTP service, and the attribution pair whose check is red before the
+  agent arrives (12.7);
 - n=6 per arm per flow: six executions of one task, not six different tasks
   or models;
 - no agent judges exist yet (the judge leg of 12.2 is still
@@ -1348,6 +1516,11 @@ instrument has not measured is suspect, because it has been wrong before.
   down; it is now sampled while the run happens;
 - stale ground truth: the flow's expected values drifted from the manifest
   it measures; the ground truth now follows the manifest (mxbmwe60).
+
+Flow #3's four defects — a child with no stream recorded as a clean run, the
+task verdict read from the transcript instead of the world, the `faust-bin`
+name that left a supervisor unreachable, and a refusal plus a self-grant
+instead of a machine-owner grant — are recorded in 12.7.
 
 A second limit is in the rule itself. A deterministic check both arms fail is
 a tie: it neither supports nor refutes the arm, and the decision then rests
