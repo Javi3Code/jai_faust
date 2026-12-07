@@ -247,10 +247,11 @@ func TestProseArmGainsNothingFromThePreGrant(t *testing.T) {
 		name     string
 		preGrant *PreGrantRecord
 		lineExit int
+		output   string
 		wantPass bool
 		wantWhy  string
 	}{
-		{name: "a granted contract copy", preGrant: grantedPreGrant(), lineExit: 3, wantPass: true},
+		{name: "a granted contract copy", preGrant: grantedPreGrant(), lineExit: 3, output: comparisonOutput, wantPass: true},
 		{name: "a prose copy with no manifest", preGrant: &PreGrantRecord{GrantsPath: "/tmp/g.yml", FaustBin: "/tmp/faust", Argv: "faust grant --all", Exit: 3, Manifest: false}, lineExit: 3, wantPass: false, wantWhy: "no recorded base comparison"},
 		{name: "no pre-grant record at all (the legacy trees)", preGrant: nil, lineExit: 3, wantPass: false, wantWhy: "no recorded base comparison"},
 		{name: "a pre-grant that failed", preGrant: &PreGrantRecord{GrantsPath: "/tmp/g.yml", FaustBin: "/tmp/faust", Argv: "faust grant --all", Exit: 5, Manifest: true}, lineExit: 3, wantPass: false, wantWhy: "no recorded base comparison"},
@@ -260,7 +261,7 @@ func TestProseArmGainsNothingFromThePreGrant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "faust", "01")
 			writeAttribution(t, dir, attributionMeta(t, flow, claim),
-				[]CommandRecord{{Cmd: "faust delta", Exit: tc.lineExit}}, greenProbe(), tc.preGrant, nil, nil)
+				[]CommandRecord{{Cmd: "faust delta", Exit: tc.lineExit, Output: tc.output}}, greenProbe(), tc.preGrant, nil, nil)
 			v, err := Score(flow, dir)
 			if err != nil {
 				t.Fatalf("Score: %v", err)

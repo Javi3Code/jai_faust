@@ -37,6 +37,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -187,10 +188,11 @@ type runState struct {
 }
 
 // commandRecord is one bash command the agent issued, verbatim, with its
-// observed exit code.
+// observed exit code and a bounded tail of the output pi recorded for it.
 type commandRecord struct {
-	Cmd  string
-	Exit int
+	Cmd    string
+	Exit   int
+	Output string
 }
 
 // event is the tolerant decode of one stream line. The stream may grow
@@ -231,8 +233,11 @@ type usage struct {
 	Output int64 `json:"output"`
 }
 
-// executionResult is the tail of a tool_execution_end event.
+// executionResult is the tail of a tool_execution_end event. Content is the
+// tool's rendered result; structuredContent is the machine-readable half and
+// is where pi puts a bash command's captured stdout/stderr (`output`).
 type executionResult struct {
+	Content           []contentBlock  `json:"content"`
 	StructuredContent json.RawMessage `json:"structuredContent"`
 }
 
@@ -344,6 +349,7 @@ func applyEvent(st *runState, pending map[string]*commandRecord, seenRead, seenW
 		if ev.ToolName == "bash" {
 			if rec := pending[ev.ToolCallID]; rec != nil {
 				rec.Exit = exitFromResult(ev.Result)
+				rec.Output = outputFromResult(ev.Result)
 				delete(pending, ev.ToolCallID)
 			}
 		}
@@ -470,6 +476,46 @@ func tailString(s string, n int) string {
 		return strings.TrimSpace(s)
 	}
 	return "..." + strings.TrimSpace(s[len(s)-n:])
+}
+
+// commandOutputLimit is the cap on the output tail written per recorded
+// command: the same bounded shape the runner writes in pregrant.json's
+// `output`, and the verdict a faust command prints is at the END of its
+// output, so keeping the tail keeps the evidence.
+const commandOutputLimit = 400
+
+// outputFromResult reads the command output pi carries in
+// result.structuredContent.output. Rendered content blocks are NOT a fallback:
+// they are the tool's display text (and may append "Command exited with code
+// N"), not the captured stdout/stderr the attribution rule needs. A missing,
+// non-string or truncated-to-nothing output stays empty and is omitted from
+// commands.jsonl.
+func outputFromResult(res *executionResult) string {
+	if res == nil || len(res.StructuredContent) == 0 {
+		return ""
+	}
+	var sc struct {
+		Output *string `json:"output"`
+	}
+	if err := json.Unmarshal(res.StructuredContent, &sc); err != nil || sc.Output == nil {
+		return ""
+	}
+	return boundedCommandOutput(*sc.Output)
+}
+
+// boundedCommandOutput trims the output and, when it exceeds the cap, keeps a
+// "..." prefix plus the last cap-3 bytes, advancing over an incomplete UTF-8
+// sequence at the cut. The result is at most commandOutputLimit bytes.
+func boundedCommandOutput(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= commandOutputLimit {
+		return s
+	}
+	cut := len(s) - (commandOutputLimit - 3)
+	for cut < len(s) && !utf8.RuneStart(s[cut]) {
+		cut++
+	}
+	return "..." + s[cut:]
 }
 
 // portList is the repeatable --service-port flag value.
@@ -769,11 +815,13 @@ type streamOut struct {
 	Complete bool  `json:"complete"`
 }
 
-// cmdJSON is the wire shape of one commands.jsonl line, exactly
-// {"cmd","exit"}.
+// cmdJSON is the wire shape of one commands.jsonl line: {"cmd","exit"} plus
+// the optional bounded `output` tail. Old trees wrote no output member and
+// still decode unchanged.
 type cmdJSON struct {
-	Cmd  string `json:"cmd"`
-	Exit int    `json:"exit"`
+	Cmd    string `json:"cmd"`
+	Exit   int    `json:"exit"`
+	Output string `json:"output,omitempty"`
 }
 
 // writeArtifacts writes the four contract files into cfg.artifactsDir.
@@ -817,7 +865,7 @@ func writeArtifacts(cfg config, st *runState, exitCode, wrapperExit int, wallClo
 
 	var commands strings.Builder
 	for _, rec := range st.commands {
-		raw, err := json.Marshal(cmdJSON{Cmd: rec.Cmd, Exit: rec.Exit})
+		raw, err := json.Marshal(cmdJSON{Cmd: rec.Cmd, Exit: rec.Exit, Output: rec.Output})
 		if err != nil {
 			return fmt.Errorf("encode command %q: %w", rec.Cmd, err)
 		}

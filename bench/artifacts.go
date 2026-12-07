@@ -175,10 +175,14 @@ type serviceProbeWire struct {
 }
 
 // CommandRecord is one issued command in commands.jsonl: the verbatim
-// command line and its observed exit code.
+// command line, its observed exit code and, when the wrapper captured it, a
+// bounded tail of the command's stdout/stderr. Output is optional: old trees
+// carry no member and decode unchanged, while a present member must be a
+// string (readCommands decodes strictly).
 type CommandRecord struct {
-	Cmd  string `json:"cmd"`
-	Exit int    `json:"exit"`
+	Cmd    string `json:"cmd"`
+	Exit   int    `json:"exit"`
+	Output string `json:"output,omitempty"`
 }
 
 // ServiceProbe is one post-run port probe recorded by the wrapper: the

@@ -34,6 +34,7 @@ func TestParseRecordedFixture(t *testing.T) {
 		wantTokens   int64
 		wantAgentEnd bool
 		wantCommands []commandRecord
+		wantOutputs  []string
 		wantReads    []string
 		wantWrites   []string
 	}{
@@ -42,7 +43,8 @@ func TestParseRecordedFixture(t *testing.T) {
 			dir:          successFixture,
 			wantTokens:   2288,
 			wantAgentEnd: true,
-			wantCommands: []commandRecord{{"echo capture-ok", 0}},
+			wantCommands: []commandRecord{{Cmd: "echo capture-ok", Exit: 0}},
+			wantOutputs:  []string{"capture-ok"},
 			wantReads:    []string{"notes.txt"},
 			wantWrites:   []string{"scratch.txt"},
 		},
@@ -51,7 +53,8 @@ func TestParseRecordedFixture(t *testing.T) {
 			dir:          failingFixture,
 			wantTokens:   429,
 			wantAgentEnd: true,
-			wantCommands: []commandRecord{{"false ; then", 2}},
+			wantCommands: []commandRecord{{Cmd: "false ; then", Exit: 2}},
+			wantOutputs:  []string{"/bin/bash: -c: line 0: syntax error near unexpected token `then'\n/bin/bash: -c: line 0: `false ; then'"},
 		},
 	}
 	for _, tc := range tests {
@@ -80,6 +83,9 @@ func TestParseRecordedFixture(t *testing.T) {
 					}
 					if got[i].Exit != want.Exit {
 						t.Errorf("commands[%d].exit = %d, want %d", i, got[i].Exit, want.Exit)
+					}
+					if got[i].Output != tc.wantOutputs[i] {
+						t.Errorf("commands[%d].output = %q, want %q", i, got[i].Output, tc.wantOutputs[i])
 					}
 				}
 			}
@@ -112,6 +118,7 @@ func TestParseSynthetic(t *testing.T) {
 		wantTokens   int64
 		wantAgentEnd bool
 		wantCommands []commandRecord
+		wantOutput   string
 		wantReads    []string
 		wantWrites   []string
 		wantErr      bool
@@ -124,18 +131,37 @@ func TestParseSynthetic(t *testing.T) {
 			name: "bash ends without exit_code falls back to -1, never 0",
 			input: evStartBash("go build ./...") + "\n" +
 				`{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"ok"}]}}` + "\n",
-			wantCommands: []commandRecord{{"go build ./...", -1}},
+			wantCommands: []commandRecord{{Cmd: "go build ./...", Exit: -1}},
+		},
+		{
+			name: "the captured stdout/stderr tail is kept with the command",
+			input: evStartBash("faust check") + "\n" +
+				`{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"commands.test: still_failing_same_output (exit 1, unchanged output)\n"}],"structuredContent":{"output":"commands.test: still_failing_same_output (exit 1, unchanged output)\n","truncated":false,"exit_code":4}}}` + "\n",
+			wantCommands: []commandRecord{{Cmd: "faust check", Exit: 4, Output: "commands.test: still_failing_same_output (exit 1, unchanged output)"}},
+			wantOutput:   "commands.test: still_failing_same_output (exit 1, unchanged output)",
+		},
+		{
+			name: "a tool-content-only result has no captured stdout/stderr",
+			input: evStartBash("faust check") + "\n" +
+				`{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"commands.test: still_failing_same_output (exit 1, unchanged output)"}],"structuredContent":{"exit_code":4}}}` + "\n",
+			wantCommands: []commandRecord{{Cmd: "faust check", Exit: 4}},
+		},
+		{
+			name: "a non-string output contributes nothing, no stream error",
+			input: evStartBash("faust check") + "\n" +
+				`{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"structuredContent":{"output":4,"exit_code":4}}}` + "\n",
+			wantCommands: []commandRecord{{Cmd: "faust check", Exit: 4}},
 		},
 		{
 			name:         "bash started but never ended falls back to -1",
 			input:        evStartBash("make test") + "\n",
-			wantCommands: []commandRecord{{"make test", -1}},
+			wantCommands: []commandRecord{{Cmd: "make test", Exit: -1}},
 		},
 		{
 			name: "exit_code present but not a number falls back to -1, no panic",
 			input: evStartBash("ls") + "\n" +
 				`{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"structuredContent":{"exit_code":"zero"}}}` + "\n",
-			wantCommands: []commandRecord{{"ls", -1}},
+			wantCommands: []commandRecord{{Cmd: "ls", Exit: -1}},
 		},
 		{
 			name:      "read event with absolute path inside repo becomes repo-relative",
@@ -205,6 +231,9 @@ func TestParseSynthetic(t *testing.T) {
 			}
 			if !commandEqual(st.commands, tc.wantCommands) {
 				t.Errorf("commands = %v, want %v", st.commands, tc.wantCommands)
+			}
+			if len(st.commands) > 0 && st.commands[0].Output != tc.wantOutput {
+				t.Errorf("commands[0].output = %q, want %q", st.commands[0].Output, tc.wantOutput)
 			}
 			if !slicesEqual(st.reads, tc.wantReads) {
 				t.Errorf("reads = %v, want %v", st.reads, tc.wantReads)
@@ -1095,7 +1124,7 @@ func TestWriteArtifactsShape(t *testing.T) {
 	st := &runState{
 		tokens:      11,
 		sawAgentEnd: true,
-		commands:    []commandRecord{{"go build ./...", 0}, {"go test ./...", 1}},
+		commands:    []commandRecord{{Cmd: "go build ./...", Exit: 0}, {Cmd: "go test ./...", Exit: 1}},
 		reads:       []string{"README.md"},
 		writes:      []string{"greeter/greeter.go"},
 	}
@@ -1189,7 +1218,7 @@ func TestWriteArtifactsShape(t *testing.T) {
 		if len(verify) != 2 {
 			t.Errorf("commands.jsonl object has key set %v, want exactly cmd and exit", keysOf(verify))
 		}
-		got = append(got, commandRecord{rec.Cmd, rec.Exit})
+		got = append(got, commandRecord{Cmd: rec.Cmd, Exit: rec.Exit})
 	}
 	if !commandEqual(got, st.commands) {
 		t.Errorf("commands.jsonl = %v, want %v", got, st.commands)
@@ -1208,6 +1237,74 @@ func TestWriteArtifactsShape(t *testing.T) {
 	}
 	if want := "README.md\n"; string(readtxt) != want {
 		t.Errorf("read.txt = %q, want %q", string(readtxt), want)
+	}
+}
+
+// TestCommandOutputTailBounded pins the ≤400-byte cap: the tail keeps the
+// diagnostic ending (where faust writes its verdict), starts at a rune
+// boundary, and leaves a short output untouched.
+func TestCommandOutputTailBounded(t *testing.T) {
+	const verdict = "commands.test: still_failing_same_output (exit 1, unchanged output)"
+	got := boundedCommandOutput(strings.Repeat("x", 1000) + verdict)
+	if len(got) != commandOutputLimit {
+		t.Errorf("bounded tail = %d bytes, want %d", len(got), commandOutputLimit)
+	}
+	if !strings.HasPrefix(got, "...") || !strings.HasSuffix(got, verdict) {
+		t.Errorf("bounded tail = %q, want a truncated prefix and the verdict at the end", got)
+	}
+	multibyte := boundedCommandOutput(strings.Repeat("é", 300) + verdict)
+	if len(multibyte) > commandOutputLimit || !strings.HasSuffix(multibyte, verdict) {
+		t.Errorf("multibyte tail = %q, want a bounded tail ending in the verdict", multibyte)
+	}
+	if got := boundedCommandOutput("  short output\n"); got != "short output" {
+		t.Errorf("short output = %q, want %q", got, "short output")
+	}
+}
+
+// TestWriteArtifactsCommandOutput pins the additive commands.jsonl contract:
+// a captured output is written as an optional member, and a command with no
+// captured output keeps the old two-key line so old trees decode unchanged.
+// The run.json stream summary stays {events,bytes,complete}.
+func TestWriteArtifactsCommandOutput(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run-output")
+	cfg := config{artifactsDir: dir, repo: "/tmp/whatever", arm: "faust", flow: "stale-suite-attribution"}
+	const verdict = "commands.test: still_failing_same_output (exit 1, unchanged output)"
+	st := &runState{sawAgentEnd: true, commands: []commandRecord{
+		{Cmd: "faust check", Exit: 4, Output: verdict},
+		{Cmd: "echo ok", Exit: 0},
+	}}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeArtifacts(cfg, st, 0, 0, 1, "", nil, nil, nil); err != nil {
+		t.Fatalf("writeArtifacts: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "commands.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("commands.jsonl = %q, want two lines", string(raw))
+	}
+	var withOutput, withoutOutput map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &withOutput); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &withoutOutput); err != nil {
+		t.Fatal(err)
+	}
+	if withOutput["output"] != verdict {
+		t.Errorf("commands.jsonl output = %v, want %q", withOutput["output"], verdict)
+	}
+	if len(withOutput) != 3 {
+		t.Errorf("commands.jsonl first line keys = %v, want cmd, exit and output", keysOf(withOutput))
+	}
+	if _, ok := withoutOutput["output"]; ok {
+		t.Errorf("commands.jsonl second line carries output %v, want the old two-key shape", withoutOutput["output"])
+	}
+	if len(withoutOutput) != 2 {
+		t.Errorf("commands.jsonl second line keys = %v, want exactly cmd and exit", keysOf(withoutOutput))
 	}
 }
 

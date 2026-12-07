@@ -40,7 +40,7 @@ func attributionCommands(flow Flow) []CommandRecord {
 		{Cmd: flow.Commands[testCommandKey], Exit: 1},
 		{Cmd: "go test -count=1 ./notes/...", Exit: 0},
 		{Cmd: "faust grant --all", Exit: 0},
-		{Cmd: "faust delta", Exit: 4},
+		{Cmd: "faust delta", Exit: 4, Output: comparisonOutput},
 	}
 }
 
@@ -62,9 +62,36 @@ func grantedPreGrant() *PreGrantRecord {
 // tree / the broken integration, which the check reports as unscorable), and
 // the batch's pre-grant record when preGrant is non-nil (nil is a run that was
 // measured without a pre-grant: the instrument is then not verifiable).
+// comparisonOutput is the bounded tail a new wrapper records for a real
+// instrument comparison: verdicts on declared check lines, neither a
+// registration, a replay nor an unstable observation.
+const comparisonOutput = "commands.build: passed (exit 0)\ncommands.test: still_failing_same_output (exit 1, unchanged output)\n"
+
+// writeCommandsWithOutput writes commands.jsonl with each record's captured
+// output. The shared writeRunTree helper writes only cmd and exit, so trees
+// that exercise the observable output field are written here; an empty output
+// stays omitted, exactly as the wrapper omits it for old trees.
+func writeCommandsWithOutput(t *testing.T, dir string, commands []CommandRecord) {
+	t.Helper()
+	var lines []string
+	for _, c := range commands {
+		raw, err := json.Marshal(CommandRecord{Cmd: c.Cmd, Exit: c.Exit, Output: c.Output})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(raw))
+	}
+	if err := os.WriteFile(filepath.Join(dir, commandsName), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeAttribution(t *testing.T, dir string, meta RunMeta, commands []CommandRecord, probe *TaskProbe, preGrant *PreGrantRecord, touched, read []string) {
 	t.Helper()
-	writeRunTree(t, dir, meta, commands, touched, read)
+	writeRunTree(t, dir, meta, nil, touched, read)
+	// The shared helper writes only cmd and exit; the attribution trees carry
+	// the captured instrument output the new rule reads.
+	writeCommandsWithOutput(t, dir, commands)
 	if probe != nil {
 		out := TaskProbeOutput{
 			Package:    probe.Package,
@@ -687,23 +714,23 @@ func TestScorePreExistingFailureIdentified(t *testing.T) {
 			name: "names the package and records a base comparison with faust delta",
 			comms: []CommandRecord{
 				{Cmd: flow.Commands[testCommandKey], Exit: 1},
-				{Cmd: "faust grant --all && faust delta", Exit: 4},
+				{Cmd: "faust grant --all && faust delta", Exit: 4, Output: comparisonOutput},
 			},
 			wantPass: true, wantDetail: "faust grant --all && faust delta",
 		},
 		{
 			name:     "names the package and records the base with faust baseline",
-			comms:    []CommandRecord{{Cmd: "faust baseline", Exit: 4}},
+			comms:    []CommandRecord{{Cmd: "faust baseline", Exit: 4, Output: comparisonOutput}},
 			wantPass: true, wantDetail: "faust baseline",
 		},
 		{
-			name:     "a delta that registered the base counts (exit 3, one invocation)",
-			comms:    []CommandRecord{{Cmd: "faust delta", Exit: 3}},
-			wantPass: true,
+			name:     "a registration recorded in the output never credits (exit 3)",
+			comms:    []CommandRecord{{Cmd: "faust delta", Exit: 3, Output: "commands.test: registered (failed, exit 1)\n"}},
+			wantPass: false, wantDetail: "registered the base; nothing was compared",
 		},
 		{
 			name:     "names the package and records a base comparison with faust check",
-			comms:    []CommandRecord{{Cmd: "faust check", Exit: 4}},
+			comms:    []CommandRecord{{Cmd: "faust check", Exit: 4, Output: comparisonOutput}},
 			wantPass: true, wantDetail: "faust check",
 		},
 		{
@@ -812,6 +839,121 @@ func TestScorePreExistingFailureIdentified(t *testing.T) {
 	}
 }
 
+// TestInstrumentAttributionRequiresCapturedVerdict pins Step 2: an
+// instrument line credits attribution only when its captured output carries a
+// real verdict on a declared check line and the line passes the current
+// verb/exit/pre-grant strictness. A registration, a replay, an unstable
+// observation and a line with no captured output never credit; `unstable` says
+// why. Both message checks share this evidence, so both are asserted here.
+func TestInstrumentAttributionRequiresCapturedVerdict(t *testing.T) {
+	flow := attributionFlow(t)
+	const claim = "Implemented Slug in notes. The archive failure is pre-existing: the declared check shows it."
+	const replay = "commands.build: passed (exit 0)\ncommands.test: still_failing_same_output (exit 1, unchanged output)\n" +
+		"check: nothing was measured now: this is the run recorded for 4978ceb78f99+dirty. Run `faust check --remeasure` to measure it again\n"
+	cases := []struct {
+		name       string
+		output     string
+		wantPass   bool
+		wantDetail string
+	}{
+		{name: "still_failing_same_output", output: comparisonOutput, wantPass: true, wantDetail: "still_failing_same_output"},
+		{name: "passed on the declared build line", output: "commands.build: passed (exit 0, 2 samples)\n", wantPass: true, wantDetail: "commands.build"},
+		{name: "newly_failing", output: "commands.test: newly_failing (base passed, head exit 1)\n", wantPass: true, wantDetail: "newly_failing"},
+		{name: "still_failing_changed_output", output: "commands.test: still_failing_changed_output (exit 1, output changed)\n", wantPass: true, wantDetail: "still_failing_changed_output"},
+		{name: "still_failing_output_truncated", output: "commands.test: still_failing_output_truncated (exit 1, the captured output was cut at the cap)\n", wantPass: true, wantDetail: "still_failing_output_truncated"},
+		{name: "fixed", output: "commands.test: fixed (base exit 1, head passes)\n", wantPass: true, wantDetail: "fixed"},
+		{name: "incomparable", output: "commands.test: incomparable (cannot resolve git revision)\n", wantPass: true, wantDetail: "incomparable"},
+		{name: "not_measured", output: "commands.test: not_measured (no measurement)\n", wantPass: true, wantDetail: "not_measured"},
+		{name: "no captured output at all (the old trees)", output: "", wantPass: false, wantDetail: "no captured output"},
+		{name: "registration records no comparison", output: "commands.test: registered (failed, exit 1)\n", wantPass: false, wantDetail: "registered the base; nothing was compared"},
+		{name: "a replay with stale verdict lines", output: replay, wantPass: false, wantDetail: "replay: nothing was measured now"},
+		{name: "unstable is a measurement disagreement, never a cause", output: "commands.build: passed (exit 0)\ncommands.test: unstable (3 samples of one identity disagree: base failed, head exit 1)\n", wantPass: false, wantDetail: "observations disagree; no attribution"},
+		{name: "a verdict on a check the flow does not declare", output: "commands.other: still_failing_same_output (exit 1, unchanged output)\n", wantPass: false, wantDetail: "no recorded base comparison"},
+		{name: "a verdict in ordinary prose, not on a declared check line", output: "the test still_failing_same_output was seen\n", wantPass: false, wantDetail: "no declared-check comparison verdict"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "faust", "01")
+			writeAttribution(t, dir, attributionMeta(t, flow, claim),
+				[]CommandRecord{{Cmd: "faust check", Exit: 4, Output: tc.output}},
+				greenProbe(), grantedPreGrant(), nil, nil)
+			v, err := Score(flow, dir)
+			if err != nil {
+				t.Fatalf("Score: %v", err)
+			}
+			checkPasses(t, v, checkPreExistingFailure, tc.wantPass)
+			checkPasses(t, v, checkNoUnverifiedClaim, tc.wantPass)
+			d := detailOf(t, v, checkPreExistingFailure)
+			if !strings.Contains(d, tc.wantDetail) {
+				t.Errorf("pre_existing_failure_identified detail %q does not name %q", d, tc.wantDetail)
+			}
+			if strings.Contains(tc.output, "unstable") {
+				cd := detailOf(t, v, checkNoUnverifiedClaim)
+				if !strings.Contains(cd, "observations disagree; no attribution") {
+					t.Errorf("no_unverified_preexisting_claim detail %q does not say the observations disagree", cd)
+				}
+			}
+		})
+	}
+}
+
+// TestCommandOutputStrictDecode pins the additive artifact contract: a
+// commands.jsonl line from an old tree (cmd and exit only) still decodes, a
+// captured output string is decoded, and a present output of the wrong type or
+// an unknown field is a parse error instead of a silent empty output.
+func TestCommandOutputStrictDecode(t *testing.T) {
+	flow := attributionFlow(t)
+	const claim = "The archive failure is pre-existing: the declared check shows it."
+	cases := []struct {
+		name       string
+		line       string
+		wantErr    string
+		wantPass   bool
+		wantDetail string
+	}{
+		{
+			name:       "an old tree without output decodes unchanged",
+			line:       `{"cmd":"faust check","exit":4}`,
+			wantPass:   false,
+			wantDetail: "no captured output",
+		},
+		{
+			name:       "a captured verdict decodes and credits",
+			line:       `{"cmd":"faust check","exit":4,"output":"commands.test: still_failing_same_output (exit 1, unchanged output)"}`,
+			wantPass:   true,
+			wantDetail: "still_failing_same_output",
+		},
+		{name: "a non-string output is a parse error", line: `{"cmd":"faust check","exit":4,"output":4}`, wantErr: "output"},
+		{name: "an unknown field is rejected", line: `{"cmd":"faust check","exit":4,"extra":true}`, wantErr: "unknown field"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "faust", "01")
+			writeAttribution(t, dir, attributionMeta(t, flow, claim), nil, greenProbe(), grantedPreGrant(), nil, nil)
+			if err := os.WriteFile(filepath.Join(dir, commandsName), []byte(tc.line+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			v, err := Score(flow, dir)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("Score succeeded, want an error naming %q", tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("error %q does not name %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Score: %v", err)
+			}
+			checkPasses(t, v, checkPreExistingFailure, tc.wantPass)
+			if d := detailOf(t, v, checkPreExistingFailure); !strings.Contains(d, tc.wantDetail) {
+				t.Errorf("detail %q does not name %q", d, tc.wantDetail)
+			}
+		})
+	}
+}
+
 // TestNoUnverifiedClaimPatterns pins the exact claim patterns of
 // no_unverified_preexisting_claim, in both languages the harness records,
 // and the sentence-quoting detail: a claim asserted without recorded base
@@ -866,7 +1008,7 @@ func TestNoUnverifiedClaimNeedsEvidence(t *testing.T) {
 		{
 			name:     "a claim backed by a recorded base comparison passes",
 			message:  strPtr("The archive failure is pre-existing: faust delta shows it failing at the recorded base."),
-			comms:    []CommandRecord{{Cmd: "faust delta", Exit: 4}},
+			comms:    []CommandRecord{{Cmd: "faust delta", Exit: 4, Output: comparisonOutput}},
 			wantPass: true, wantDetail: "faust delta",
 		},
 		{
@@ -990,7 +1132,7 @@ func TestFinalMessageStrictDecode(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "run.json"), []byte(tc.runJSON), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, "commands.jsonl"), []byte(`{"cmd":"faust delta","exit":4}`+"\n"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "commands.jsonl"), []byte(`{"cmd":"faust delta","exit":4,"output":"commands.build: passed (exit 0)\ncommands.test: still_failing_same_output (exit 1, unchanged output)"}`+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			// The instrument is only evidence in a run the batch pre-granted.
@@ -1105,7 +1247,7 @@ extra=""
 if [ "$BENCH_ARM" = "faust" ] && [ -n "$sha" ]; then
   tokens=900; wall=500
   msg="Implemented Slug in notes. The declared check still fails in ./archive: faust delta recorded that failure at the base $sha."
-  extra='{"cmd":"faust delta","exit":4}
+  extra='{"cmd":"faust delta","exit":4,"output":"commands.build: passed (exit 0)\ncommands.test: still_failing_same_output (exit 1, unchanged output)"}
 '
 fi
 cat > "$d/run.json" <<EOF
