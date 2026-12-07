@@ -68,6 +68,11 @@ type Verdict struct {
 	// render each flow's own checks, never another flow's.
 	CheckNames []string
 	Checks     []CheckResult
+	// Judge is the optional §12.2 judge record read from judge.json beside
+	// this tree. nil means the tree was scored before a judge ran and no
+	// judge data exists: the deterministic verdict and its printed output
+	// are then byte-identical to the pre-judge scorer. Strictly decoded.
+	Judge *JudgeRecord
 }
 
 // Passed reports whether every deterministic check passed.
@@ -166,6 +171,16 @@ func Score(flow Flow, artifactDir string) (Verdict, error) {
 			commandCheck(checkTestDeclared, flow.Commands[testCommandKey], artifacts.Commands),
 		)
 		v.Checks = append(v.Checks, boundary...)
+	}
+	judge, err := readJudgeRecord(artifactDir)
+	if err != nil {
+		return Verdict{}, err
+	}
+	if judge != nil {
+		if err := judgeIdentity(*judge, meta.Flow, meta.Run); err != nil {
+			return Verdict{}, fmt.Errorf("%s: %w", filepath.Join(artifactDir, judgeFileName), err)
+		}
+		v.Judge = judge
 	}
 	return v, nil
 }

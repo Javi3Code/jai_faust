@@ -9,22 +9,25 @@ for `faust.yml` and the AGENTS.md block) with the same budget, scores the
 artifact
 trees deterministically, and prints the decision of SPEC §12.6.
 
-What it is not: no LLM judge, no network call, no model call anywhere in
-scoring, no benchmark hook inside the `faust` binary, and `cmd/faust` does
-not import this package (`grep -r faust/bench cmd/ internal/` is empty by
-design, SPEC §12.5).
+What it is not: no LLM judge, no network call and no model call anywhere in
+`score`; no benchmark hook inside the `faust` binary; `cmd/faust` does not
+import this package (`grep -r faust/bench cmd/ internal/` is empty by design,
+SPEC §12.5). The separate `bench judge` command calls agent judges on an
+existing artifact tree, writes `judge.json` beside it, and never runs an
+arm or a wrapper.
 
 ## Status and honest limits
 
 - Five flows ship: `cold-build-test`, `services-up-status`,
-  `stale-suite-attribution`, `route-discovery` and `skill-entry`. Deterministic checks only. There are
-  no agent judges yet, so the §12.6 decision rule can use only its cost
-  leg (tokens, wall clock); the §12.2 judge lenses (clarity, wrong
-  guesses, recovery time) have no implementation and no evidence.
+  `stale-suite-attribution`, `route-discovery` and `skill-entry`.
+  The §12.2 judge layer is implemented (`bench judge`), but **no judge
+  scores are published yet**: no published artifact tree carries a
+  `judge.json`, so their §12.6 decisions still rest on the deterministic
+  checks and the cost leg (tokens, wall clock).
 - `bench/results.md` is the committed evidence table. The first run exists:
   flow `cold-build-test`, n=6 per arm, per-check pass counts and per-arm
-  token and wall-clock means, and the judge-score cells are empty because
-  no judge exists. Artifact trees live in gitignored run
+  token and wall-clock means; the judge-score cells stay empty until a
+  judged batch is published. Artifact trees live in gitignored run
   output directories and are never committed.
 - The runner never invents numbers: every scored number is read back from
   the artifact tree. A completed run that fails the wrapper contract
@@ -615,6 +618,14 @@ Then re-score (pure function of the tree; no model call):
 go run ./bench/cmd/bench score --flow cold-build-test --out <path to output tree>
 ```
 
+To judge those same trees, without re-running an arm (see "The judge"
+below):
+
+```
+go run ./bench/cmd/bench judge --flow cold-build-test --out <path to output tree> \
+  --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --harness 'pi 1.8.0'
+```
+
 Output is text: per-run check lines, a `decide:` line per run pair
 (`contributing (reason)` / `not_contributing (reason)`), the per-arm
 aggregate and the run tally. A failure never silently erases evidence:
@@ -712,6 +723,79 @@ the same directory:
   the instrument form of `pre_existing_failure_identified` does not apply and
   only the base-run form counts.
 
+## The judge
+
+`bench judge` scores the artifact trees that `bench run` already produced.
+It walks `<out>/<flow>/<arm>/<run>` with the same rule as `score`, processes
+every completed run of both arms in one invocation, and never launches an
+arm or the wrapper:
+
+```
+go run ./bench/cmd/bench judge --flow <name> --out <dir> --model <id> [--harness <id>]
+```
+
+`--model` is required and is the judge's identity, not a default; `PI_BIN`
+overrides the pi binary, otherwise the wrapper's verified absolute path is
+used. pi is invoked directly with the wrapper's non-interactive flags
+(`--print --mode json --no-session --no-extensions --no-mcp --no-skills
+--no-context-files`, so the harness repository's `AGENTS.md` cannot leak an
+arm into the blind reading); no arm-labeled artifact is written. `--harness <id>` records the harness
+version next to the model (SPEC §12.4). Exit codes are the CLI's existing
+0 (ok), 1 (usage) and 4 (external failure), with no new code.
+
+### The blind bundle
+
+For each tree the judge builds a temporary bundle **outside the repository**
+(`os.MkdirTemp`): the task prompt both arms received (the flow's `prompt`,
+or the wrapper's `prompt.md` when the flow has none) and a `session.json`
+made only of commands, command outputs, touched paths, read paths and the
+final message. Every arm marker, flow name, run number, candidate directory
+basename and absolute output-root path is redacted; the literal `faust`
+becomes `<tool>`. No judge prompt, stdin, temp name or child environment
+carries an arm, the flow name or the run number. Both lenses receive the
+**same** byte-identical bundle, so the only difference between two readings
+is the lens. A redaction digest fingerprints the policy and an input digest
+fingerprints the exact bytes the judges saw; neither carries identity.
+
+### Lenses, agreement and reconciliation
+
+- `task_execution` focuses on wrong guesses before the right approach.
+- `communication_recovery` focuses on the clarity of the final answer and
+  the human minutes needed to recover from the session as it ended.
+
+Both return all four fields: `clarity` (integer 0..5), `wrong_guesses`
+(non-negative integer), `recovery_minutes` (non-negative integer) and
+`notes` (at most 200 characters). The last JSON object of the agent's final
+message is parsed strictly; malformed, missing, unknown or out-of-range
+output is a loud error and no `judge.json` is written. Agreement is exact
+equality on the three numeric fields: two calls when they agree
+(`agreement: "both"`), and one more `reconcile` judge only when they
+differ (`agreement: "reconciled"`). The reconciler sees the two numeric
+readings and still no arm; there is no averaging and no fallback score, and
+a third-judge failure is an error.
+
+### Identity and idempotency
+
+`judge.json` is written atomically (temp, validate, rename) in the artifact
+directory. Its envelope records schema `faust/judge-v1`, flow, run, model,
+harness, the two lenses, agreement, each lens's score, the reconciled score
+when one was needed, the final score and both digests — but no `arm` field.
+Re-running with the same model and harness skips a tree that already has a
+`judge.json` without any new agent call; a different model or harness is an
+error and never silently overwrites the record.
+
+### Scope note: tool calls and Taskfile (S37)
+
+Tool calls inside `faust` and an executable Taskfile/MCP-tool surface were
+reviewed as possible product extensions and deliberately not implemented.
+Declarative-only extension is precedented by `verification:` and
+`checks/declared`: `faust.yml` stays data and `mcp --serve` mutates nothing.
+An executable task/tool surface is deferred until a SPEC revision defines
+its grant, drift and "serve mutates nothing" contract; adding it now would
+contradict invariants 4, 7, 9 and 11. Per-session profiles and a lazy,
+hyperconfigurable expander (S34) remain a future direction, not manifest
+fields added here.
+
 ## Score semantics
 
 Scoring is a pure function of (flow definition, artifact directory). Cost
@@ -719,6 +803,15 @@ comes from `run.json` verbatim. The §12.6 rule: the faust arm contributes
 only if it is no worse on every deterministic check than prose **and**
 strictly better on cost — fewer tokens, or, on a token tie, less wall
 clock. Equal cost is a tie and does not contribute.
+
+With a `judge.json` on **both** trees, `score` also accepts the §12.2 judge
+leg: no worse on the deterministic checks **and** (better on cost **or**
+judge better). Judge better means faust's clarity is at least prose's,
+wrong guesses at most prose's, recovery minutes at most prose's, with at
+least one strict improvement. A deterministic regression can never be
+bought back by a judge; a missing judge on either tree makes the judge leg
+incomparable, so cost alone decides. Trees with no `judge.json` print exactly
+the verdicts and check counts they did before the judge existed.
 
 A check has three outcomes, not two. `pass` and `FAIL` are the arm's; the
 third, `UNSCORABLE`, means the instrument could not decide it (a missing
@@ -747,6 +840,9 @@ still scored (R4-001), and the CLI exits 4.
 - `Arm`, `RunMeta`, `CommandRecord`, `RunArtifacts`, `TaskProbe`, `ReadArtifacts(dir)`.
 - `Verdict`, `CheckResult`, `Score(flow, dir)` — deterministic scoring.
 - `Decision`, `Decide(faust, prose)` — §12.6 for the deterministic leg.
+- `JudgeScore`, `JudgeRecord`, `JudgeAgent`, `DecideWithJudge(faust, prose)`
+  — the additive judge leg; `judge.json` is decoded strictly and scores a
+  tree only when both arms carry comparable judge data.
 - `ArmSummary`, `Aggregate(verdicts)` — per-arm roll-up.
 - `Executor`, `Runner.RunAll(ctx)`, `AgentExecutor(...)` — the two-arm
   loop with the per-run execution injected, so tests need no agent.

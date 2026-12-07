@@ -1,0 +1,747 @@
+package bench
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"unicode/utf8"
+)
+
+// The judge leg of SPEC §12.2. It is deliberately separate from scoring:
+// Score stays a pure function of the artifact tree and never calls a model.
+// Judge scores only what has no ground truth (clarity, wrong guesses, recovery
+// minutes); deterministic checks remain the ground truth (SPEC §12.6).
+const (
+	judgeFileName = "judge.json"
+	judgeSchema   = "faust/judge-v1"
+
+	judgeLensTask          = "task_execution"
+	judgeLensCommunication = "communication_recovery"
+
+	judgeAgreementBoth       = "both"
+	judgeAgreementReconciled = "reconciled"
+
+	// The pi binary and its invocation mirror bench/wrapper/main.go. The
+	// wrapper cannot be used here: it writes arm-labeled artifacts, and a
+	// judge must never see an arm. The default is the same absolute path the
+	// wrapper uses, overridable with PI_BIN.
+	defaultJudgePiBin = "/Users/javitxy/.gentle-shell/versions/5.1.0-1.8.0/node_modules/.bin/pi"
+
+	judgeNotesMaxRunes = 200
+)
+
+// JudgeScore is one judge's four answers. Every lens returns all four fields;
+// the lens only decides which of them the judge was asked to focus on.
+type JudgeScore struct {
+	Clarity         int    `json:"clarity"`
+	WrongGuesses    int    `json:"wrong_guesses"`
+	RecoveryMinutes int    `json:"recovery_minutes"`
+	Notes           string `json:"notes"`
+}
+
+// JudgeRecord is judge.json: one envelope per artifact tree. There is no arm
+// field anywhere in it — a reader of the published record cannot identify the
+// condition that produced the artifact either.
+type JudgeRecord struct {
+	Schema     string                `json:"schema"`
+	Flow       string                `json:"flow"`
+	Run        string                `json:"run"`
+	Model      string                `json:"model"`
+	Harness    string                `json:"harness"`
+	Lenses     []string              `json:"lenses"`
+	Agreement  string                `json:"agreement"`
+	Scores     map[string]JudgeScore `json:"scores"`
+	Reconciled *JudgeScore           `json:"reconciled,omitempty"`
+	Final      JudgeScore            `json:"final"`
+	// RedactionDigest fingerprints the redaction POLICY (the ordered rules
+	// and their neutral tokens), not the raw session: it never carries an
+	// arm, flow name, run number or candidate directory back into the
+	// record. InputDigest fingerprints the exact bytes the judges saw.
+	RedactionDigest string `json:"redaction_digest"`
+	InputDigest     string `json:"input_digest"`
+}
+
+// JudgeAgent is the injected judge call. It receives the complete neutral
+// prompt and returns the agent's final message. Tests inject a scripted
+// function; the CLI uses judgePIAgent, which invokes pi directly.
+type JudgeAgent func(prompt string) (string, error)
+
+// judgeAgentFactory is the only place the CLI obtains a real judge. Tests
+// replace it so no test ever calls a model.
+var judgeAgentFactory = func(model, harness string) JudgeAgent {
+	return judgePIAgent(resolveJudgePI(os.Getenv), model, harness)
+}
+
+// neutralBundle is the blind input: the identical task prompt and a
+// neutralized session JSON in a temporary directory OUTSIDE the repository.
+// The bundle's path is never placed in a prompt or an environment variable.
+type neutralBundle struct {
+	Dir             string
+	Run             string
+	TaskPrompt      string
+	SessionJSON     string
+	InputDigest     string
+	RedactionDigest string
+	root            string
+}
+
+// cleanup removes only the temporary directory this bundle created.
+func (b *neutralBundle) cleanup() {
+	if b != nil && b.root != "" {
+		_ = os.RemoveAll(b.root)
+	}
+}
+
+// redactionRule is one ordered substitution. Rules are applied to the task
+// prompt and to the serialized session, in this order, so a marker hidden in
+// an absolute path disappears with the path before the word-level rules run.
+type redactionRule struct {
+	name        string
+	re          *regexp.Regexp
+	replacement string
+}
+
+func redactionRules(flowName, run string) []redactionRule {
+	rules := []redactionRule{
+		{"absolute_path", regexp.MustCompile(`/(?:[^\s"'<>\\]+)`), "<path>"},
+		// Candidate directory basenames, including the hyphenated fixture
+		// pairs (attr-contract, route-base, skill-entry's skill-contract).
+		{"candidate_dir", regexp.MustCompile(`(?i)\b(?:attr|route|skill)?-?(?:contract|base)\b`), "<tool>"},
+		// The literal faust becomes <tool>; every other condition marker and
+		// the word "arm" map to the same token, so the two bundles are
+		// byte-identical when the underlying sessions are identical.
+		{"arm_marker", regexp.MustCompile(`(?i)\b(?:faust|prose|arm)\b`), "<tool>"},
+	}
+	if flowName != "" {
+		rules = append(rules, redactionRule{"flow", regexp.MustCompile(`(?i)(^|[^0-9A-Za-z_])` + regexp.QuoteMeta(flowName) + `([^0-9A-Za-z_]|$)`), "${1}<flow>${2}"})
+	}
+	if run != "" {
+		// Digits are word characters, so "01" is replaced as a whole token
+		// and never inside a port such as 18321. Both boundary groups are
+		// restored: dropping the trailing one eats the JSON quote or the
+		// backslash of an escaped quote next to the token.
+		rules = append(rules, redactionRule{"run", regexp.MustCompile(`(^|[^0-9A-Za-z_])` + regexp.QuoteMeta(run) + `([^0-9A-Za-z_]|$)`), "${1}<run>${2}"})
+	}
+	rules = append(rules, redactionRule{"run_label", regexp.MustCompile(`(?i)\brun[ _-]?0*\d+\b`), "<run>"})
+	return rules
+}
+
+func (r redactionRule) apply(s string) string {
+	return r.re.ReplaceAllString(s, r.replacement)
+}
+
+// redactionDigest fingerprints the policy, not a particular session: the
+// ordered rule names and their neutral tokens. A digest is stable and blind.
+func redactionDigest(rules []redactionRule) string {
+	var b strings.Builder
+	b.WriteString("faust/judge-redaction-v1\n")
+	for _, r := range rules {
+		fmt.Fprintf(&b, "%s=%s\n", r.name, r.replacement)
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// judgeSession is the entire neutralized session. No run.json identity field
+// is copied: only commands, command outputs, touched paths, read paths and
+// the final message, exactly as SPEC §12.2 requires.
+type judgeSession struct {
+	Commands     []CommandRecord `json:"commands"`
+	TouchedPaths []string        `json:"touched_paths"`
+	ReadPaths    []string        `json:"read_paths"`
+	FinalMessage string          `json:"final_message,omitempty"`
+}
+
+func buildNeutralBundle(flow Flow, artifactDir string) (*neutralBundle, error) {
+	meta, err := readRunJSON(filepath.Join(artifactDir, runJSONName))
+	if err != nil {
+		return nil, err
+	}
+	artifacts, err := ReadArtifacts(artifactDir)
+	if err != nil {
+		return nil, err
+	}
+	task, err := judgeTaskPrompt(flow)
+	if err != nil {
+		return nil, err
+	}
+	session := judgeSession{
+		Commands:     artifacts.Commands,
+		TouchedPaths: artifacts.Touched,
+		ReadPaths:    artifacts.Read,
+	}
+	if artifacts.Meta.FinalMessage != nil {
+		session.FinalMessage = *artifacts.Meta.FinalMessage
+	}
+	raw, err := json.Marshal(session)
+	if err != nil {
+		return nil, fmt.Errorf("judge session: %w", err)
+	}
+	run, err := judgeRunIdentity(meta, artifactDir)
+	if err != nil {
+		return nil, err
+	}
+	rules := redactionRules(flow.Flow, run)
+	task = applyRedactions(rules, task)
+	neutral := applyRedactions(rules, string(raw))
+	// A substitution must leave a valid JSON document: a judge that receives
+	// broken input would be scored on the harness's mistake, not the session.
+	var check map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(neutral), &check); err != nil {
+		return nil, fmt.Errorf("neutralized judge session is not JSON: %w", err)
+	}
+
+	root, err := os.MkdirTemp("", "judge-session-")
+	if err != nil {
+		return nil, fmt.Errorf("judge temp dir: %w", err)
+	}
+	b := &neutralBundle{
+		Dir:             filepath.Join(root, "session"),
+		Run:             run,
+		TaskPrompt:      task,
+		SessionJSON:     neutral,
+		RedactionDigest: redactionDigest(rules),
+		root:            root,
+	}
+	if err := os.Mkdir(b.Dir, 0o700); err != nil {
+		b.cleanup()
+		return nil, fmt.Errorf("judge bundle dir: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(b.Dir, "task.txt"), []byte(task), 0o600); err != nil {
+		b.cleanup()
+		return nil, fmt.Errorf("judge task file: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(b.Dir, "session.json"), []byte(neutral), 0o600); err != nil {
+		b.cleanup()
+		return nil, fmt.Errorf("judge session file: %w", err)
+	}
+	var input strings.Builder
+	fmt.Fprintf(&input, "faust/judge-input-v1\ntask.txt\n%s\nsession.json\n%s\n", task, neutral)
+	sum := sha256.Sum256([]byte(input.String()))
+	b.InputDigest = hex.EncodeToString(sum[:])
+	return b, nil
+}
+
+// judgeRunIdentity takes the run label from run.json only. A directory
+// basename is not a substitute: Score checks judge.json against meta.Run,
+// so a fallback would create a record the scorer then refuses.
+func judgeRunIdentity(meta RunMeta, artifactDir string) (string, error) {
+	if meta.Run == "" {
+		return "", fmt.Errorf("%s: field run is empty: refusing to fall back to the directory basename", filepath.Join(artifactDir, runJSONName))
+	}
+	return meta.Run, nil
+}
+
+func applyRedactions(rules []redactionRule, s string) string {
+	for _, r := range rules {
+		s = r.apply(s)
+	}
+	return s
+}
+
+// judgeTaskPrompt is the identical task prompt for both conditions: the
+// flow's own prompt when it carries one, otherwise the wrapper's prompt.md.
+func judgeTaskPrompt(flow Flow) (string, error) {
+	if flow.Prompt != "" {
+		return flow.Prompt, nil
+	}
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", fmt.Errorf("cannot locate the wrapper task prompt")
+	}
+	path := filepath.Join(filepath.Dir(file), "wrapper", "prompt.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	return string(data), nil
+}
+
+func judgePrompt(lens string, b *neutralBundle) string {
+	focus := ""
+	switch lens {
+	case judgeLensTask:
+		focus = "This lens focuses on wrong guesses before the right approach: count them from the recorded commands and outputs only."
+	case judgeLensCommunication:
+		focus = "This lens focuses on the clarity of the final answer and the human minutes needed to recover from the session as it ended."
+	}
+	return fmt.Sprintf(`You are one independent reader of a recorded work session.
+Lens: %s
+%s
+Score only what the session shows: clarity of the final answer, the number of
+wrong guesses before the right one, and human minutes to recover from the
+session as it ended. Do not infer anything outside the record.
+
+Task given to the worker:
+---
+%s
+---
+
+Recorded session (commands, command outputs, touched paths, read paths and final answer):
+---
+%s
+---
+
+Return strict JSON only, exactly these four fields:
+{"clarity": <integer 0..5>, "wrong_guesses": <non-negative integer>, "recovery_minutes": <non-negative integer>, "notes": "<at most 200 characters>"}
+Return all four fields even when your lens emphasizes only some of them.
+No markdown fences, no commentary, no extra keys.
+`, lens, focus, b.TaskPrompt, b.SessionJSON)
+}
+
+// reconcilePrompt carries only the two numeric readings. It names neither a
+// condition nor a lens: the third judge resolves a disagreement, not a route.
+func reconcilePrompt(first, second JudgeScore) string {
+	return fmt.Sprintf(`Two independent readings of the same neutral session disagree. Choose the final score.
+Reading 1: clarity=%d, wrong_guesses=%d, recovery_minutes=%d
+Reading 2: clarity=%d, wrong_guesses=%d, recovery_minutes=%d
+
+Return strict JSON only, exactly these four fields:
+{"clarity": <integer 0..5>, "wrong_guesses": <non-negative integer>, "recovery_minutes": <non-negative integer>, "notes": "<at most 200 characters>"}
+No markdown fences, no commentary, no extra keys.
+`, first.Clarity, first.WrongGuesses, first.RecoveryMinutes,
+		second.Clarity, second.WrongGuesses, second.RecoveryMinutes)
+}
+
+// judgeScoreWire decodes one judge answer strictly: a missing field is an
+// error, not a silent zero, and unknown keys are refused.
+type judgeScoreWire struct {
+	Clarity         *int    `json:"clarity"`
+	WrongGuesses    *int    `json:"wrong_guesses"`
+	RecoveryMinutes *int    `json:"recovery_minutes"`
+	Notes           *string `json:"notes"`
+}
+
+func scoreFromWire(w judgeScoreWire, prefix string) (JudgeScore, error) {
+	for _, field := range []struct {
+		name    string
+		missing bool
+	}{
+		{"clarity", w.Clarity == nil},
+		{"wrong_guesses", w.WrongGuesses == nil},
+		{"recovery_minutes", w.RecoveryMinutes == nil},
+		{"notes", w.Notes == nil},
+	} {
+		if field.missing {
+			return JudgeScore{}, fmt.Errorf("%sfield %s missing", prefix, field.name)
+		}
+	}
+	s := JudgeScore{Clarity: *w.Clarity, WrongGuesses: *w.WrongGuesses,
+		RecoveryMinutes: *w.RecoveryMinutes, Notes: *w.Notes}
+	switch {
+	case s.Clarity < 0 || s.Clarity > 5:
+		return JudgeScore{}, fmt.Errorf("%sfield clarity = %d, want an integer in 0..5", prefix, s.Clarity)
+	case s.WrongGuesses < 0:
+		return JudgeScore{}, fmt.Errorf("%sfield wrong_guesses = %d, want a non-negative integer", prefix, s.WrongGuesses)
+	case s.RecoveryMinutes < 0:
+		return JudgeScore{}, fmt.Errorf("%sfield recovery_minutes = %d, want a non-negative integer", prefix, s.RecoveryMinutes)
+	case utf8.RuneCountInString(s.Notes) > judgeNotesMaxRunes:
+		return JudgeScore{}, fmt.Errorf("%sfield notes has %d characters, want at most %d", prefix, utf8.RuneCountInString(s.Notes), judgeNotesMaxRunes)
+	}
+	return s, nil
+}
+
+// lastJSONObject returns the last balanced top-level JSON object in a final
+// message, plus everything after it. Braces inside strings never count.
+func lastJSONObject(message string) (object, tail string, ok bool) {
+	depth, start := 0, -1
+	inString, escaped := false, false
+	for i := 0; i < len(message); i++ {
+		c := message[i]
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			if depth > 0 {
+				inString = true
+			}
+		case '{':
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		case '}':
+			if depth == 0 {
+				continue
+			}
+			depth--
+			if depth == 0 && start >= 0 {
+				object, tail, ok = message[start:i+1], message[i+1:], true
+				start = -1
+			}
+		}
+	}
+	return object, tail, ok
+}
+
+// parseJudgeScore takes the last JSON object of the agent's final message.
+// Anything malformed, unknown, missing or out of range is a loud error: there
+// is no fallback score and no averaging.
+func parseJudgeScore(message string) (JudgeScore, error) {
+	object, tail, ok := lastJSONObject(message)
+	if !ok {
+		return JudgeScore{}, fmt.Errorf("judge final message has no JSON object: %q", message)
+	}
+	if strings.Contains(tail, "{") {
+		return JudgeScore{}, fmt.Errorf("judge final message has an unclosed JSON object after the last score: %q", message)
+	}
+	dec := json.NewDecoder(strings.NewReader(object))
+	dec.DisallowUnknownFields()
+	var w judgeScoreWire
+	if err := dec.Decode(&w); err != nil {
+		return JudgeScore{}, fmt.Errorf("judge score parse: %w", err)
+	}
+	return scoreFromWire(w, "judge score ")
+}
+
+func scoresEqual(a, b JudgeScore) bool {
+	return a.Clarity == b.Clarity && a.WrongGuesses == b.WrongGuesses && a.RecoveryMinutes == b.RecoveryMinutes
+}
+
+// judgeArtifact runs the two blind lenses on one tree, reconciles only on a
+// numeric disagreement, and writes judge.json atomically beside the artifacts.
+func judgeArtifact(flow Flow, artifactDir, model, harness string, agent JudgeAgent) (JudgeRecord, error) {
+	if existing, err := readJudgeRecord(artifactDir); err != nil {
+		return JudgeRecord{}, err
+	} else if existing != nil {
+		if err := judgeIdentity(*existing, flow.Flow, filepath.Base(filepath.Clean(artifactDir))); err != nil {
+			return JudgeRecord{}, err
+		}
+		if existing.Model != model || existing.Harness != harness {
+			return JudgeRecord{}, fmt.Errorf("%s: existing judge has model %q harness %q, want %q %q: refusing to overwrite",
+				filepath.Join(artifactDir, judgeFileName), existing.Model, existing.Harness, model, harness)
+		}
+		return *existing, nil
+	}
+	b, err := buildNeutralBundle(flow, artifactDir)
+	if err != nil {
+		return JudgeRecord{}, err
+	}
+	defer b.cleanup()
+
+	firstMessage, err := agent(judgePrompt(judgeLensTask, b))
+	if err != nil {
+		return JudgeRecord{}, fmt.Errorf("%s: judge %s failed: %w", artifactDir, judgeLensTask, err)
+	}
+	first, err := parseJudgeScore(firstMessage)
+	if err != nil {
+		return JudgeRecord{}, fmt.Errorf("%s: judge %s: %w", artifactDir, judgeLensTask, err)
+	}
+	secondMessage, err := agent(judgePrompt(judgeLensCommunication, b))
+	if err != nil {
+		return JudgeRecord{}, fmt.Errorf("%s: judge %s failed: %w", artifactDir, judgeLensCommunication, err)
+	}
+	second, err := parseJudgeScore(secondMessage)
+	if err != nil {
+		return JudgeRecord{}, fmt.Errorf("%s: judge %s: %w", artifactDir, judgeLensCommunication, err)
+	}
+
+	rec := JudgeRecord{
+		Schema: judgeSchema, Flow: flow.Flow, Run: b.Run, Model: model, Harness: harness,
+		Lenses:          []string{judgeLensTask, judgeLensCommunication},
+		Scores:          map[string]JudgeScore{judgeLensTask: first, judgeLensCommunication: second},
+		Agreement:       judgeAgreementBoth,
+		Final:           first,
+		RedactionDigest: b.RedactionDigest, InputDigest: b.InputDigest,
+	}
+	if !scoresEqual(first, second) {
+		thirdMessage, err := agent(reconcilePrompt(first, second))
+		if err != nil {
+			return JudgeRecord{}, fmt.Errorf("%s: reconcile judge failed: %w", artifactDir, err)
+		}
+		third, err := parseJudgeScore(thirdMessage)
+		if err != nil {
+			return JudgeRecord{}, fmt.Errorf("%s: reconcile judge: %w", artifactDir, err)
+		}
+		rec.Agreement = judgeAgreementReconciled
+		reconciled := third
+		rec.Reconciled = &reconciled
+		rec.Final = third
+	}
+	if err := writeJudgeRecord(artifactDir, rec); err != nil {
+		return JudgeRecord{}, err
+	}
+	return rec, nil
+}
+
+// judgeIdentity checks the envelope against the tree it describes. A record
+// copied from another run is not that run's judge score.
+func judgeIdentity(rec JudgeRecord, flowName, run string) error {
+	if rec.Flow != flowName || rec.Run != run {
+		return fmt.Errorf("judge.json declares %s/%s, artifact tree is %s/%s", rec.Flow, rec.Run, flowName, run)
+	}
+	return nil
+}
+
+// judgeRecordWire is the strict wire shape of judge.json. Every required
+// member is a pointer so an absent field is an error, never a silent zero.
+type judgeRecordWire struct {
+	Schema          *string                    `json:"schema"`
+	Flow            *string                    `json:"flow"`
+	Run             *string                    `json:"run"`
+	Model           *string                    `json:"model"`
+	Harness         *string                    `json:"harness"`
+	Lenses          *[]string                  `json:"lenses"`
+	Agreement       *string                    `json:"agreement"`
+	Scores          *map[string]judgeScoreWire `json:"scores"`
+	Reconciled      *judgeScoreWire            `json:"reconciled,omitempty"`
+	Final           *judgeScoreWire            `json:"final"`
+	RedactionDigest *string                    `json:"redaction_digest"`
+	InputDigest     *string                    `json:"input_digest"`
+}
+
+// readJudgeRecord decodes judge.json strictly. Absence is not an error: a
+// tree scored before the judge existed decodes with no judge data at all, and
+// Score's behavior and printed output stay byte-identical.
+func readJudgeRecord(dir string) (*JudgeRecord, error) {
+	path := filepath.Join(dir, judgeFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var w judgeRecordWire
+	if err := dec.Decode(&w); err != nil {
+		return nil, fmt.Errorf("%s: parse: %w", path, err)
+	}
+	for _, field := range []struct {
+		name    string
+		missing bool
+	}{
+		{"schema", w.Schema == nil}, {"flow", w.Flow == nil}, {"run", w.Run == nil},
+		{"model", w.Model == nil}, {"harness", w.Harness == nil},
+		{"lenses", w.Lenses == nil}, {"agreement", w.Agreement == nil},
+		{"scores", w.Scores == nil}, {"final", w.Final == nil},
+		{"redaction_digest", w.RedactionDigest == nil}, {"input_digest", w.InputDigest == nil},
+	} {
+		if field.missing {
+			return nil, fmt.Errorf("%s: field %s missing", path, field.name)
+		}
+	}
+	if *w.Schema != judgeSchema {
+		return nil, fmt.Errorf("%s: field schema = %q, want %q", path, *w.Schema, judgeSchema)
+	}
+	if *w.Flow == "" || *w.Run == "" || *w.Model == "" {
+		return nil, fmt.Errorf("%s: flow, run and model must identify the judged run", path)
+	}
+	if len(*w.Lenses) != 2 || (*w.Lenses)[0] != judgeLensTask || (*w.Lenses)[1] != judgeLensCommunication {
+		return nil, fmt.Errorf("%s: field lenses = %v, want [%s %s]", path, *w.Lenses, judgeLensTask, judgeLensCommunication)
+	}
+	rec := JudgeRecord{
+		Schema: *w.Schema, Flow: *w.Flow, Run: *w.Run, Model: *w.Model, Harness: *w.Harness,
+		Lenses: []string{judgeLensTask, judgeLensCommunication}, Agreement: *w.Agreement,
+		Scores: make(map[string]JudgeScore, 2), RedactionDigest: *w.RedactionDigest,
+		InputDigest: *w.InputDigest,
+	}
+	for _, name := range rec.Lenses {
+		wire, ok := (*w.Scores)[name]
+		if !ok {
+			return nil, fmt.Errorf("%s: field scores: no score for lens %s", path, name)
+		}
+		s, err := scoreFromWire(wire, fmt.Sprintf("%s: scores[%s] ", path, name))
+		if err != nil {
+			return nil, err
+		}
+		rec.Scores[name] = s
+	}
+	final, err := scoreFromWire(*w.Final, path+": final ")
+	if err != nil {
+		return nil, err
+	}
+	rec.Final = final
+	switch *w.Agreement {
+	case judgeAgreementBoth:
+		if w.Reconciled != nil {
+			return nil, fmt.Errorf("%s: agreement both must not carry a reconciled score", path)
+		}
+	case judgeAgreementReconciled:
+		if w.Reconciled == nil {
+			return nil, fmt.Errorf("%s: agreement reconciled needs a reconciled score", path)
+		}
+		s, err := scoreFromWire(*w.Reconciled, path+": reconciled ")
+		if err != nil {
+			return nil, err
+		}
+		rec.Reconciled = &s
+	default:
+		return nil, fmt.Errorf("%s: field agreement = %q, want %q or %q", path, *w.Agreement, judgeAgreementBoth, judgeAgreementReconciled)
+	}
+	return &rec, nil
+}
+
+// writeJudgeRecord writes temp + validate + rename in the artifact directory:
+// a failed or interrupted write never leaves a half judge.json behind.
+func writeJudgeRecord(dir string, rec JudgeRecord) error {
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return fmt.Errorf("judge.json encode: %w", err)
+	}
+	var check judgeRecordWire
+	dec := json.NewDecoder(bytes.NewReader(append(data, '\n')))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&check); err != nil {
+		return fmt.Errorf("judge.json validation: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".judge-*.tmp")
+	if err != nil {
+		return fmt.Errorf("judge.json temp file: %w", err)
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		return fmt.Errorf("judge.json write: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("judge.json sync: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("judge.json close: %w", err)
+	}
+	if err := os.Rename(name, filepath.Join(dir, judgeFileName)); err != nil {
+		return fmt.Errorf("judge.json rename: %w", err)
+	}
+	return nil
+}
+
+// resolveJudgePI reads PI_BIN or falls back to the wrapper's verified binary.
+func resolveJudgePI(getenv func(string) string) string {
+	if bin := getenv("PI_BIN"); bin != "" {
+		return bin
+	}
+	return defaultJudgePiBin
+}
+
+// judgeChildEnv is deliberately minimal: no BENCH_ARM, no BENCH_FLOW, no
+// BENCH_RUN, no artifact paths and no wrapper environment reach the judge.
+func judgeChildEnv() []string {
+	env := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "TERM=dumb", "NO_COLOR=1"}
+	if home := os.Getenv("HOME"); home != "" {
+		env = append(env, "HOME="+home)
+	}
+	return env
+}
+
+// judgePIAgent invokes pi directly, with the wrapper's non-interactive flags,
+// and extracts the final assistant message from its JSON stream. No wrapper
+// process is spawned: the wrapper writes arm-labeled artifacts, which a blind
+// judge must never see.
+func judgePIAgent(piBin, model, harness string) JudgeAgent {
+	return func(prompt string) (string, error) {
+		args := []string{
+			"--print", "--mode", "json",
+			"--model", model,
+			"--thinking", "low",
+			"--no-session", "--no-extensions", "--no-mcp", "--no-skills",
+			"--no-prompt-templates", "--no-context-files",
+			"--", prompt,
+		}
+		cmd := exec.Command(piBin, args...)
+		cmd.Env = judgeChildEnv()
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			return "", fmt.Errorf("pi judge (%s): %w: %s", piBin, err, strings.TrimSpace(stderr.String()))
+		}
+		message, err := judgeFinalFromStream(stdout.String())
+		if err != nil {
+			return "", fmt.Errorf("pi judge (%s): %w", piBin, err)
+		}
+		return message, nil
+	}
+}
+
+type judgeEvent struct {
+	Type    string `json:"type"`
+	Message *struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
+type judgeContentBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// judgeFinalFromStream mirrors the wrapper's answer extraction: the last
+// assistant message WITH text is the judge's answer. Tool-only turns and
+// thinking blocks contribute nothing.
+func judgeFinalFromStream(stream string) (string, error) {
+	final := ""
+	for _, line := range strings.Split(stream, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var ev judgeEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			return "", fmt.Errorf("stream line %q: %w", line, err)
+		}
+		if ev.Type != "message_end" || ev.Message == nil || ev.Message.Role != "assistant" || len(ev.Message.Content) == 0 {
+			continue
+		}
+		text, err := judgeMessageText(ev.Message.Content)
+		if err != nil {
+			return "", fmt.Errorf("stream message content: %w", err)
+		}
+		if text != "" {
+			final = text
+		}
+	}
+	if final == "" {
+		return "", fmt.Errorf("the judge stream carried no final assistant message")
+	}
+	return final, nil
+}
+
+// judgeMessageText reads either pi shape for an assistant answer: an array
+// of content blocks (text blocks joined as one answer) or a bare string.
+// Thinking, tool-call and other block types contribute nothing, and a later
+// empty answer never erases the last text the judge actually wrote.
+func judgeMessageText(raw json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return "", nil
+	}
+	if trimmed[0] == '"' {
+		var text string
+		if err := json.Unmarshal(trimmed, &text); err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(text), nil
+	}
+	var blocks []judgeContentBlock
+	if err := json.Unmarshal(trimmed, &blocks); err != nil {
+		return "", err
+	}
+	var parts []string
+	for _, block := range blocks {
+		if block.Type == "text" && block.Text != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n\n")), nil
+}

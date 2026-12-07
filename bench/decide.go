@@ -12,11 +12,13 @@ type Decision struct {
 	Reason       string
 }
 
-// Decide implements the decision rule of SPEC §12.6 for the deterministic
-// leg (judge scores do not exist yet): the faust arm contributes only when
-// it is no worse than the prose baseline on every deterministic check AND
-// strictly better on cost — fewer tokens, and, on a token tie, less wall
-// clock. Equal cost is a tie and does not contribute.
+// Decide implements the deterministic leg of SPEC §12.6: the faust arm
+// contributes only when it is no worse than the prose baseline on every
+// deterministic check AND strictly better on cost — fewer tokens, and, on
+// a token tie, less wall clock. Equal cost is a tie and does not contribute.
+// Decide never reads a judge: the score CLI uses DecideWithJudge when judge
+// data exists, and tree written before the judge existed keep this exact
+// behavior and reason.
 //
 // "No worse" is read literally, per the contract: equal outcomes are ties,
 // so an arm that ties a check the baseline also failed is not worse.
@@ -41,6 +43,45 @@ func Decide(faust, prose Verdict) Decision {
 	return Decision{Contributing: true,
 		Reason: fmt.Sprintf("contributing: no deterministic check worse and cost lower via %s (tokens=%d vs %d, wall_clock_ms=%d vs %d)",
 			cost, faust.Tokens, prose.Tokens, faust.WallClockMS, prose.WallClockMS)}
+}
+
+// DecideWithJudge adds the §12.2 judge leg to Decide, strictly additively.
+// The deterministic "no worse" rule still gates everything: a regression on
+// any deterministic check can never be bought back by a judge. With no
+// worse check, a contribution needs the existing cost leg OR a judge that is
+// better on all three numeric scores with at least one strict improvement.
+// A missing judge on either tree makes the judge leg incomparable, so only
+// cost can decide, exactly as before.
+func DecideWithJudge(faust, prose Verdict) Decision {
+	base := Decide(faust, prose)
+	if base.Contributing || faust.Judge == nil || prose.Judge == nil {
+		return base
+	}
+	if faust.Flow != prose.Flow || faust.Arm != ArmFaust || prose.Arm != ArmProse {
+		return base
+	}
+	if checkWorse(faust, prose) != "" {
+		return base
+	}
+	f, p := faust.Judge.Final, prose.Judge.Final
+	if !judgeBetter(f, p) {
+		return base
+	}
+	cost, _ := costBetter(faust, prose)
+	return Decision{Contributing: true,
+		Reason: fmt.Sprintf("contributing: no deterministic check worse and judge better (clarity=%d vs %d, wrong_guesses=%d vs %d, recovery_minutes=%d vs %d); cost %s (tokens=%d vs %d, wall_clock_ms=%d vs %d)",
+			f.Clarity, p.Clarity, f.WrongGuesses, p.WrongGuesses, f.RecoveryMinutes, p.RecoveryMinutes,
+			cost, faust.Tokens, prose.Tokens, faust.WallClockMS, prose.WallClockMS)}
+}
+
+// judgeBetter reports whether the faust judge score is no worse on all three
+// numeric scores and strictly better on at least one. Notes are prose and
+// never decide anything.
+func judgeBetter(faust, prose JudgeScore) bool {
+	return faust.Clarity >= prose.Clarity &&
+		faust.WrongGuesses <= prose.WrongGuesses &&
+		faust.RecoveryMinutes <= prose.RecoveryMinutes &&
+		(faust.Clarity > prose.Clarity || faust.WrongGuesses < prose.WrongGuesses || faust.RecoveryMinutes < prose.RecoveryMinutes)
 }
 
 // checkWorse returns the first deterministic check the faust arm failed

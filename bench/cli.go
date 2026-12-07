@@ -27,8 +27,9 @@ const usage = `bench — external self-measurement harness of SPEC §12 (S12/T46
 bench runs a flow twice per run — a faust arm (faust.yml + AGENTS.md
 block) and a prose-only baseline, each against its own candidate tree —
 scores the resulting artifact trees deterministically, and prints the
-decision per SPEC §12.6. No LLM judge, no network call, no model call in
-scoring.
+decision per SPEC §12.6. Scoring has no LLM judge, no network call and no
+model call; the separate judge command calls blind agents on an existing
+tree and writes judge.json beside it.
 
 Commands:
   bench run --flow <name|path> --runs <N> --agent '<cmd>'
@@ -66,10 +67,24 @@ Commands:
       1 usage, 4 when at least one run failed.
   bench score --flow <name|path> --out <dir> [--flows <dir>]
       Re-scores an existing tree. Pure function of the flow definition and
-      the artifact directories: no model call. An unreadable artifact tree
-      is reported as unscorable and scoring continues with the rest (exit
-      4 at the end when any tree was unscorable). Prints the per-run
-      checks, the per-arm aggregate and the decision.
+      the artifact directories: no model call. A judge.json beside a tree
+      is read additively (SPEC §12.2); a tree with none scores exactly as
+      before. An unreadable artifact tree is reported as unscorable and
+      scoring continues with the rest (exit 4 at the end when any tree was
+      unscorable). Prints the per-run checks, the per-arm aggregate and
+      the decision.
+  bench judge --flow <name> --out <dir> --model <id> [--harness <id>]
+      Scores every completed run of both arms under <out>/<flow> with two
+      blind agent judges on disjoint lenses (task execution; communication
+      and recovery). The two lenses see the same neutral bundle: the
+      identical task prompt and a session JSON made only of commands,
+      outputs, touched/read paths and the final message, with every arm,
+      flow, run, candidate and absolute-path marker redacted. Numeric
+      disagreement calls one reconcile judge; there is no averaging and no
+      fallback. judge.json is written atomically in each artifact dir.
+      Re-running with the same model/harness skips the tree; a different
+      identity is an error, never an overwrite. Model and harness are the
+      run's identity (SPEC §12.4). Exit 0 ok, 1 usage, 4 external failure.
   bench help
       Shows this text.
 
@@ -99,6 +114,8 @@ func CLI(args []string, stdout, stderr io.Writer) int {
 		return cliRun(args[1:], stdout, stderr)
 	case "score":
 		return cliScore(args[1:], stdout, stderr)
+	case "judge":
+		return cliJudge(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return exitOK
@@ -397,6 +414,28 @@ func cliScore(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	base := filepath.Join(f.out, flow.Flow)
+	runs, unscorable := collectScoredRuns(base, flow, stderr)
+	if len(runs) == 0 {
+		if unscorable > 0 {
+			fmt.Fprintf(stderr, "bench: %d artifact tree(s) unscorable, none scorable under %s\n", unscorable, base)
+			return exitExternal
+		}
+		fmt.Fprintf(stderr, "bench: no completed runs under %s\n", base)
+		return exitOK
+	}
+	printScore(stdout, flow.Flow, runs)
+	if unscorable > 0 {
+		fmt.Fprintf(stderr, "bench: %d artifact tree(s) unscorable\n", unscorable)
+		return exitExternal
+	}
+	return exitOK
+}
+
+// collectScoredRuns is the artifact walk shared by score and judge: both
+// commands see the same <out>/<flow>/<arm>/<run> tree, the same incomplete-run
+// skips and the same unscorable-tree accounting. Judge never walks a tree
+// that score would refuse.
+func collectScoredRuns(base string, flow Flow, stderr io.Writer) ([]scoredRun, int) {
 	var runs []scoredRun
 	unscorable := 0
 	for _, arm := range []Arm{ArmFaust, ArmProse} {
@@ -430,6 +469,32 @@ func cliScore(args []string, stdout, stderr io.Writer) int {
 			runs = append(runs, scoredRun{dir: dir, verdict: v})
 		}
 	}
+	return runs, unscorable
+}
+
+// cliJudge scores every completed run of both arms under the flow's output
+// tree. It shares score's walk, uses no wrapper, and never prints or passes
+// any identity to the judge agents themselves.
+func cliJudge(args []string, stdout, stderr io.Writer) int {
+	f, ok := flagsOf(args, stderr)
+	if !ok {
+		return exitUsage
+	}
+	if f.help {
+		fmt.Fprint(stdout, usage)
+		return exitOK
+	}
+	if f.flow == "" || f.out == "" || f.model == "" {
+		fmt.Fprintln(stderr, "bench judge: --flow, --out and --model are required")
+		usageExit(stderr)
+		return exitUsage
+	}
+	flow, ok := loadFlowOrUse(f.flow, f.flows, stderr)
+	if !ok {
+		return exitUsage
+	}
+	base := filepath.Join(f.out, flow.Flow)
+	runs, unscorable := collectScoredRuns(base, flow, stderr)
 	if len(runs) == 0 {
 		if unscorable > 0 {
 			fmt.Fprintf(stderr, "bench: %d artifact tree(s) unscorable, none scorable under %s\n", unscorable, base)
@@ -438,9 +503,21 @@ func cliScore(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "bench: no completed runs under %s\n", base)
 		return exitOK
 	}
-	printScore(stdout, flow.Flow, runs)
-	if unscorable > 0 {
-		fmt.Fprintf(stderr, "bench: %d artifact tree(s) unscorable\n", unscorable)
+	agent := judgeAgentFactory(f.model, f.harness)
+	failed := 0
+	for _, r := range runs {
+		rec, err := judgeArtifact(flow, r.dir, f.model, f.harness, agent)
+		if err != nil {
+			fmt.Fprintf(stderr, "bench: unjudgeable run tree %s: %v\n", r.dir, err)
+			failed++
+			continue
+		}
+		fmt.Fprintf(stdout, "run=%s arm=%s dir=%s agreement=%s clarity=%d wrong_guesses=%d recovery_minutes=%d model=%s harness=%s\n",
+			r.verdict.Run, r.verdict.Arm, r.dir, rec.Agreement,
+			rec.Final.Clarity, rec.Final.WrongGuesses, rec.Final.RecoveryMinutes, rec.Model, rec.Harness)
+	}
+	if failed > 0 || unscorable > 0 {
+		fmt.Fprintf(stderr, "bench: %d artifact tree(s) unjudgeable or unscorable\n", failed+unscorable)
 		return exitExternal
 	}
 	return exitOK
@@ -485,7 +562,7 @@ func printScore(out io.Writer, flowName string, runs []scoredRun) {
 			fmt.Fprintln(out, "  decide: not scored (one arm missing)")
 			continue
 		}
-		d := Decide(faustRun.verdict, proseRun.verdict)
+		d := DecideWithJudge(faustRun.verdict, proseRun.verdict)
 		decided++
 		if d.Contributing {
 			contributing++

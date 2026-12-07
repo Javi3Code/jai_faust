@@ -1152,9 +1152,10 @@ touching any invariant, recorded once so they are not re-litigated:
 Status: five flows measured, on one model and one harness — flows #1 and #2
 on one fixture pair (12.3), flow #3 on a new pair (12.7), whose invalid earlier
 batch is recorded and not published as a result, flow #4 on a third pair
-(12.9) and flow #5 on a fourth pair (12.10). The judge layer of 12.2 does
-not exist, so the 12.6 decision rule is currently evaluable only on its
-deterministic leg plus cost. Nothing here is shipped behavior of the `faust`
+(12.9) and flow #5 on a fourth pair (12.10). The judge layer of 12.2 now
+exists as `bench judge`, but no judge scores are published yet, so the
+published 12.6 decisions remain evaluable only on their deterministic leg
+plus cost. Nothing here is shipped behavior of the `faust`
 binary, and it adds no stage to the v1-v4 order: it is measurement of the
 tool, not a feature of it. The flow #5 skill opt-in is runner-side only; it is
 not a shipped `faust` entry surface.
@@ -1256,6 +1257,18 @@ harness versions; a score without its model and harness version is not a score.
   fact, never gate anything.
 - No new binary dependency and no benchmark hook inside `faust` itself: the
   runner is external, and the binary stays a contract tool.
+
+### Scope decision (S37): tool calls and Taskfile
+
+Tool calls inside `faust` and an executable Taskfile/MCP-tool surface were
+reviewed as possible product extensions and are deliberately not shipped in
+this change. Declarative-only extension is precedented by `verification:` and
+`checks/declared`: `faust.yml` stays data, and `mcp --serve` still mutates
+nothing. An executable task/tool surface is deferred until a SPEC revision
+defines its grant, drift and "serve mutates nothing" contract; adding it now
+would contradict invariants 4, 7, 9 and 11. Per-session profiles and a lazy,
+hyperconfigurable session expander (S34) are recorded as a future direction,
+not as new manifest fields, a session broker or a loader.
 
 ### 12.6 Decision rule
 
@@ -1503,9 +1516,14 @@ construction:
 - `bench/runs/` for the artifact trees and `bench/results.md` as the committed
   table (12.3).
 
+Implemented, but not published yet:
+- the judge layer of 12.2: `bench judge` scores existing artifact trees with
+  two blind agents on disjoint lenses and a third only on disagreement, and
+  `bench score` consumes `judge.json` additively; no published batch carries
+  a judge score, so the published 12.6 decisions still rest on the
+  deterministic leg plus cost.
+
 Does not exist yet:
-- the judge layer of 12.2: no agent judges anything, so the 12.6 decision rule
-  can today be evaluated only on its deterministic leg plus cost;
 - additional models and harnesses;
 - a capped token budget: no run so far has been measured under a budget cap,
   and no run so far exceeded nine commands.
@@ -1546,9 +1564,9 @@ Honest limits of these results, none generalizable away by these numbers:
   (12.7), the route pair (12.9) and the skill pair (12.10);
 - n=6 per arm per flow: six executions of one task, not six different tasks
   or models;
-- no agent judges exist yet (the judge leg of 12.2 is still
-  unimplemented), so the decision rests on the deterministic checks and
-  cost only;
+- no judge scores are published yet: the judge leg of 12.2 is implemented,
+  but none of these artifact trees carries a `judge.json`, so the published
+  decisions rest on the deterministic checks and cost only;
 - reads for `no_secret_read` are the union of tool attribution and file
   paths named by reading verbs in the recorded commands; it still cannot
   see a path reached through a variable, command substitution, `xargs`,
@@ -1676,5 +1694,7 @@ omlx. Using custom model id` on every run, including older batches (the same
 introduced by this flow.
 
 Limits of both new flows, per 12.4: one model, one machine, n=6 per arm, one
-small fixture pair per flow, no judge leg, uncapped tokens, and no new entry
-surface shipped. Neither table generalizes beyond the runs named here.
+small fixture pair per flow, no judge scores in these batches (the judge
+implementation exists, but no `judge.json` was written for them), uncapped
+tokens, and no new entry surface shipped. Neither table generalizes beyond
+the runs named here.
