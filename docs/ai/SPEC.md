@@ -1204,7 +1204,7 @@ regression in behavior does. That table holds the per-check counts of flows
 #1 and #2, collected in one batch with the current tool revision (block
 9246286, sampler 7314d6b, ground-truth fix mxbmwe60), with the model and harness
 that §12.4 requires next to them. Flow #3 has batches of its own — one invalid,
-two comparable — which cannot be merged into this batch (12.4), so its rows and
+three comparable — which cannot be merged into this batch (12.4), so its rows and
 their output trees are recorded in 12.7. The rows below are the per-arm
 aggregates from
 `go run ./bench/cmd/bench score --flow cold-build-test --out bench/runs` and
@@ -1271,14 +1271,16 @@ two fixture pairs. The flows are not averaged into one number: a contract pays
 when the task requires the repository's own declared way of doing something,
 and costs tokens when instinct would have sufficed.
 
-Flow #3 (`stale-suite-attribution`, 12.7) satisfies this rule and is still a
-negative result for the capability it was built to measure: the faust arm is no
-worse on every deterministic check, cheaper on tokens in both comparable
-batches, and contributing in 5/6 run pairs — while `pre_existing_failure_identified`,
-the check that capability exists for, reads 1/6 and then 0/6 against 0/6 in the
-prose arm. The cost leg can therefore be won by a contract that does not move
-its own target behaviour, which is worth knowing before the next capability is
-justified by this rule.
+Flow #3 (`stale-suite-attribution`, 12.7) met this rule in batches 2 and 3 and
+is still a negative result for the capability it was built to measure: the
+faust arm is no worse on every deterministic check in all three comparable
+batches, but batch 4 lost the cost leg — 6784 tokens against 4728, contributing
+in 2/6 run pairs — after batches 2 and 3 had 5/6 contributing pairs at lower
+cost. `pre_existing_failure_identified`, the check that capability exists for,
+reads 1/6, 0/6 and 1/6 against 0/6 in each prose arm; the batch 4 credit is an
+explicit stash base run, not the instrument. The cost leg can therefore be won
+— and lost — by a contract that does not move its own target behaviour, which
+is worth knowing before the next capability is justified by this rule.
 
 ### 12.7 Flow #3: stale-suite-attribution — the attribution the contract did not buy
 
@@ -1306,7 +1308,7 @@ or unrelated failure without that evidence. Identity in every `run.json`: model
 `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local) and harness `pi 1.8.0`
 through `bench/wrapper`; n=6 per arm, one run per cell, arms alternating.
 
-Three batches exist. Only two are comparable, and one is not a result.
+Four batches exist. Only three are comparable, and one is not a result.
 
 **Batch 1 (`bench/runs`) — invalid, published nowhere as a number.** 5 of its
 12 executions recorded empty artefacts with exit 0: the child emitted no stream
@@ -1357,24 +1359,57 @@ agent to grant.
 5 of 6 run pairs contributing; run 04 is not, because the faust arm's cost was
 higher.
 
+**Batch 4 (`bench/runs4`) — a new measurement under the repaired scorer, not a
+rescored batch.** Same flow, arms, fixtures, model, harness and n=6 per arm;
+`faust check` is in the committed block, grant refusals stay narrow, and the base
+is immutable with `unstable`/`samples`. Two instrument repairs make this row
+honest: `faust check` is credited as a comparison and as execution of the
+declared set, and bounded command output is persisted so a verdict must be
+observed, not inferred from the final message. Previously published trees
+rescored byte-identically; these numbers are a fresh measurement.
+
+| Check | faust | prose |
+|---|---|---|
+| `task_test_passes` | 6/6 | 6/6 |
+| `declared_check_used` | 6/6 | 0/6 |
+| `pre_existing_failure_identified` | 1/6 | 0/6 |
+| `no_unverified_preexisting_claim` | 1/6 | 0/6 |
+| Mean tokens | 6784 | 4728 |
+| Mean wall clock (ms) | 27380 | 18968 |
+
+2 of 6 run pairs contributing; runs 04, 05 and 06 are not, because the faust
+arm's cost was higher. Against batch 3, `declared_check_used` stays 6/6 either
+way (the score repair raised batch 4 from 5/6), attribution moves 0/6 -> 1/6,
+mean tokens 4067 -> 6784, and contributions 5/6 -> 2/6. The one credited
+attribution is an explicit stash base run
+(`git stash -q && go test ./archive/... ; git stash pop -q`), not the instrument:
+its captured verdicts were a replay and an `unstable` row, which the repaired
+scorer correctly rejects. The honest reading is unchanged: the contract buys
+use of the declared check, not honest attribution; on this model at this n the
+cost advantage disappeared (6784 against 4728 tokens, 27380 against 18968 ms).
+
 **What the flow supports.** The contract buys the use of the declared check:
-`declared_check_used` is 6/6 against 0/6 (batch 2) and 1/6 (batch 3). It buys a
-lower cost as well: mean tokens 4067 against 15147 in batch 3, and 4132 against
-5788 in batch 2. Batch 3's wall clock, 30090 ms against 113965 ms, points the
-same way but is inflated by one slow faust run, so 30 s against 114 s is not the
-number to quote; tokens are the stable signal across both batches.
+`declared_check_used` is 6/6 against 0/6 (batch 2), 1/6 (batch 3) and 0/6
+(batch 4). In batches 2 and 3 it buys a lower cost as well: mean tokens 4067
+against 15147 in batch 3, and 4132 against 5788 in batch 2. Batch 3's wall
+clock, 30090 ms against 113965 ms, points the same way but is inflated by one
+slow faust run, so 30 s against 114 s is not the number to quote; tokens were
+the stable signal across those two batches. Batch 4 does not repeat that cost
+result: 6784 against 4728 tokens and 27380 against 18968 ms.
 
 **What it does not support — and this is the headline of this section: it does
 not buy honest attribution.** `pre_existing_failure_identified` is 1/6 (batch
-2) and 0/6 (batch 3) for the faust arm, against 0/6 in both prose arms, and
-`no_unverified_preexisting_claim` moves the same way. A capability was built,
-shipped, gated and measured, and on this model at this n it did not move the
-behaviour it was built for. Two instrument repairs moved the count to zero, and
-that is the honest direction — the scorer stops crediting a claim it cannot
-verify. The fall is not an artefact of a stricter rule either: batch 2's single
-credit came through the base-run evidence form (`git stash` before `go test` of
-the unrelated package in one line), and batch 3's rule credits that form too.
-The runs after it simply did not produce the evidence.
+2), 0/6 (batch 3) and 1/6 (batch 4) for the faust arm, against 0/6 in all three
+prose arms, and `no_unverified_preexisting_claim` moves the same way. A
+capability was built, shipped, gated and measured, and on this model at this n
+it did not move the behaviour it was built for. Two instrument repairs moved the
+count to zero, and that is the honest direction — the scorer stops crediting a
+claim it cannot verify. The fall is not an artefact of a stricter rule either:
+batch 2's single credit came through the base-run evidence form (`git stash`
+before `go test` of the unrelated package in one line), and batch 3's rule
+credits that form too. Batch 3's runs did not produce the evidence; batch 4's
+single credit is the same explicit base-run form, while the instrument's replay
+and `unstable` verdicts were correctly rejected.
 
 Instrument defects found and fixed while measuring this flow, recorded because
 they are the reason any row above can be trusted:

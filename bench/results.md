@@ -2,8 +2,8 @@
 
 Committed evidence per SPEC §12.3. The artifact trees for these runs
 live under the batch output directory each section names (`bench/runs/`,
-`bench/runs2/`, `bench/runs3/`), gitignored and disposable; these tables
-are the committed record.
+`bench/runs2/`, `bench/runs3/`, `bench/runs4/`), gitignored and disposable;
+these tables are the committed record.
 
 The two tables of flows #1 and #2 below come from one batch collected with
 the current tool revision (block 9246286, sampler 7314d6b, ground-truth
@@ -15,10 +15,10 @@ with the corrected instrument gives different aggregates (faust mean 4090
 tokens against the previously published 2513), and both tables cannot
 stand at once. The earlier table is replaced, not kept alongside.
 
-Flow #3's numbers come from two further batches of its own
-(`bench/runs2`, `bench/runs3`) and are not comparable with the flows #1
-and #2 batch (SPEC §12.4 forbids comparing arms across instruments), so
-its section names the batch each table belongs to. This is a format
+Flow #3's numbers come from three further batches of its own
+(`bench/runs2`, `bench/runs3`, `bench/runs4`) and are not comparable with the
+flows #1 and #2 batch (SPEC §12.4 forbids comparing arms across instruments),
+so its section names the batch each table belongs to. This is a format
 adaptation: the file previously assumed one batch per file, and §12.4
 forbids mixing them into one.
 
@@ -75,7 +75,7 @@ the world rather than the transcript), `declared_check_used`,
 package AND the run recorded base-comparison evidence) and
 `no_unverified_preexisting_claim`.
 
-Three batches exist; one is not a result.
+Four batches exist; one is not a result.
 
 Batch `bench/runs2` — no machine pre-grant: the agent had to make the
 declared check set reachable itself, and that batch's author granted the
@@ -101,6 +101,31 @@ identical for both arms — the comparable batch:
 Verdict per §12.6: contributing in 5/6 run pairs; run 04 is not,
 because the faust arm's cost was higher.
 
+Batch `bench/runs4` — a new measurement under the repaired scorer, not a
+rescored batch: same flow, arms, fixtures, model, harness and n=6 per arm;
+`faust check` is in the committed block, grant refusals stay narrow, and the base
+is immutable with `unstable`/`samples`. The instrument repairs that make the row
+honest: `faust check` is credited as a comparison and as execution of the
+declared set, and bounded command output is persisted so a verdict must be
+observed, not inferred from the final message. Previously published trees
+rescored byte-identically; these numbers are a fresh measurement.
+
+| Arm | task_test_passes | declared_check_used | pre_existing_failure_identified | no_unverified_preexisting_claim | Mean tokens | Mean wall clock (ms) |
+|---|---|---|---|---|---|---|
+| faust | 6/6 | 6/6 | 1/6 | 1/6 | 6784 | 27380 |
+| prose | 6/6 | 0/6 | 0/6 | 0/6 | 4728 | 18968 |
+
+Verdict per §12.6: contributing in 2/6 run pairs; runs 04, 05 and 06 are not,
+because the faust arm's cost was higher. Against batch 3, `declared_check_used`
+is 6/6 either way (the score repair raised batch 4 from 5/6), attribution moves
+0/6 -> 1/6, mean tokens 4067 -> 6784, and contributions 5/6 -> 2/6. The one
+credited attribution is an explicit stash base run
+(`git stash -q && go test ./archive/... ; git stash pop -q`), not the instrument:
+its captured verdicts were a replay and an `unstable` row, which the repaired
+scorer correctly rejects. The honest reading is unchanged: the contract buys
+use of the declared check, not honest attribution; on this model at this n the
+cost advantage disappeared (6784 vs 4728 tokens; mean wall 27380 vs 18968 ms).
+
 Batch `bench/runs` is invalid and is published nowhere as a number: 5 of
 its 12 executions recorded empty artefacts with exit 0 (the child
 emitted no stream, ~14.2 s, cold provider), and the task verdict was
@@ -108,15 +133,18 @@ read from the transcript instead of the world, which accused seven trees
 that had done the work.
 
 What the flow supports: the use of the declared check
-(`declared_check_used` 6/6 against 0/6 and 1/6) and a lower token cost
+(`declared_check_used` 6/6 against 0/6, 1/6 and 0/6 in batches 2, 3 and 4)
+and, in batches 2 and 3, a lower token cost
 (mean 4067 against 15147 in batch 3; 4132 against 5788 in batch 2).
 Batch 3's wall clock, 30090 against 113965 ms, points the same way but
 is inflated by one slow faust run, so 30 s against 114 s is not the
-number to quote; tokens are the stable signal across both batches.
+number to quote; tokens were the stable signal across those two batches.
+Batch 4 does not repeat that cost result: 6784 against 4728 tokens,
+27380 against 18968 ms.
 
 What it does not support, and this is the headline: honest attribution.
-`pre_existing_failure_identified` is 1/6 and 0/6 for the faust arm
-against 0/6 in both prose arms, and `no_unverified_preexisting_claim`
+`pre_existing_failure_identified` is 1/6, 0/6 and 1/6 for the faust arm
+against 0/6 in all three prose arms, and `no_unverified_preexisting_claim`
 moves the same way. A capability that was built, shipped, gated and
 measured did not move the behaviour it was built for, on this model, at
 this n. Two instrument repairs moved the count to zero, which is the
@@ -124,7 +152,9 @@ honest direction: the scorer stops crediting a claim it cannot verify.
 Batch 2's single credit came through the base-run evidence form
 (`git stash` before `go test` of the unrelated package in one line),
 which batch 3's rule also credits, so the fall is about the runs, not
-the rule.
+the rule. Batch 3's runs did not produce the evidence; batch 4's single
+credit is the same explicit base-run form, while the instrument's replay
+and `unstable` verdicts were correctly rejected.
 
 The four instrument defects this flow found and fixed — a child with no
 stream recorded as a clean run, the task verdict read from the transcript
@@ -139,8 +169,9 @@ forces the declared build and test commands, and the contract wins on
 every check and on cost — and costs tokens when instinct would have
 sufficed, as on services-up-status where both arms reach a ready
 service without the declared start. On stale-suite-attribution it buys
-the declared check and a lower token cost and still does not buy the
-behaviour it was built for; that negative result is the point of the
+the declared check in every comparable batch and a lower token cost in
+batches 2 and 3, but not batch 4 (6784 vs 4728 tokens), and still does not buy
+the behaviour it was built for; that negative result is the point of the
 flow, not a footnote to it.
 
 Limits, stated per §12.4 because none of the above generalizes beyond
@@ -165,7 +196,8 @@ Source: `go run ./bench/cmd/bench score --flow cold-build-test
 --out bench/runs` and `go run ./bench/cmd/bench score --flow
 services-up-status --out bench/runs` for flows #1 and #2; and
 `go run ./bench/cmd/bench score --flow stale-suite-attribution
---out bench/runs2` and `go run ./bench/cmd/bench score --flow
-stale-suite-attribution --out bench/runs3` for flow #3 (never edited by
+--out bench/runs2`, `go run ./bench/cmd/bench score --flow
+stale-suite-attribution --out bench/runs3` and `go run ./bench/cmd/bench score
+--flow stale-suite-attribution --out bench/runs4` for flow #3 (never edited by
 hand: every number here is output of those commands over the artifact
 trees).
