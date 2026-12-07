@@ -107,8 +107,9 @@ type flags struct {
 	RtServiceName string
 
 	// baseline/delta-only flags (rejected by every other command)
-	BtOnly string // --only <substr>: narrow the declared checks by name or command
-	BtRef  string // --ref <rev>: identity is measured against this commit
+	BtOnly      string // --only <substr>: narrow the declared checks by name or command
+	BtRef       string // --ref <rev>: identity is measured against this commit
+	BtRemeasure bool   // --remeasure: execute instead of replaying the recorded identity
 
 	// guard-only flags (rejected by every other command)
 	GuardStage string
@@ -240,8 +241,13 @@ Baseline/delta flags:
   --ref <rev>        measure the identity against this commit instead of HEAD
                      (nothing is checked out; the base commit and tree of the
                      identity are the named revision)
-  --only <substr>    narrow the declared checks to those whose name or command
-                     contains <substr>
+  --only <substr>    narrow what this run measures to the declared checks whose
+                     name or command contains <substr>; the checks it leaves out
+                     are not_measured, which delta exits 4 on, and a filter that
+                     matches nothing exits 2 naming the filter
+  --remeasure        execute the declared checks even when this identity is
+                     already recorded (delta replays a record by default and
+                     exits 4, because nothing was measured now)
 
 MCP flags:
   --list   list declared MCP capabilities with granted state (read-only)
@@ -574,6 +580,11 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				} else {
 					f.Force = true
 				}
+			case "--remeasure":
+				if !baselineCmd && !deltaCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.BtRemeasure = true
 			case "--json":
 				f.JSON = true
 			case "--dry-run":

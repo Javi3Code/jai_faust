@@ -10,6 +10,10 @@ package baseline
 //   - a spawn error is not_measured;
 //   - an exit code the parent cannot read is not_measured;
 //   - only exit code 0 with a clean wait is passed.
+//
+// A run whose output exceeded the cap says so (S25.6): the digest covers only
+// the bytes that were kept, so an equal digest over cut output proves nothing
+// and classification refuses to call it "the same output".
 
 import (
 	"crypto/sha256"
@@ -43,10 +47,14 @@ type RunResult struct {
 	// ExitCode is the child's exit code, or -1 when it was not measured.
 	ExitCode int
 	// OutputDigest is "sha256:<hex>" over the captured stdout and stderr, or
-	// "" when nothing was captured.
+	// "" when nothing was captured. When Truncated is set the digest covers
+	// only the bytes that were kept.
 	OutputDigest string
 	// DurationMS is the wall-clock duration of the run.
 	DurationMS int64
+	// Truncated reports that a captured stream exceeded the check's
+	// max_output_bytes and was cut. Truncation is never silent (S25.6).
+	Truncated bool
 	// Detail explains a not_measured run (timeout, spawn error, escaping cwd).
 	Detail string
 }
@@ -60,7 +68,11 @@ type CheckRecord struct {
 	ExitCode     int    `json:"exit_code"`
 	OutputDigest string `json:"output_digest,omitempty"`
 	DurationMS   int64  `json:"duration_ms"`
-	Detail       string `json:"detail,omitempty"`
+	// Truncated records that the captured output was cut at the cap, so an
+	// equal digest against another run cannot prove the output is unchanged
+	// (S25.6).
+	Truncated bool   `json:"output_truncated,omitempty"`
+	Detail    string `json:"detail,omitempty"`
 }
 
 // Measured reports whether the record came from a real execution.
@@ -117,7 +129,8 @@ func Run(c Check) RunResult {
 
 	select {
 	case err := <-done:
-		return resultOf(err, stdout.Bytes(), stderr.Bytes(), time.Since(start))
+		truncated := stdout.Truncated() || stderr.Truncated()
+		return resultOf(err, stdout.Bytes(), stderr.Bytes(), truncated, time.Since(start))
 	case <-time.After(timeout):
 		// Kill the group; the leader may already be gone.
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -134,10 +147,11 @@ func Run(c Check) RunResult {
 // resultOf maps the child's exit status to a check status. Only a nil error is
 // a pass; a signal death is a failure; anything else is not_measured because
 // the result could not be read.
-func resultOf(waitErr error, stdout, stderr []byte, elapsed time.Duration) RunResult {
+func resultOf(waitErr error, stdout, stderr []byte, truncated bool, elapsed time.Duration) RunResult {
 	res := RunResult{
 		DurationMS:   elapsed.Milliseconds(),
 		OutputDigest: Digest(stdout, stderr),
+		Truncated:    truncated,
 	}
 	if waitErr == nil {
 		res.Status = StatusPassed
@@ -160,11 +174,12 @@ func resultOf(waitErr error, stdout, stderr []byte, elapsed time.Duration) RunRe
 		Status:     StatusNotMeasured,
 		ExitCode:   -1,
 		DurationMS: elapsed.Milliseconds(),
+		Truncated:  truncated,
 		Detail:     "the check's result could not be read: " + waitErr.Error(),
 	}
 }
 
-// Measure runs every check in declaration order and returns the records to
+// Measure runs every check in the order it is given and returns the records to
 // store. It captures nothing that a caller could print as a dump.
 func Measure(checks []Check) []CheckRecord {
 	records := make([]CheckRecord, 0, len(checks))
@@ -177,6 +192,7 @@ func Measure(checks []Check) []CheckRecord {
 			ExitCode:     r.ExitCode,
 			OutputDigest: r.OutputDigest,
 			DurationMS:   r.DurationMS,
+			Truncated:    r.Truncated,
 			Detail:       r.Detail,
 		})
 	}
@@ -210,12 +226,15 @@ func childEnv(declared map[string]string) []string {
 
 // limitedBuffer is a concurrency-safe capped buffer: exec copies stdout and
 // stderr in separate goroutines, and a chatty check must not be able to grow
-// faust's memory without bound. It never returns an error, so the child is
-// never killed by a short write.
+// faust's memory without bound. It keeps the first cap bytes of a stream and
+// remembers that it dropped the rest, so truncation is reported instead of
+// changing the digest silently (S25.6). It never returns an error, so the child
+// is never killed by a short write.
 type limitedBuffer struct {
-	mu  sync.Mutex
-	buf []byte
-	cap int
+	mu        sync.Mutex
+	buf       []byte
+	cap       int
+	truncated bool
 }
 
 func newLimitedBuffer(capacity int) *limitedBuffer {
@@ -226,12 +245,14 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	room := b.cap - len(b.buf)
-	if room > 0 {
-		if len(p) <= room {
-			b.buf = append(b.buf, p...)
-		} else {
-			b.buf = append(b.buf, p[:room]...)
-		}
+	switch {
+	case room <= 0:
+		b.truncated = true
+	case len(p) > room:
+		b.buf = append(b.buf, p[:room]...)
+		b.truncated = true
+	default:
+		b.buf = append(b.buf, p...)
 	}
 	return len(p), nil
 }
@@ -242,4 +263,11 @@ func (b *limitedBuffer) Bytes() []byte {
 	out := make([]byte, len(b.buf))
 	copy(out, b.buf)
 	return out
+}
+
+// Truncated reports whether any byte of the stream was dropped.
+func (b *limitedBuffer) Truncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.truncated
 }

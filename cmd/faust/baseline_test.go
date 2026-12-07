@@ -331,9 +331,9 @@ func TestBaselineMeasuresRecordsAndReplays(t *testing.T) {
 	}
 }
 
-// ── S19: a failing check is exit 4 ────────────────────────────────────────
+// ── S25.2: baseline's contract is "there is a base", not "everything passes" ──
 
-func TestBaselineFailingCheckExits4WithoutDumpingOutput(t *testing.T) {
+func TestBaselineRecordsAFailingCheckWithoutDumpingOutput(t *testing.T) {
 	bin := faustBin(t)
 	repo := attributionRepo(t, `version: 1
 name: demo
@@ -347,16 +347,12 @@ commands:
 	grantAllCLI(t, bin, repo, state)
 
 	r := runBaselineCLI(t, bin, repo, state, "baseline", "--json")
-	if r.exit != 4 {
-		t.Fatalf("exit = %d, want 4 (stdout: %q)", r.exit, r.stdout)
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0: the record exists, which is baseline's contract (stdout: %q)", r.exit, r.stdout)
 	}
 	env := oneEnvelope(t, r)
-	if env["ok"] != false {
-		t.Fatalf("ok = %v, want false", env["ok"])
-	}
-	errObj, _ := env["error"].(map[string]any)
-	if errObj == nil || errObj["code"] != "external_failure" {
-		t.Fatalf("error = %v, want code external_failure", env["error"])
+	if env["ok"] != true || env["error"] != nil {
+		t.Fatalf("envelope = %v, want ok:true and no error: the base was recorded", env)
 	}
 	checks := envelopeChecks(t, env)
 	if len(checks) != 1 || checks[0]["status"] != "failed" || checks[0]["measured"] != true {
@@ -367,8 +363,8 @@ commands:
 	}
 
 	text := runBaselineCLI(t, bin, repo, state, "baseline")
-	if text.exit != 4 {
-		t.Fatalf("text exit = %d, want 4", text.exit)
+	if text.exit != 0 {
+		t.Fatalf("text exit = %d, want 0 (the record exists)", text.exit)
 	}
 	if strings.Contains(text.stdout, "SECRET-CHILD-OUTPUT") || strings.Contains(text.stderr, "SECRET-CHILD-OUTPUT") {
 		t.Fatalf("the check's output leaked into the report: %q", text.stdout+text.stderr)
@@ -397,7 +393,7 @@ commands:
 
 	r := runBaselineCLI(t, bin, repo, state, "baseline", "--json")
 	if r.exit != 4 {
-		t.Fatalf("exit = %d, want 4 (stdout: %q)", r.exit, r.stdout)
+		t.Fatalf("exit = %d, want 4: a check that could not be measured is no base (stdout: %q)", r.exit, r.stdout)
 	}
 	checks := envelopeChecks(t, oneEnvelope(t, r))
 	if len(checks) != 1 {
@@ -535,11 +531,12 @@ func TestBaselineGrantGateExits5AndExecutesNothing(t *testing.T) {
 	if !strings.Contains(r.stdout, "nothing was executed") {
 		t.Fatalf("exit-5 message must say nothing ran: %q", r.stdout)
 	}
-	if !strings.Contains(r.stdout, "services/api") {
-		t.Fatalf("exit-5 message must name the ungranted capability: %q", r.stdout)
+	// S25.3: the gate asks only for the declared check set. This repository
+	// declares a service too, and the message must not turn running the tests
+	// into pressure to grant it.
+	if strings.Contains(r.stdout, "services/api") {
+		t.Fatalf("exit-5 message must not ask for the service: running checks is no reason to grant it: %q", r.stdout)
 	}
-	// The declared check set is a capability too, and this repo declares one
-	// (grantGateManifest has commands.build), so it is named as well.
 	if !strings.Contains(r.stdout, "checks/declared") {
 		t.Fatalf("exit-5 message must name the declared check set: %q", r.stdout)
 	}
@@ -801,9 +798,11 @@ func TestDeltaWithoutBaselineRegistersAndExits3(t *testing.T) {
 	// JSON: one document, error code not_found, next names the repeat command.
 	j := runBaselineCLI(t, bin, repo, state, "delta", "--json")
 	env := oneEnvelope(t, j)
-	if j.exit != 0 {
-		// Second delta replays: same identity, everything passed.
-		t.Fatalf("second delta exit = %d, want 0 (stdout: %q)", j.exit, j.stdout)
+	if j.exit != 4 {
+		// Second delta replays the recorded identity; S25.2 makes a replay exit
+		// 4 even when every recorded check passed, because nothing was measured
+		// now.
+		t.Fatalf("second delta exit = %d, want 4 (replay is not a green) (stdout: %q)", j.exit, j.stdout)
 	}
 	data := env["data"].(map[string]any)
 	if data["replayed"] != true {
@@ -886,8 +885,10 @@ func TestDeltaNewlyFailingAfterRealEdit(t *testing.T) {
 		t.Fatalf("commands.build attribution = %v, want passed", got)
 	}
 
-	// Text mode: one short line per check naming the verdict.
-	text := runBaselineCLI(t, bin, repo, state, "delta")
+	// Text mode: one short line per check naming the verdict. --remeasure is
+	// passed because the JSON run above already recorded this identity, and a
+	// replay does not re-print a verdict it did not measure.
+	text := runBaselineCLI(t, bin, repo, state, "delta", "--remeasure")
 	if text.exit != 4 {
 		t.Fatalf("text exit = %d, want 4", text.exit)
 	}
@@ -993,6 +994,534 @@ func TestAttributionFlagsAreRejectedByOtherCommands(t *testing.T) {
 	for _, want := range []string{"\n  baseline ", "\n  delta "} {
 		if !strings.Contains(help.stdout, want) {
 			t.Fatalf("--help does not document %q", want)
+		}
+	}
+}
+
+// ── S25.1: --only never turns a declared red into a green ────────────────
+
+const onlyManifest = `version: 1
+name: demo
+short: demo
+purpose: One passing and one failing declared check.
+path: "."
+commands:
+  build: printf x >> counter.txt
+  test: echo boom; exit 3
+`
+
+func TestDeltaOnlyNeverExitsZeroWithAnUnmeasuredDeclaredCheck(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, onlyManifest)
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	// Record the base at the clean identity: build passes, test fails.
+	if r := runBaselineCLI(t, bin, repo, state, "baseline"); r.exit != 0 {
+		t.Fatalf("baseline exit = %d (stdout: %q)", r.exit, r.stdout)
+	}
+	initial := counterLines(t, repo)
+	writeRepoFile(t, filepath.Join(repo, "src.txt"), "changed\n")
+
+	r := runBaselineCLI(t, bin, repo, state, "delta", "--only", "commands.build", "--json")
+	if r.exit != 4 {
+		t.Fatalf("delta --only exit = %d, want 4: a declared check was not measured (stdout: %q)", r.exit, r.stdout)
+	}
+	env := oneEnvelope(t, r)
+	checks := envelopeChecks(t, env)
+	if len(checks) != 2 {
+		t.Fatalf("delta --only reported %d checks, want the 2 declared: %v", len(checks), checks)
+	}
+	byName := map[string]map[string]any{}
+	for _, c := range checks {
+		byName[c["name"].(string)] = c
+	}
+	if got := byName["commands.build"]["attribution"]; got != "passed" {
+		t.Fatalf("commands.build attribution = %v, want passed", got)
+	}
+	excluded := byName["commands.test"]
+	if excluded == nil {
+		t.Fatalf("the declared check outside --only is missing from the report: %v", checks)
+	}
+	if excluded["attribution"] != "not_measured" || excluded["measured"] != false {
+		t.Fatalf("excluded check = %v, want not_measured and not measured (never green)", excluded)
+	}
+	if detail, _ := excluded["detail"].(string); !strings.Contains(detail, "--only") {
+		t.Fatalf("excluded check detail = %q, want the filter named", detail)
+	}
+	counts, _ := env["data"].(map[string]any)["counts"].(map[string]any)
+	if int(counts["not_measured"].(float64)) != 1 || int(counts["passed"].(float64)) != 1 {
+		t.Fatalf("counts = %v, want one passed and one not_measured", counts)
+	}
+	if n := counterLines(t, repo); n != initial+1 {
+		t.Fatalf("--only measured %d check(s) against the base, want exactly 1", n-initial)
+	}
+
+	// Text mode: one short line per declared check, the unmeasured one named.
+	text := runBaselineCLI(t, bin, repo, state, "delta", "--only", "commands.build")
+	if text.exit != 4 {
+		t.Fatalf("text delta --only exit = %d, want 4 (stdout: %q)", text.exit, text.stdout)
+	}
+	if !strings.Contains(text.stdout, "commands.test: not_measured") {
+		t.Fatalf("text must report the unmeasured declared check: %q", text.stdout)
+	}
+	if n := counterLines(t, repo); n != initial+2 {
+		t.Fatalf("the text run measured %d check(s) more, want exactly 1", n-initial-1)
+	}
+}
+
+func TestOnlyMatchingNothingExits2AndNamesTheFilter(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, attributionManifest)
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	for _, cmd := range []string{"baseline", "delta"} {
+		r := runBaselineCLI(t, bin, repo, state, cmd, "--only", "no-such-check")
+		if r.exit != 2 {
+			t.Fatalf("%s --only no-such-check exit = %d, want 2 (stdout: %q stderr: %q)", cmd, r.exit, r.stdout, r.stderr)
+		}
+		if !strings.Contains(r.stdout, "no-such-check") {
+			t.Fatalf("%s must name the filter that matched nothing: %q", cmd, r.stdout)
+		}
+		if strings.Contains(r.stdout, "declares no checks") {
+			t.Fatalf("%s reported an empty filter as a manifest with no checks: %q", cmd, r.stdout)
+		}
+		if n := counterLines(t, repo); n != 0 {
+			t.Fatalf("%s --only no-such-check executed a check (%d appends)", cmd, n)
+		}
+		if files := stateFiles(t, state); len(files) != 0 {
+			t.Fatalf("%s --only no-such-check wrote state: %v", cmd, files)
+		}
+
+		j := runBaselineCLI(t, bin, repo, state, cmd, "--only", "no-such-check", "--json")
+		if j.exit != 2 {
+			t.Fatalf("%s --json exit = %d, want 2 (stdout: %q)", cmd, j.exit, j.stdout)
+		}
+		env := oneEnvelope(t, j)
+		errObj, _ := env["error"].(map[string]any)
+		if errObj == nil || errObj["code"] != "config_invalid" {
+			t.Fatalf("%s error = %v, want config_invalid", cmd, env["error"])
+		}
+		if msg, _ := errObj["message"].(string); !strings.Contains(msg, "no-such-check") {
+			t.Fatalf("%s error message = %q, want the filter named", cmd, msg)
+		}
+	}
+}
+
+// ── S25.2: a replay is not a green ───────────────────────────────────────
+
+func TestBaselineExitZeroMeansABaseExistsAndSaysWhich(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, onlyManifest) // build passes, test fails
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	measured := counterLines(t, repo)
+	r := runBaselineCLI(t, bin, repo, state, "baseline", "--json")
+	if r.exit != 0 {
+		t.Fatalf("baseline exit = %d, want 0: the record exists, its contract is \"there is a base\" (stdout: %q)", r.exit, r.stdout)
+	}
+	env := oneEnvelope(t, r)
+	if env["ok"] != true || env["error"] != nil {
+		t.Fatalf("envelope = %v, want ok:true and no error: the base was recorded", env)
+	}
+	data := env["data"].(map[string]any)
+	if data["recorded"] != true || data["replayed"] != false {
+		t.Fatalf("data = %v, want recorded:true replayed:false", data)
+	}
+	checks := envelopeChecks(t, env)
+	if checks[1]["status"] != "failed" {
+		t.Fatalf("the failing check was not reported as failed: %v", checks[1])
+	}
+	if n := counterLines(t, repo); n != measured+1 {
+		t.Fatalf("baseline measured %d check(s), want 1", n-measured)
+	}
+	text := runBaselineCLI(t, bin, repo, state, "baseline")
+	if text.exit != 0 {
+		t.Fatalf("text baseline exit = %d, want 0 (stdout: %q)", text.exit, text.stdout)
+	}
+	if !strings.Contains(text.stdout, "recorded") {
+		t.Fatalf("text must say the base was recorded now: %q", text.stdout)
+	}
+
+	// The same identity replays: still exit 0, and it says nothing was
+	// measured now.
+	replay := runBaselineCLI(t, bin, repo, state, "baseline", "--json")
+	if replay.exit != 0 {
+		t.Fatalf("replay exit = %d, want 0 (stdout: %q)", replay.exit, replay.stdout)
+	}
+	rdata := oneEnvelope(t, replay)["data"].(map[string]any)
+	if rdata["replayed"] != true || rdata["recorded"] != false {
+		t.Fatalf("replay data = %v, want replayed:true recorded:false", rdata)
+	}
+	rtext := runBaselineCLI(t, bin, repo, state, "baseline")
+	if !strings.Contains(rtext.stdout, "replayed") || !strings.Contains(rtext.stdout, "nothing was measured now") {
+		t.Fatalf("replay text must say it replayed and measured nothing now: %q", rtext.stdout)
+	}
+	if n := counterLines(t, repo); n != measured+1 {
+		t.Fatalf("replay executed the checks (%d appends)", n)
+	}
+
+	// --remeasure forces execution even when the identity is recorded.
+	again := runBaselineCLI(t, bin, repo, state, "baseline", "--remeasure", "--json")
+	if again.exit != 0 {
+		t.Fatalf("--remeasure exit = %d (stdout: %q)", again.exit, again.stdout)
+	}
+	adata := oneEnvelope(t, again)["data"].(map[string]any)
+	if adata["recorded"] != true || adata["replayed"] != false {
+		t.Fatalf("--remeasure data = %v, want recorded:true replayed:false", adata)
+	}
+	if n := counterLines(t, repo); n != measured+2 {
+		t.Fatalf("--remeasure did not execute the checks (%d appends, want %d)", n, measured+2)
+	}
+}
+
+func TestDeltaReplayExits4AndRemeasureForcesExecution(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, attributionManifest) // both checks pass
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	if r := runBaselineCLI(t, bin, repo, state, "baseline"); r.exit != 0 {
+		t.Fatalf("baseline exit = %d (stdout: %q)", r.exit, r.stdout)
+	}
+	measured := counterLines(t, repo)
+
+	r := runBaselineCLI(t, bin, repo, state, "delta", "--json")
+	if r.exit != 4 {
+		t.Fatalf("delta replay exit = %d, want 4: a replay is not a green (stdout: %q)", r.exit, r.stdout)
+	}
+	env := oneEnvelope(t, r)
+	data := env["data"].(map[string]any)
+	if data["replayed"] != true {
+		t.Fatalf("data.replayed = %v, want true", data["replayed"])
+	}
+	if n := counterLines(t, repo); n != measured {
+		t.Fatalf("the replay executed the checks (%d appends)", n-measured)
+	}
+	if len(envelopeChecks(t, env)) != 2 {
+		t.Fatalf("the replay did not report the recorded per-check verdicts")
+	}
+
+	text := runBaselineCLI(t, bin, repo, state, "delta")
+	if text.exit != 4 {
+		t.Fatalf("text delta replay exit = %d, want 4 (stdout: %q)", text.exit, text.stdout)
+	}
+	if !strings.Contains(text.stdout, "nothing was measured now") {
+		t.Fatalf("text must say nothing was measured now: %q", text.stdout)
+	}
+	if !strings.Contains(text.stdout, "--remeasure") {
+		t.Fatalf("text must name the flag that measures again: %q", text.stdout)
+	}
+
+	// --remeasure measures now, and then the declared checks decide the exit.
+	again := runBaselineCLI(t, bin, repo, state, "delta", "--remeasure", "--json")
+	if again.exit != 0 {
+		t.Fatalf("delta --remeasure exit = %d, want 0 when every declared check passes now (stdout: %q)", again.exit, again.stdout)
+	}
+	adata := oneEnvelope(t, again)["data"].(map[string]any)
+	if adata["replayed"] != false {
+		t.Fatalf("data.replayed = %v after --remeasure, want false", adata["replayed"])
+	}
+	if n := counterLines(t, repo); n != measured+1 {
+		t.Fatalf("--remeasure measured %d check(s), want 1", n-measured)
+	}
+}
+
+// ── S25.3: the gate requires only the declared check set ─────────────────
+
+const gateWithOtherCapabilitiesManifest = `version: 1
+name: demo
+short: demo
+purpose: Checks plus a service and an MCP server.
+path: "."
+commands:
+  build: printf x >> counter.txt
+services:
+  - name: api
+    cmd: "sleep 30"
+    readiness:
+      port: 45873
+tooling:
+  mcp:
+    - name: demo
+      transport: stdio
+      command: echo
+      args: ["hello"]
+`
+
+func TestBaselineGateRequiresOnlyTheDeclaredCheckSet(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, gateWithOtherCapabilitiesManifest)
+	state := t.TempDir()
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	env := []string{"FAUST_GRANTS=" + grants}
+
+	// Nothing granted: exit 5, and the only capability named is the check set.
+	r := runFaustExtra(t, bin, repo, env, "--state", state, "baseline")
+	if r.exit != 5 {
+		t.Fatalf("exit = %d, want 5 (stdout: %q)", r.exit, r.stdout)
+	}
+	if !strings.Contains(r.stdout, "checks/declared") {
+		t.Fatalf("the message must name the declared check set: %q", r.stdout)
+	}
+	for _, unwanted := range []string{"services/api", "mcp/demo"} {
+		if strings.Contains(r.stdout, unwanted) {
+			t.Fatalf("running the checks must not ask for %s: %q", unwanted, r.stdout)
+		}
+	}
+
+	// Granting only the check set is enough to run the checks.
+	if g := runFaustExtra(t, bin, repo, env, "grant", "--allow", "checks/declared"); g.exit != 0 {
+		t.Fatalf("grant --allow checks/declared exit = %d (stdout: %q stderr: %q)", g.exit, g.stdout, g.stderr)
+	}
+	after := runFaustExtra(t, bin, repo, env, "--state", state, "baseline")
+	if after.exit != 0 {
+		t.Fatalf("baseline exit = %d with only the check set granted, want 0 (stdout: %q)", after.exit, after.stdout)
+	}
+	if n := counterLines(t, repo); n != 1 {
+		t.Fatalf("the checks ran %d times, want 1", n)
+	}
+	// The check run did not grant anything else behind the human's back.
+	list := runFaustExtra(t, bin, repo, env, "grant", "--list")
+	if list.exit != 0 {
+		t.Fatalf("grant --list exit = %d (stdout: %q)", list.exit, list.stdout)
+	}
+	if !strings.Contains(list.stdout, "checks/declared") {
+		t.Fatalf("grant --list does not show the granted check set: %q", list.stdout)
+	}
+}
+
+// ── S25.4: --dry-run precedes replay and always prints the plan ──────────
+
+func TestDryRunPrecedesReplayInBothCommands(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, attributionManifest)
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	if r := runBaselineCLI(t, bin, repo, state, "baseline"); r.exit != 0 {
+		t.Fatalf("baseline exit = %d (stdout: %q)", r.exit, r.stdout)
+	}
+	measured := counterLines(t, repo)
+
+	r := runBaselineCLI(t, bin, repo, state, "baseline", "--dry-run", "--json")
+	if r.exit != 0 {
+		t.Fatalf("baseline --dry-run exit = %d (stdout: %q)", r.exit, r.stdout)
+	}
+	data := oneEnvelope(t, r)["data"].(map[string]any)
+	if data["dry_run"] != true || data["replayed"] != false || data["recorded"] != false {
+		t.Fatalf("baseline --dry-run data = %v, want dry_run:true replayed:false recorded:false", data)
+	}
+	for _, c := range envelopeChecks(t, oneEnvelope(t, r)) {
+		if c["status"] != "planned" {
+			t.Fatalf("dry-run check status = %v, want planned (the plan, not the record)", c["status"])
+		}
+	}
+
+	text := runBaselineCLI(t, bin, repo, state, "baseline", "--dry-run")
+	lines := strings.Split(strings.TrimRight(text.stdout, "\n"), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "would run") {
+		t.Fatalf("baseline --dry-run text = %q, want the plan (one line per check)", text.stdout)
+	}
+
+	d := runBaselineCLI(t, bin, repo, state, "delta", "--dry-run", "--json")
+	if d.exit != 0 {
+		t.Fatalf("delta --dry-run exit = %d (stdout: %q)", d.exit, d.stdout)
+	}
+	ddata := oneEnvelope(t, d)["data"].(map[string]any)
+	if ddata["dry_run"] != true || ddata["replayed"] != false {
+		t.Fatalf("delta --dry-run data = %v, want dry_run:true replayed:false", ddata)
+	}
+	for _, c := range envelopeChecks(t, oneEnvelope(t, d)) {
+		if c["attribution"] != "planned" {
+			t.Fatalf("delta dry-run entry = %v, want planned", c)
+		}
+	}
+	if n := counterLines(t, repo); n != measured {
+		t.Fatalf("a dry run executed the checks (%d appends)", n-measured)
+	}
+}
+
+// ── S25.5: a partial record is never replayed and never a base ───────────
+
+func TestPartialOnlyRecordIsNeitherReplayedNorABase(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, attributionManifest)
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	partial := runBaselineCLI(t, bin, repo, state, "baseline", "--only", "commands.build", "--json")
+	if partial.exit != 0 {
+		t.Fatalf("baseline --only exit = %d, want 0 (stdout: %q)", partial.exit, partial.stdout)
+	}
+	if checks := envelopeChecks(t, oneEnvelope(t, partial)); len(checks) != 1 {
+		t.Fatalf("baseline --only reported %d checks, want 1: %v", len(checks), checks)
+	}
+	if n := counterLines(t, repo); n != 1 {
+		t.Fatalf("baseline --only measured %d check(s), want 1", n)
+	}
+
+	// The same identity, now without --only: the partial record must not be
+	// replayed; every declared check is measured.
+	full := runBaselineCLI(t, bin, repo, state, "baseline", "--json")
+	if full.exit != 0 {
+		t.Fatalf("full baseline exit = %d (stdout: %q)", full.exit, full.stdout)
+	}
+	fdata := oneEnvelope(t, full)["data"].(map[string]any)
+	if fdata["replayed"] != false || fdata["recorded"] != true {
+		t.Fatalf("full baseline data = %v, want recorded:true replayed:false (the partial record is not eligible)", fdata)
+	}
+	if checks := envelopeChecks(t, oneEnvelope(t, full)); len(checks) != 2 {
+		t.Fatalf("full baseline reported %d checks, want the 2 declared: %v", len(checks), checks)
+	}
+	if n := counterLines(t, repo); n != 2 {
+		t.Fatalf("the full run measured %d check(s) total, want 2 (the partial record cannot stand in)", n)
+	}
+
+	// A partial record is never another check's base either.
+	other := attributionRepo(t, attributionManifest)
+	state2 := t.TempDir()
+	grantAllCLI(t, bin, other, state2)
+	if r := runBaselineCLI(t, bin, other, state2, "baseline", "--only", "commands.build"); r.exit != 0 {
+		t.Fatalf("partial baseline exit = %d (stdout: %q)", r.exit, r.stdout)
+	}
+	writeRepoFile(t, filepath.Join(other, "src.txt"), "changed\n")
+	d := runBaselineCLI(t, bin, other, state2, "delta", "--json")
+	if d.exit != 3 {
+		t.Fatalf("delta against a partial record exit = %d, want 3 (registered a usable base) (stdout: %q)", d.exit, d.stdout)
+	}
+	ddata := oneEnvelope(t, d)["data"].(map[string]any)
+	if ddata["registered"] != true {
+		t.Fatalf("delta data = %v, want registered:true", ddata)
+	}
+	if checks := envelopeChecks(t, oneEnvelope(t, d)); len(checks) != 2 {
+		t.Fatalf("registration reported %d checks, want the 2 declared: %v", len(checks), checks)
+	}
+	if n := counterLines(t, other); n != 2 {
+		t.Fatalf("the registration measured %d check(s) total, want 2 (the partial record was used as a base)", n)
+	}
+}
+
+// ── S25.6: truncation is reported and never looks like the same output ───
+
+const truncationManifest = `version: 1
+name: demo
+short: demo
+purpose: Output beyond the declared cap.
+path: "."
+commands:
+  test:
+    cmd: cat big.txt; exit 3
+    max_output_bytes: 1024
+`
+
+func bigOutput(tail string) string {
+	return strings.Repeat("A", 2000) + "\n" + tail + "\n"
+}
+
+func TestTruncatedOutputIsReportedAndNeverSameOutput(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, truncationManifest)
+	writeRepoFile(t, filepath.Join(repo, "big.txt"), bigOutput("TAIL-A"))
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	base := runBaselineCLI(t, bin, repo, state, "baseline", "--json")
+	if base.exit != 0 {
+		t.Fatalf("baseline exit = %d (stdout: %q)", base.exit, base.stdout)
+	}
+	warnings := oneEnvelope(t, base)["warnings"].([]any)
+	if !warningsMention(warnings, "truncat") || !warningsMention(warnings, "commands.test") {
+		t.Fatalf("baseline warnings = %v, want the truncation of commands.test reported", warnings)
+	}
+
+	writeRepoFile(t, filepath.Join(repo, "big.txt"), bigOutput("TAIL-B"))
+	r := runBaselineCLI(t, bin, repo, state, "delta", "--json")
+	if r.exit != 4 {
+		t.Fatalf("delta exit = %d, want 4 (stdout: %q)", r.exit, r.stdout)
+	}
+	env := oneEnvelope(t, r)
+	checks := envelopeChecks(t, env)
+	if len(checks) != 1 {
+		t.Fatalf("delta reported %d checks, want 1: %v", len(checks), checks)
+	}
+	c := checks[0]
+	if c["base_output_digest"] != c["head_output_digest"] {
+		t.Fatalf("the fixture no longer reproduces the truncation trap: digests differ (base %v head %v)",
+			c["base_output_digest"], c["head_output_digest"])
+	}
+	if got := c["attribution"]; got != "still_failing_output_truncated" {
+		t.Fatalf("attribution = %v, want still_failing_output_truncated (the digests match but the output was cut)", got)
+	}
+	if mentions := env["warnings"].([]any); !warningsMention(mentions, "truncat") {
+		t.Fatalf("delta warnings = %v, want the truncation reported", mentions)
+	}
+	text := runBaselineCLI(t, bin, repo, state, "delta")
+	if !strings.Contains(text.stdout, "still_failing_output_truncated") {
+		t.Fatalf("text delta = %q, want the truncated verdict named", text.stdout)
+	}
+}
+
+func TestUndeclaredCapDoesNotCutAHundredKilobytes(t *testing.T) {
+	// The documented default used to be 65536 while the code capped at 4 MiB.
+	// The real default is what ships, and this pins it.
+	bin := faustBin(t)
+	repo := attributionRepo(t, `version: 1
+name: demo
+short: demo
+purpose: Output with no declared cap.
+path: "."
+commands:
+  test:
+    cmd: cat big.txt; exit 3
+`)
+	writeRepoFile(t, filepath.Join(repo, "big.txt"), strings.Repeat("B", 100000))
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	r := runBaselineCLI(t, bin, repo, state, "baseline", "--json")
+	if r.exit != 0 {
+		t.Fatalf("baseline exit = %d (stdout: %q)", r.exit, r.stdout)
+	}
+	env := oneEnvelope(t, r)
+	if warningsMention(env["warnings"].([]any), "truncat") {
+		t.Fatalf("a 100 KB output was truncated with no declared cap: %v", env["warnings"])
+	}
+	c := envelopeChecks(t, env)[0]
+	if c["output_truncated"] == true {
+		t.Fatalf("output_truncated = true for 100 KB with no declared cap: %v", c)
+	}
+}
+
+func warningsMention(warnings []any, substr string) bool {
+	for _, w := range warnings {
+		if s, ok := w.(string); ok && strings.Contains(s, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+// ── S25.9: the registration at exit 3 compared nothing ───────────────────
+
+func TestDeltaRegistrationCarriesNoAttribution(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, attributionManifest)
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	r := runBaselineCLI(t, bin, repo, state, "delta", "--json")
+	if r.exit != 3 {
+		t.Fatalf("exit = %d, want 3 (stdout: %q)", r.exit, r.stdout)
+	}
+	for _, c := range envelopeChecks(t, oneEnvelope(t, r)) {
+		if _, present := c["attribution"]; present {
+			t.Fatalf("registration entry carries an attribution although nothing was compared: %v", c)
+		}
+		if detail, _ := c["detail"].(string); !strings.Contains(detail, "nothing was compared") {
+			t.Fatalf("registration detail = %q, want it to say nothing was compared", detail)
 		}
 	}
 }

@@ -6,6 +6,11 @@ package baseline
 // no argv form is introduced: each command runs through `sh -c` exactly as
 // declared, which is why execution is gated by a grant and printable with
 // --dry-run (S21/S22).
+//
+// Order (S25.8): verification.checks[] is a list, so it is enumerated in
+// declaration order; commands is a map in the manifest model, so its
+// declaration order does not survive decoding and commands.* follow the
+// sorted key order. The contract says exactly that.
 
 import (
 	"fmt"
@@ -22,7 +27,9 @@ const (
 	DefaultTimeoutS = 300
 
 	// DefaultMaxOutputBytes caps each captured stream. Only the digest leaves
-	// this package; the cap keeps memory bounded for a chatty check.
+	// this package; the cap keeps memory bounded for a chatty check. The real
+	// default is 4 MiB per stream (not the commands.* default of 65536), and
+	// the SPEC says so (S25.6).
 	DefaultMaxOutputBytes = 4 << 20
 )
 
@@ -45,7 +52,10 @@ type Check struct {
 	// Cmd is the command string, verbatim from the manifest (for a commands.*
 	// shorthand, the shorthand string is the command).
 	Cmd string
-	// Cwd is the resolved absolute working directory, always inside the repo.
+	// Cwd is the declared cwd made absolute against the repository root and
+	// lexically cleaned. It is containment-checked lexically and nothing more:
+	// symlinks are not resolved here, so a declared path that leaves the
+	// repository through a symlink is not detected by resolveCwd (S25.10).
 	Cwd string
 	// DeclaredCwd is the cwd exactly as declared (empty means the repo root).
 	// It is what the capability document carries: a fingerprint over the
@@ -70,11 +80,11 @@ type Check struct {
 	StdinMode string
 }
 
-// Enumerate lists the checks the manifest already declares, in declaration
-// order: verification.checks[] first (S16's order), then commands.* in the
-// manifest model's stable sorted-key order (commands are a map, so their
-// declaration order is not preserved by the decoder; sorted keys are the
-// deterministic order).
+// Enumerate lists the checks the manifest already declares: verification.checks[]
+// first, in declaration order (S16), then commands.* in the manifest model's
+// stable sorted-key order — commands are a map, so their declaration order is
+// not preserved by the decoder; sorted keys are the deterministic order
+// (S25.8).
 func Enumerate(m *manifest.Manifest, repoRoot string) []Check {
 	checks := make([]Check, 0, len(m.Commands))
 	if m.Verification != nil {
@@ -132,8 +142,11 @@ func Enumerate(m *manifest.Manifest, repoRoot string) []Check {
 	return checks
 }
 
-// resolveCwd resolves a declared cwd against the repo root and refuses one
-// that escapes it: a check must run inside the repository it belongs to.
+// resolveCwd makes a declared cwd absolute against the repo root and refuses
+// one that escapes it lexically: a check must run inside the repository it
+// belongs to. Clean + Rel is all it does — the path is not resolved through
+// symlinks, so a declared cwd that leaves the repo via a symlink is not
+// detected here (S25.10).
 func resolveCwd(repoRoot, cwd string) (string, string) {
 	if cwd == "" {
 		return repoRoot, ""

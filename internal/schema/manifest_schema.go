@@ -252,8 +252,10 @@ func manifestSchema() map[string]any {
 
 	// verificationSchema: optional section declaring lightweight state-check commands
 	// that assert the repo/task state independently (T40/S11).
-	// faust does NOT execute these — reads never execute (invariant 9).
-	// Execution belongs to the consumer/harness.
+	// Reads never execute them (invariant 9); the only commands that do are
+	// `faust baseline` and `faust delta`, behind a grant of the resolved check set
+	// (`checks/declared`, SPEC §5.1). Served text is contract: it must not claim
+	// faust never runs these (S25.7).
 	verificationSchema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
@@ -261,10 +263,10 @@ func manifestSchema() map[string]any {
 			"checks": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string", "description": varNote},
-				"description": "Lightweight state-check commands that assert the repo/task state independently.",
+				"description": "Lightweight state-check commands that assert the repo/task state independently. `faust baseline` measures and records them and `faust delta` attributes a later run against that record, both behind a grant of the resolved check set (checks/declared); every other read surfaces them without executing.",
 			},
 		},
-		"description": "Optional verification declarations: lightweight state-check commands (T40/S11). faust validates and surfaces these; execution belongs to the consumer/harness.",
+		"description": "Optional verification declarations: lightweight state-check commands (T40/S11, execution S24). `faust validate` and `faust suite check` read them without executing; `faust baseline` and `faust delta` execute them through `sh -c` only after the machine granted the resolved check set (checks/declared, SPEC 5.1).",
 	}
 
 	return map[string]any{

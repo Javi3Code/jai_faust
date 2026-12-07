@@ -6,10 +6,10 @@
 //
 // Friction law (S14): nothing here adds manifest surface. The check set is
 // what the manifest already declares — verification.checks[] (plain command
-// strings) and commands.*.cmd with its cwd, env, timeout_s and stdin_mode —
-// enumerated in declaration order (commands are a map in the manifest model,
-// so they follow its sorted-key order). No new field, no daemon, no prompt,
-// no TTY, no environment expansion.
+// strings) in declaration order, then commands.*.cmd with its cwd, env,
+// timeout_s and stdin_mode in sorted key order (commands are a map in the
+// manifest model, so declaration order does not survive decoding; S25.8). No
+// new field, no daemon, no prompt, no TTY, no environment expansion.
 //
 // Identity (S17) is the four-tuple (sha, tree_hash, diff_hash, dirty).
 // `dirty` is part of the identity on purpose: the first invocation of a task

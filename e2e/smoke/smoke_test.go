@@ -1036,8 +1036,9 @@ func TestSmokeT63GrantGateAndDrift(t *testing.T) {
 
 // TestSmokeT63DeltaWithoutBaselineRegistersAndSaysSo: one invocation is the
 // short path (S14). delta with no recorded base registers one, exits 3 and
-// names the command to repeat; the repeat compares and is green because both
-// runs are the recorded one.
+// names the command to repeat; the repeat replays the record and exits 4,
+// because a replay is not a green (S25.2): nothing was measured now, and
+// --remeasure is what measures again.
 func TestSmokeT63DeltaWithoutBaselineRegistersAndSaysSo(t *testing.T) {
 	f := t63FixtureRepo(t, t63Manifest)
 	bin := faustBin(t)
@@ -1058,11 +1059,14 @@ func TestSmokeT63DeltaWithoutBaselineRegistersAndSaysSo(t *testing.T) {
 	}
 
 	again := f.run(t, bin, "delta")
-	if again.exit != 0 {
-		t.Fatalf("repeated delta exit = %d, want 0 (stdout: %q)", again.exit, again.stdout)
+	if again.exit != 4 {
+		t.Fatalf("repeated delta exit = %d, want 4: a replay measured nothing now (stdout: %q)", again.exit, again.stdout)
 	}
 	if !strings.Contains(again.stdout, "verification.checks[0]: passed (exit 0)") {
 		t.Fatalf("repeated delta must report the recorded pass: %q", again.stdout)
+	}
+	if !strings.Contains(again.stdout, "--remeasure") {
+		t.Fatalf("a replay must name the flag that measures again: %q", again.stdout)
 	}
 }
 

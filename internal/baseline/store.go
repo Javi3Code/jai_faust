@@ -12,7 +12,9 @@ package baseline
 //
 // Replay is a pure read: the same identity returns the recorded run, executes
 // nothing and rewrites nothing, so a second invocation leaves the file
-// byte-identical.
+// byte-identical. Only a record that covers the checks declared now reproduces
+// (S25.5): a partial `--only` record is skipped, so the missing checks are
+// measured instead of reported as unknown.
 
 import (
 	"crypto/sha256"
@@ -132,6 +134,24 @@ func (s *Store) Find(id Identity) *Entry {
 	return nil
 }
 
+// Covers reports whether the entry measured every check the manifest declares
+// now. A partial record — one written by a `--only` run — does not cover the
+// declared set, and S25.5 makes it ineligible: it is never replayed, and it is
+// never the base of another check, because the checks it never measured would
+// silently stay unknown.
+func (e Entry) Covers(checks []Check) bool {
+	recorded := make(map[string]struct{}, len(e.Checks))
+	for _, r := range e.Checks {
+		recorded[r.Name] = struct{}{}
+	}
+	for _, c := range checks {
+		if _, ok := recorded[c.Name]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // ResolveBase picks the entry a delta compares against, or nil when nothing
 // comparable is recorded:
 //
@@ -141,10 +161,13 @@ func (s *Store) Find(id Identity) *Entry {
 //     not the current identity — the "the first invocation happened on an
 //     already dirty tree" case of S17, where no clean measurement exists.
 //
-// It never crosses commits: attributing an edit against another commit's tree
-// would report failures nobody in this session introduced.
-func (s *Store) ResolveBase(current Identity) *Entry {
-	if entry := s.Find(current.Clean()); entry != nil {
+// Only an entry that covers every check declared now is eligible (S25.5): a
+// `--only` record is partial, and comparing against it would report the checks
+// it never measured as if their state were known. It never crosses commits:
+// attributing an edit against another commit's tree would report failures
+// nobody in this session introduced.
+func (s *Store) ResolveBase(current Identity, declared []Check) *Entry {
+	if entry := s.Find(current.Clean()); entry != nil && entry.Covers(declared) {
 		return entry
 	}
 	for i := len(s.file.Entries) - 1; i >= 0; i-- {
@@ -152,7 +175,7 @@ func (s *Store) ResolveBase(current Identity) *Entry {
 		if e.Identity.Equal(current) {
 			continue
 		}
-		if e.Identity.Sha == current.Sha && e.Identity.TreeHash == current.TreeHash {
+		if e.Identity.Sha == current.Sha && e.Identity.TreeHash == current.TreeHash && e.Covers(declared) {
 			entry := e
 			return &entry
 		}

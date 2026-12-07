@@ -47,15 +47,23 @@ to date:
 
 - **`faust baseline`** records what each declared check returns at this tree —
   its exit code and a digest of its output — keyed by the identity
-  `(commit, tree, uncommitted diff, dirty)`.
+  `(commit, tree, uncommitted diff, dirty)`. It exits 0 when a record exists for
+  that identity and every declared check in it was measured — passed or failed —
+  whether it was measured now or replayed from the record, and it says which: its
+  contract is "there is a base", not "everything passes". A check that could not
+  run is a hole, not a base, and exits 4.
 - **`faust delta`** names, per declared check, what changed against that record:
   `newly_failing`, `still_failing_same_output`, `still_failing_changed_output`,
-  `fixed`, or `not_measured` for anything that did not run. With no baseline
-  recorded for the current identity it registers one and exits 3 naming the
-  command to repeat, so the short path stays one invocation. `--only <substr>`
-  narrows the check set, `--ref <rev>` records against a concrete commit,
-  `--json` emits a single `faust/v1` document, and `--dry-run` prints every
-  check it would run and runs none.
+  `still_failing_output_truncated`, `fixed`, or `not_measured` for anything that
+  did not run. With no baseline recorded for the current identity it registers
+  one and exits 3 naming the command to repeat, so the short path stays one
+  invocation. `--only <substr>` narrows it, and the declared checks it did not
+  measure are reported `not_measured`, which is exit 4 — never 0. A repeat on an
+  identity that is already recorded replays the record instead of measuring, so
+  it exits 4 and says nothing was measured now; `--remeasure` runs the checks
+  again. `--ref <rev>` records against a concrete commit, `--json` emits a
+  single `faust/v1` document, and `--dry-run` prints every check it would run
+  and runs none (it comes before the replay).
 
 The record lives in the state dir (`baseline/<repo-key>.json`, the eight most
 recent identities), never in the repository, and deleting it loses attribution
@@ -69,13 +77,18 @@ Two limits, stated rather than hidden:
   arbitrary shell on the strength of having been cloned. Without a matching
   grant both commands exit 5 and nothing runs; the message names the command
   that fixes it (`faust grant --all`). One byte changed in one declared check is
-  a different fingerprint: exit 5 again until a human grants again.
-- **A check that was never measured is never green.** Exit 0 requires every
-  declared check to have been measured *and* passed; a timeout, a spawn failure,
-  a `cwd` outside the repository or a check that simply did not run is
-  `not_measured`, which is exit 4 — and `newly_failing` is only reachable when
-  the base run actually passed. A green base plus a red head is an attribution;
-  a red base is not this session's failure.
+  a different fingerprint: exit 5 again until a human grants again. That one
+  capability is all the gate asks for: measuring the checks never requires
+  granting a service or an MCP server the repository also declares.
+- **A check that was never measured is never green.** `faust delta` exits 0 only
+  when every declared check was measured *and* passed; a timeout, a spawn
+  failure, a `cwd` outside the repository, a check that simply did not run or one
+  `--only` left out is `not_measured`, which is exit 4 — and `newly_failing` is
+  only reachable when the base run actually passed. A green base plus a red head
+  is an attribution; a red base is not this session's failure. Output beyond the
+  cap (`max_output_bytes`, 4 MiB per stream by default) is reported in
+  `warnings`, and a truncated run is `still_failing_output_truncated`, never
+  "the same output".
 
 The committed A/B contract experiment lives under `e2e/` (see
 [`e2e/README.md`](e2e/README.md)); the end-to-end smoke over it is in

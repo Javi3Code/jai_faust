@@ -397,3 +397,47 @@ func validateSchemaNode(sch, val any, path string) []string {
 
 	return errs
 }
+
+// ---- S25.7: the served schema does not deny that checks execute -----------
+
+func TestServedSchemaDoesNotClaimChecksAreNeverExecuted(t *testing.T) {
+	s := manifestSchema()
+	props, _ := s["properties"].(map[string]any)
+	verification, _ := props["verification"].(map[string]any)
+	if verification == nil {
+		t.Fatal("emitted schema has no verification section")
+	}
+	desc, _ := verification["description"].(string)
+	for _, forbidden := range []string{"does NOT execute", "execution belongs to the consumer"} {
+		if strings.Contains(desc, forbidden) {
+			t.Fatalf("verification.description still claims faust never runs the checks (%q): %q", forbidden, desc)
+		}
+	}
+	if !strings.Contains(desc, "faust baseline") || !strings.Contains(desc, "checks/declared") {
+		t.Fatalf("verification.description must name the commands that execute the checks behind a grant of checks/declared: %q", desc)
+	}
+	checkProps, _ := verification["properties"].(map[string]any)
+	checks, _ := checkProps["checks"].(map[string]any)
+	items, _ := checks["items"].(map[string]any)
+	itemDesc, _ := items["description"].(string)
+	if strings.Contains(itemDesc, "does not execute") {
+		t.Fatalf("verification.checks[].description still denies execution: %q", itemDesc)
+	}
+}
+
+// ---- S25.8: commands.* order is the sorted key order ---------------------
+
+func TestServedBaselineDescriptionStatesTheRealOrder(t *testing.T) {
+	var desc string
+	for _, c := range Build().Commands {
+		if c.Name == "baseline" {
+			desc = c.Description
+		}
+	}
+	if desc == "" {
+		t.Fatal("the served command tree has no baseline entry")
+	}
+	if !strings.Contains(desc, "sorted-key order") {
+		t.Fatalf("commands.* is enumerated in sorted key order (the manifest decodes it as a map); the served description must say so: %q", desc)
+	}
+}

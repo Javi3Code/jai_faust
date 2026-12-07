@@ -1,7 +1,7 @@
 package cli
 
 // baseline / delta: failure attribution (SPEC §4.3 rows, §4.5 replay; T62,
-// S14-S22).
+// S14-S22, S25).
 //
 // The problem these two commands answer is "is this failure mine?", and they
 // answer it without adding any surface the repository author must maintain
@@ -17,26 +17,42 @@ package cli
 //                     exits 3 naming the command to repeat, so the short path
 //                     is one invocation (S14, S19).
 //
+// The two contracts differ on purpose (S25.2). `baseline` exits 0 when a record
+// exists for the identity — measured now or replayed — because its contract is
+// "there is a base", not "everything passes"; the per-check lines carry the
+// verdicts and the JSON carries `recorded`/`replayed`. `delta` exits 0 only
+// when every declared check was measured now and passed (S25.1): a replay is
+// never a green (exit 4, `replayed: true`, and `--remeasure` to execute again),
+// and a `--only` filter leaves the declared checks it did not measure
+// `not_measured`, which is exit 4 as well.
+//
 // Both are idempotent in the sense of S20: the same identity replays the
-// recorded run, executes nothing and rewrites nothing.
+// recorded run, executes nothing and rewrites nothing; only a record that covers
+// the declared check set reproduces (S25.5). `--dry-run` comes before replay in
+// both commands and always prints the plan (S25.4).
 //
 // Exit codes (S19, within the six of SPEC §4.4 — no new code, no renumbering):
-//   - 0 only when every declared check was measured and passed;
-//   - 4 for a failing check, an unmeasured check (timeout, spawn error,
-//     unreadable result) or an incomparable identity;
+//   - 0: baseline recorded or replayed an identity whose every declared check
+//     was measured (passed or failed — there is a base); delta measured every
+//     declared check in this run and all of them passed;
+//   - 4: baseline could not measure a declared check (a hole is no base); delta
+//     found a failing or unmeasured check (timeout, spawn error, unreadable
+//     result, `--only` exclusion), an incomparable attribution, or replayed a
+//     record instead of measuring;
 //   - 3 when delta registered a baseline and there was none to compare;
-//   - 2 for an invalid manifest;
+//   - 2 for an invalid manifest, or a `--only` filter that matches no declared
+//     check (S25.1: the message names the filter);
 //   - 5 without a grant, with nothing executed.
 //
 // The grant gate reuses the existing capability/grant path that `up` uses
-// (S21) and covers every declared capability, including the one that makes
-// this feature safe: the resolved declared check set is a capability of its own
-// (`checks/declared`, S24). A repository that declares checks and no other
-// capability therefore needs a grant too — a cloned faust.yml that runs
-// arbitrary shell with no consent is exactly what this product refuses. No new
-// grant file, no new key and no new ceremony: the message names
-// `faust grant --all`, which is the existing command that grants those
-// fingerprints.
+// (S21) for exactly one capability: the resolved declared check set
+// (`checks/declared`, S24). It never asks for the repository's other
+// capabilities (S25.3) — running the tests is no reason to make a human grant
+// an MCP server. A repository that declares checks and no other capability
+// still needs that one grant, because a cloned faust.yml that runs arbitrary
+// shell with no consent is exactly what this product refuses. No new grant
+// file, no new key and no new ceremony: the message names `faust grant --all`,
+// which is the existing command that grants the fingerprint.
 
 import (
 	"errors"
@@ -70,8 +86,11 @@ type baselineCheckData struct {
 	Measured     bool     `json:"measured"`
 	ExitCode     int      `json:"exit_code"`
 	OutputDigest string   `json:"output_digest,omitempty"`
-	DurationMS   int64    `json:"duration_ms"`
-	Detail       string   `json:"detail,omitempty"`
+	// OutputTruncated reports that the captured output was cut at the cap, so
+	// the digest covers only the bytes that were kept (S25.6).
+	OutputTruncated bool   `json:"output_truncated,omitempty"`
+	DurationMS      int64  `json:"duration_ms"`
+	Detail          string `json:"detail,omitempty"`
 }
 
 type baselineData struct {
@@ -97,8 +116,11 @@ type deltaCheckData struct {
 	// dry run prints (S22), and env values are never printed, only keys.
 	Cwd     string   `json:"cwd,omitempty"`
 	EnvKeys []string `json:"env_keys,omitempty"`
-	// Attribution is empty when nothing was compared: the registration path
-	// (exit 3) reports what the new baseline measured without naming a verdict.
+	// Attribution is the discriminator, and it is absent exactly when nothing
+	// was compared: the registration path (exit 3) becomes the baseline, so
+	// there is no base to classify against and no verdict to name (S25.9), and
+	// the entry's detail says so instead. Every compared or planned check
+	// carries it.
 	Attribution  string `json:"attribution,omitempty"`
 	Measured     bool   `json:"measured"`
 	BaseStatus   string `json:"base_status,omitempty"`
@@ -107,7 +129,11 @@ type deltaCheckData struct {
 	HeadExitCode int    `json:"head_exit_code"`
 	BaseDigest   string `json:"base_output_digest,omitempty"`
 	HeadDigest   string `json:"head_output_digest,omitempty"`
-	Detail       string `json:"detail,omitempty"`
+	// HeadTruncated reports that the head run's output was cut at the cap
+	// (S25.6); BaseTruncated does the same for the recorded side.
+	HeadTruncated bool   `json:"head_output_truncated,omitempty"`
+	BaseTruncated bool   `json:"base_output_truncated,omitempty"`
+	Detail        string `json:"detail,omitempty"`
 }
 
 type deltaData struct {
@@ -134,15 +160,21 @@ type attributionCtx struct {
 	m        *manifest.Manifest
 	stateDir string
 	store    *baseline.Store
+	// all is every check the manifest declares: the set S25.1 requires to be
+	// measured and passing, and the set a record must cover to reproduce
+	// (S25.5).
+	all []baseline.Check
+	// checks is what this run measures: all, narrowed by --only.
 	checks   []baseline.Check
+	only     string
 	identity baseline.Identity
 	warnings []string
 }
 
 // loadAttribution validates the manifest, resolves the state dir, enumerates
-// the declared checks and computes the identity. It returns the exit code when
-// the command must stop there (2 invalid manifest, 3 missing manifest, 4
-// unreadable state).
+// the declared checks and applies --only. It returns the exit code when the
+// command must stop there (2 invalid manifest, 2 a filter that matches nothing,
+// 3 missing manifest, 4 unreadable state).
 func loadAttribution(cmdName string, f flags, stdout io.Writer) (*attributionCtx, int) {
 	ctx, m, code := loadMutation(f, cmdName, stdout)
 	if code != 0 {
@@ -156,6 +188,11 @@ func loadAttribution(cmdName string, f flags, stdout io.Writer) (*attributionCtx
 	if err != nil {
 		return nil, attributionStateFailure(f, cmdName, err, stdout)
 	}
+	all := baseline.Enumerate(m, ctx.repoRoot)
+	selected := baseline.Filter(all, f.BtOnly)
+	if f.BtOnly != "" && len(selected) == 0 {
+		return nil, attributionEmptyFilter(f, cmdName, f.BtOnly, len(all), stdout)
+	}
 	return &attributionCtx{
 		cmdName:  cmdName,
 		path:     ctx.mp,
@@ -163,9 +200,31 @@ func loadAttribution(cmdName string, f flags, stdout io.Writer) (*attributionCtx
 		m:        m,
 		stateDir: stateDir,
 		store:    store,
-		checks:   baseline.Filter(baseline.Enumerate(m, ctx.repoRoot), f.BtOnly),
+		all:      all,
+		checks:   selected,
+		only:     f.BtOnly,
 		warnings: warns,
 	}, 0
+}
+
+// attributionEmptyFilter is exit 2 (S25.1): a `--only` that matches nothing is
+// a filter problem, not a manifest without checks. Naming the filter is the
+// point — "the manifest declares no checks" would send the reader to the wrong
+// file, and every declared check is still declared. Nothing is measured and
+// nothing is written.
+func attributionEmptyFilter(f flags, cmdName, only string, declared int, stdout io.Writer) int {
+	msg := fmt.Sprintf("--only %q matched none of the %d declared check(s); nothing was measured and no record was written", only, declared)
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: cmdName, OK: false,
+			Warnings: []string{}, Data: nil,
+			Error: &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
+			Meta:  Meta{ExitCode: 2}, Next: []NextEntry{},
+		})
+		return 2
+	}
+	fmt.Fprintf(stdout, "%s: %s\n", cmdName, msg)
+	return 2
 }
 
 // computeIdentity fills ctx.identity, or reports the S17 verdict: identity is
@@ -202,20 +261,9 @@ func runBaseline(f flags, prog string, stdout, stderr io.Writer, positional []st
 		Checks:    []baselineCheckData{},
 	}
 
-	// S20 replay: the same identity returns the recorded run, executes
-	// nothing and rewrites nothing.
-	if entry := ctx.store.Find(ctx.identity); entry != nil {
-		data.Replayed = true
-		data.Checks = baselineChecksFromRecords(ctx.checks, entry.Checks)
-		countBaseline(&data)
-		// S19: a replay reports the recorded verdict, and a recorded failure is
-		// still a failure — never green because it did not run again.
-		code, msg := baselineVerdict(&data)
-		return writeBaselineResult(f, data, ctx.warnings, code, msg, stdout)
-	}
-
-	// S22 dry run: print each check (cmd, cwd, env keys) and execute nothing.
-	// It needs no grant: nothing runs.
+	// S25.4: --dry-run comes before the replay in both commands and always
+	// prints the plan, because a plan is about what would run, not about what
+	// was recorded. It needs no grant: nothing runs.
 	if f.DryRun {
 		data.DryRun = true
 		for _, c := range ctx.checks {
@@ -226,13 +274,10 @@ func runBaseline(f flags, prog string, stdout, stderr io.Writer, positional []st
 				Detail: c.CwdError,
 			})
 		}
-		if len(ctx.checks) == 0 {
-			ctx.warnings = append(ctx.warnings, "faust.yml declares no checks (verification.checks[] and commands.* are empty)")
-		}
 		return writeBaselineResult(f, data, ctx.warnings, 0, "", stdout)
 	}
 
-	if len(ctx.checks) == 0 {
+	if len(ctx.all) == 0 {
 		// Nothing was declared, so nothing can be green: the record stays
 		// untouched and the exit code says "nothing failed" because nothing
 		// was ever asked for.
@@ -240,25 +285,59 @@ func runBaseline(f flags, prog string, stdout, stderr io.Writer, positional []st
 		return writeBaselineResult(f, data, ctx.warnings, 0, "", stdout)
 	}
 
-	// S21: a grant is required before anything declared runs.
+	// S20 replay: the same identity returns the recorded run, executes nothing
+	// and rewrites nothing. S25.5: only a record covering the declared set is
+	// eligible, and S25.2 gives the replay a way out with --remeasure.
+	entry := ctx.store.Find(ctx.identity)
+	if entry != nil && !entry.Covers(ctx.all) {
+		ctx.warnings = append(ctx.warnings, partialRecordWarning(entry, len(ctx.all), "baseline"))
+		entry = nil
+	}
+	if f.BtRemeasure {
+		entry = nil
+	}
+	if entry != nil {
+		data.Replayed = true
+		data.Checks = baselineChecksFromRecords(ctx.checks, entry.Checks)
+		ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.checks, entry.Checks, true)...)
+		countBaseline(&data)
+		msg := fmt.Sprintf("replayed the run recorded for %s; nothing was measured now (run `faust baseline --remeasure` to measure again)",
+			ctx.identity.Short())
+		// S25.2: baseline's contract is "there is a base", so a replay exits 0
+		// and says which of the two happened — unless the record has a hole.
+		code, hole := baselineVerdict(&data)
+		if hole != "" {
+			msg = hole
+		}
+		return writeBaselineResult(f, data, ctx.warnings, code, msg, stdout)
+	}
+
+	// S21/S25.3: a grant is required before anything declared runs, and the only
+	// capability it asks about is the declared check set.
 	if code := checkExecutionGrants(f, "baseline", ctx, stdout); code != 0 {
 		return code
 	}
 
 	records := baseline.Measure(ctx.checks)
-	entry := baseline.Entry{
+	ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.checks, records, false)...)
+	recorded := baseline.Entry{
 		Identity:   ctx.identity,
 		RecordedAt: time.Now().UTC().Format(time.RFC3339),
 		Checks:     records,
 	}
-	if _, err := ctx.store.Put(entry); err != nil {
+	if _, err := ctx.store.Put(recorded); err != nil {
 		return attributionStateFailure(f, "baseline", err, stdout)
 	}
 	data.Recorded = true
 	data.Checks = baselineChecksFromRecords(ctx.checks, records)
 	countBaseline(&data)
 
-	code, msg := baselineVerdict(&data)
+	msg := fmt.Sprintf("recorded %d check(s) for %s (%d passed, %d failed, %d not measured)",
+		len(records), ctx.identity.Short(), data.Passed, data.Failed, data.NotMeasured)
+	code, hole := baselineVerdict(&data)
+	if hole != "" {
+		msg = hole
+	}
 	return writeBaselineResult(f, data, ctx.warnings, code, msg, stdout)
 }
 
@@ -286,18 +365,11 @@ func runDelta(f flags, prog string, stdout, stderr io.Writer, positional []strin
 		Counts:    map[string]int{},
 	}
 
-	// S20 replay: a recorded head run is not re-executed. A recorded base run
-	// is the comparison anchor; without one, the most recent measurement of
-	// the same commit stands in (S17's dirty-first-invocation case).
-	head := ctx.store.Find(ctx.identity)
-	base := ctx.store.ResolveBase(ctx.identity)
-	if base == nil {
-		base = head
-	}
-
+	// S25.4: --dry-run precedes the replay in both commands and always prints
+	// the plan (what would run, in which cwd, with which env keys).
 	if f.DryRun {
 		data.DryRun = true
-		if base != nil {
+		if base := ctx.store.ResolveBase(ctx.identity, ctx.all); base != nil {
 			baseIdentity := base.Identity
 			data.BaseIdentity = &baseIdentity
 		}
@@ -309,75 +381,109 @@ func runDelta(f flags, prog string, stdout, stderr io.Writer, positional []strin
 				Detail: c.CwdError,
 			})
 		}
-		if len(ctx.checks) == 0 {
-			ctx.warnings = append(ctx.warnings, "faust.yml declares no checks (verification.checks[] and commands.* are empty)")
-		}
 		return writeDeltaResult(f, data, ctx.warnings, 0, "", stdout)
 	}
 
-	if base == nil {
-		// No recorded baseline at all: register one and tell the human which
-		// command to repeat, so the short path stays one invocation (S19).
-		if len(ctx.checks) == 0 {
-			ctx.warnings = append(ctx.warnings, "faust.yml declares no checks (verification.checks[] and commands.* are empty)")
-			return writeDeltaResult(f, data, ctx.warnings, 0, "", stdout)
+	if len(ctx.all) == 0 {
+		ctx.warnings = append(ctx.warnings, "faust.yml declares no checks (verification.checks[] and commands.* are empty)")
+		return writeDeltaResult(f, data, ctx.warnings, 0, "", stdout)
+	}
+
+	// S20 replay: a recorded head run is not re-executed. A recorded base run
+	// is the comparison anchor; without one, the most recent measurement of
+	// the same commit stands in (S17's dirty-first-invocation case). Both are
+	// subject to S25.5: a partial `--only` record is neither.
+	head := ctx.store.Find(ctx.identity)
+	if head != nil && !head.Covers(ctx.all) {
+		ctx.warnings = append(ctx.warnings, partialRecordWarning(head, len(ctx.all), "delta"))
+		head = nil
+	}
+	if f.BtRemeasure {
+		head = nil
+	}
+	base := ctx.store.ResolveBase(ctx.identity, ctx.all)
+
+	if head != nil {
+		// S25.2: a replay is not a green. It reports the recorded verdicts and
+		// exits 4, because nothing was measured against the tree as it is now.
+		data.Replayed = true
+		if base == nil {
+			base = head
 		}
+		return classifyAndWrite(f, ctx, data, base, *head, stdout)
+	}
+
+	if base == nil {
+		// No usable recorded baseline: register one and tell the human which
+		// command to repeat, so the short path stays one invocation (S19).
 		if code := checkExecutionGrants(f, "delta", ctx, stdout); code != 0 {
 			return code
 		}
 		records := baseline.Measure(ctx.checks)
-		entry := baseline.Entry{
+		ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.checks, records, false)...)
+		recorded := baseline.Entry{
 			Identity:   ctx.identity,
 			RecordedAt: time.Now().UTC().Format(time.RFC3339),
 			Checks:     records,
 		}
-		if _, err := ctx.store.Put(entry); err != nil {
+		if _, err := ctx.store.Put(recorded); err != nil {
 			return attributionStateFailure(f, "delta", err, stdout)
 		}
 		data.Registered = true
-		data.Checks = deltaChecksRegistered(ctx.checks, records)
+		data.Checks = deltaChecksRegistered(ctx.all, ctx.checks, records, ctx.only)
+		// S25.9: this run became the base, so nothing was compared and no
+		// attribution discriminator exists — the detail says why.
 		msg := fmt.Sprintf("no baseline recorded for this identity (%s); registered it now with %d check(s). Re-run `faust delta` to compare against it",
 			ctx.identity.Short(), len(records))
+		if partial := len(ctx.checks) != len(ctx.all); partial {
+			msg = fmt.Sprintf("no baseline recorded for this identity (%s); registered the %d check(s) `--only %s` selected. A partial record is never used as a base (S25.5): re-run `faust delta` without --only to record all %d declared check(s)",
+				ctx.identity.Short(), len(records), ctx.only, len(ctx.all))
+		}
 		return writeDeltaResult(f, data, ctx.warnings, 3, msg, stdout)
 	}
 
-	if head == nil {
-		// The head run has not been measured for this identity yet; it must
-		// run, so it needs the grant (S21) and it is recorded so a repeat
-		// replays instead of executing.
-		if len(ctx.checks) == 0 {
-			// Nothing declared: classify against the base declarations (they
-			// may have been removed since), which is all truth allows.
-			return classifyAndWrite(f, ctx, data, base, baseline.Entry{Identity: ctx.identity}, stdout)
-		}
-		if code := checkExecutionGrants(f, "delta", ctx, stdout); code != 0 {
-			return code
-		}
-		records := baseline.Measure(ctx.checks)
-		entry := baseline.Entry{
-			Identity:   ctx.identity,
-			RecordedAt: time.Now().UTC().Format(time.RFC3339),
-			Checks:     records,
-		}
-		if _, err := ctx.store.Put(entry); err != nil {
-			return attributionStateFailure(f, "delta", err, stdout)
-		}
-		head = &entry
-	} else {
-		data.Replayed = true
+	// The head run has not been measured for this identity yet; it must run, so
+	// it needs the grant (S21) and it is recorded so a repeat replays instead of
+	// executing.
+	if code := checkExecutionGrants(f, "delta", ctx, stdout); code != 0 {
+		return code
+	}
+	records := baseline.Measure(ctx.checks)
+	ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.checks, records, false)...)
+	entry := baseline.Entry{
+		Identity:   ctx.identity,
+		RecordedAt: time.Now().UTC().Format(time.RFC3339),
+		Checks:     records,
+	}
+	if _, err := ctx.store.Put(entry); err != nil {
+		return attributionStateFailure(f, "delta", err, stdout)
 	}
 
-	return classifyAndWrite(f, ctx, data, base, *head, stdout)
+	return classifyAndWrite(f, ctx, data, base, entry, stdout)
 }
 
-// classifyAndWrite runs the S18 classification and maps it to the exit code
-// (S19: anything not measured or not clean is 4).
+// classifyAndWrite runs the S18 classification over every declared check and
+// maps it to the exit code. Two rules decide the code (S25.1/S25.2):
+//
+//   - exit 0 only when every declared check is a head pass measured in this
+//     run, so a check that --only left unmeasured is not_measured and 4;
+//   - a replay is never a green: exit 4, because nothing was measured now.
 func classifyAndWrite(f flags, ctx *attributionCtx, data deltaData, base *baseline.Entry, head baseline.Entry, stdout io.Writer) int {
 	baseIdentity := base.Identity
 	data.BaseIdentity = &baseIdentity
 
-	verdicts := baseline.Classify(ctx.checks, *base, head)
+	selected := make(map[string]struct{}, len(ctx.checks))
+	for _, c := range ctx.checks {
+		selected[c.Name] = struct{}{}
+	}
+
+	// The recorded side's truncation is reported too: its digest covers only
+	// the bytes that were kept (S25.6).
+	ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.all, base.Checks, true)...)
+
+	verdicts := baseline.Classify(ctx.all, *base, head)
 	code := 0
+	unclean := 0
 	for _, v := range verdicts {
 		entry := deltaCheckData{
 			Name: v.Name, Cmd: v.Cmd,
@@ -388,67 +494,76 @@ func classifyAndWrite(f flags, ctx *attributionCtx, data deltaData, base *baseli
 			entry.BaseStatus = v.Base.Status
 			entry.BaseExitCode = v.Base.ExitCode
 			entry.BaseDigest = v.Base.OutputDigest
+			entry.BaseTruncated = v.Base.Truncated
 		}
 		if v.Head != nil {
 			entry.HeadStatus = v.Head.Status
 			entry.HeadExitCode = v.Head.ExitCode
 			entry.HeadDigest = v.Head.OutputDigest
+			entry.HeadTruncated = v.Head.Truncated
+		}
+		if _, ok := selected[v.Name]; !ok {
+			// S25.1: --only narrowed what this run measured. The declared check
+			// is reported, never green, and the reason is the filter.
+			entry.Detail = fmt.Sprintf("not measured: excluded by --only %q", ctx.only)
 		}
 		data.Checks = append(data.Checks, entry)
 		data.Counts[v.Attribution]++
 
-		// Requirement 4 / S18: a check that was not measured in head is never
-		// newly_failing and never green; Classify already guarantees it, and
-		// the exit code follows the verdict.
-		if baseline.Failing(v.Attribution) {
-			code = 4
-		}
-		if v.Head != nil && v.Head.Status == baseline.StatusFailed {
-			code = 4
+		if !baseline.Clean(v.Attribution) {
+			unclean++
 		}
 	}
 
 	msg := ""
-	if code != 0 {
-		msg = fmt.Sprintf("%d of %d declared check(s) are not clean against the recorded baseline", failingCount(data.Counts), len(data.Checks))
+	if unclean > 0 {
+		code = 4
+		msg = fmt.Sprintf("%d of %d declared check(s) were not measured here and passing against the recorded baseline",
+			unclean, len(verdicts))
+	}
+	if data.Replayed {
+		// S25.2: the record may be stale with respect to anything the identity
+		// does not hash (a gitignored file a check reads), so a replay is never
+		// reported as a green.
+		code = 4
+		msg = fmt.Sprintf("nothing was measured now: this is the run recorded for %s. Run `faust delta --remeasure` to measure it again",
+			ctx.identity.Short())
 	}
 	return writeDeltaResult(f, data, ctx.warnings, code, msg, stdout)
-}
-
-func failingCount(counts map[string]int) int {
-	total := 0
-	for attribution, n := range counts {
-		if baseline.Failing(attribution) {
-			total += n
-		}
-	}
-	return total
 }
 
 // ── the grant gate (S21) ──────────────────────────────────────────────────
 
 // checkExecutionGrants refuses to run anything declared before the machine has
-// granted what the manifest declares, exactly the way `up` gates a service:
-// the resolved capability fingerprints are compared against the grant store,
-// and the message names the existing command that grants them.
+// granted the one capability that decides what would execute: the resolved
+// declared check set (S24), whose fingerprint is compared against the grant
+// store exactly the way `up` gates a service.
 //
-// The declared check set is one of those capabilities, always (S24): a previous
-// reading of S21 required a grant only in repositories that declared some other
-// capability, which left a cloned faust.yml free to execute its `commands.*`
-// and `verification.checks[]` with no consent at all. Now a check set cannot be
-// resolved without yielding `checks/declared`, so any run that would execute a
-// check needs that fingerprint in the grant store. Fingerprints are hashes of
+// It asks about that capability and no other (S25.3): the repository's
+// services, MCP servers and skills are somebody else's gate, and running the
+// tests is no reason to make a human grant a server. A previous reading
+// required every declared capability, which turned `faust delta` on a repo with
+// an MCP entry into pressure to grant that entry. A repository that declares
+// checks and nothing else still needs this grant: a cloned faust.yml must not
+// be able to execute arbitrary shell with no consent. Fingerprints are hashes of
 // the resolved set, so changing one byte of one check yields a different
 // fingerprint and therefore exit 5 with nothing executed until a human grants
 // again.
 func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout io.Writer) int {
-	caps := suite.Resolve(ctx.m, ctx.repoRoot)
-	if len(caps) == 0 {
-		// Unreachable on a path that executes: a non-empty check set always
-		// resolves the checks/declared capability. Kept as a safety net for a
-		// manifest that declares neither checks nor anything else.
+	var checkSet *suite.Capability
+	for _, cap := range suite.Resolve(ctx.m, ctx.repoRoot) {
+		if cap.ID == baseline.CheckSetID {
+			checkSet = &cap
+			break
+		}
+	}
+	if checkSet == nil {
+		// Unreachable on a path that executes: a non-empty declared check set
+		// always resolves checks/declared. Kept as a safety net for a manifest
+		// that declares no checks at all.
 		return 0
 	}
+
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
 		var modeErr *grant.ErrGrantsMode
@@ -469,23 +584,12 @@ func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout i
 		// Any other load problem (missing file included) means no grants.
 	}
 
-	var ungranted []string
-	for _, cap := range caps {
-		if store.IsGranted(cap.Fingerprint) {
-			continue
-		}
-		label := cap.ID + " (" + cap.Fingerprint
-		if cap.ID == baseline.CheckSetID {
-			label += fmt.Sprintf(", the declared check set: %d command(s) this run would execute", len(ctx.checks))
-		}
-		ungranted = append(ungranted, label+")")
-	}
-	if len(ungranted) == 0 {
+	if store.IsGranted(checkSet.Fingerprint) {
 		return 0
 	}
 
-	msg := fmt.Sprintf("nothing was executed: %d declared check(s) would run commands, but these declared capabilities of this repository are not granted: %s; run `faust grant --all` to grant them",
-		len(ctx.checks), strings.Join(ungranted, ", "))
+	msg := fmt.Sprintf("nothing was executed: %d declared check(s) would run commands, but the declared check set is not granted: %s (%s, the %d command(s) faust.yml declares); run `faust grant --all` to grant it",
+		len(ctx.checks), checkSet.ID, checkSet.Fingerprint, len(ctx.all))
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmdName, OK: false,
@@ -495,14 +599,13 @@ func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout i
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     strPtr("faust grant --all"),
-				Description: "grant the declared capabilities of this repository, then re-run " + cmdName,
+				Description: "grant the declared check set of this repository, then re-run " + cmdName,
 			}},
 		})
 		return 5
 	}
-	fmt.Fprintf(stdout, "%s: capability_not_granted: nothing was executed: %d declared check(s) would run commands, but these declared capabilities of this repository are not granted: %s\n",
-		cmdName, len(ctx.checks), strings.Join(ungranted, ", "))
-	fmt.Fprintf(stdout, "run `faust grant --all` once to grant them, then re-run `faust %s`\n", cmdName)
+	fmt.Fprintf(stdout, "%s: capability_not_granted: %s\n", cmdName, msg)
+	fmt.Fprintf(stdout, "run `faust grant --all` once to grant it, then re-run `faust %s`\n", cmdName)
 	return 5
 }
 
@@ -577,7 +680,7 @@ func writeBaselineResult(f flags, data baselineData, warnings []string, code int
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "baseline", OK: code == 0,
 			Data: data, Warnings: nonNil(warnings), Error: envErr,
-			Meta: Meta{ExitCode: code}, Next: baselineNext(code),
+			Meta: Meta{ExitCode: code}, Next: []NextEntry{},
 		})
 		return code
 	}
@@ -592,6 +695,11 @@ func writeBaselineResult(f flags, data baselineData, warnings []string, code int
 			continue
 		}
 		fmt.Fprintf(stdout, "warning: %s\n", w)
+	}
+	// One last line says which of the two happened — measured now, or replayed
+	// from the record (S25.2). A dry run prints only its plan.
+	if msg != "" {
+		fmt.Fprintln(stdout, "baseline: "+msg)
 	}
 	return code
 }
@@ -622,7 +730,7 @@ func writeDeltaResult(f flags, data deltaData, warnings []string, code int, msg 
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "delta", OK: code == 0,
 			Data: data, Warnings: nonNil(warnings), Error: envErr,
-			Meta: Meta{ExitCode: code}, Next: deltaNext(code),
+			Meta: Meta{ExitCode: code}, Next: deltaNext(code, data.Replayed),
 		})
 		return code
 	}
@@ -633,10 +741,11 @@ func writeDeltaResult(f flags, data deltaData, warnings []string, code int, msg 
 		fmt.Fprintln(stdout, "delta: "+warnings[len(warnings)-1])
 	}
 	// Text mode stays one short line per check (S14): the exit code carries the
-	// verdict and the per-check line names the attribution. The one exception is
-	// the registration result (exit 3), which is not a per-check verdict and must
-	// name the command to repeat (S19).
-	if code == 3 && msg != "" {
+	// verdict and the per-check line names the attribution. Two outcomes are not
+	// per-check verdicts and must say themselves: the registration (exit 3),
+	// which names the command to repeat, and the replay (exit 4), which says
+	// nothing was measured now and names `--remeasure`.
+	if (code == 3 || data.Replayed) && msg != "" {
 		fmt.Fprintln(stdout, msg)
 	}
 	return code
@@ -663,6 +772,8 @@ func deltaCheckLine(c deltaCheckData) string {
 		return fmt.Sprintf("%s: still_failing_same_output (exit %d, unchanged output)", c.Name, c.HeadExitCode)
 	case baseline.StillFailingChangedOutput:
 		return fmt.Sprintf("%s: still_failing_changed_output (exit %d, output changed)", c.Name, c.HeadExitCode)
+	case baseline.StillFailingOutputTruncated:
+		return fmt.Sprintf("%s: still_failing_output_truncated (exit %d, the captured output was cut at the cap)", c.Name, c.HeadExitCode)
 	case baseline.Fixed:
 		return fmt.Sprintf("%s: fixed (base exit %d, head passes)", c.Name, c.BaseExitCode)
 	case baseline.NotMeasured:
@@ -688,19 +799,21 @@ func orNotMeasured(status string) string {
 	return status
 }
 
-func baselineNext(code int) []NextEntry {
-	switch code {
-	case 4:
-		return []NextEntry{{
-			By:          "agent",
-			Command:     strPtr("faust baseline --json"),
-			Description: "the failed run is recorded; re-run baseline once the checks pass to record a green baseline",
-		}}
-	}
+// baselineNext has no follow-up: baseline's contract is "there is a base", so
+// a recorded or replayed identity is exit 0 and there is nothing to fix (S25.2).
+// The failure envelopes (incomparable, unreadable state) build their own.
+func baselineNext() []NextEntry {
 	return []NextEntry{}
 }
 
-func deltaNext(code int) []NextEntry {
+func deltaNext(code int, replayed bool) []NextEntry {
+	if replayed {
+		return []NextEntry{{
+			By:          "agent",
+			Command:     strPtr("faust delta --remeasure"),
+			Description: "nothing was measured now: --remeasure executes the declared checks again instead of replaying the record",
+		}}
+	}
 	switch code {
 	case 3:
 		return []NextEntry{{
@@ -740,6 +853,7 @@ func baselineChecksFromRecords(checks []baseline.Check, records []baseline.Check
 			d.Status = r.Status
 			d.ExitCode = r.ExitCode
 			d.OutputDigest = r.OutputDigest
+			d.OutputTruncated = r.Truncated
 			d.DurationMS = r.DurationMS
 			d.Detail = r.Detail
 			d.Measured = r.Measured()
@@ -749,37 +863,94 @@ func baselineChecksFromRecords(checks []baseline.Check, records []baseline.Check
 	return out
 }
 
-// deltaChecksRegistered renders the run that just became the baseline: there
-// is nothing to compare against yet, so every check reports what it measured.
-func deltaChecksRegistered(checks []baseline.Check, records []baseline.CheckRecord) []deltaCheckData {
+// deltaChecksRegistered renders the run that just became the baseline: there is
+// nothing to compare against yet, so every check reports what it measured, no
+// entry carries an attribution, and the ones `--only` left out say so (S25.9).
+func deltaChecksRegistered(declared, measured []baseline.Check, records []baseline.CheckRecord, only string) []deltaCheckData {
 	byName := make(map[string]baseline.CheckRecord, len(records))
 	for _, r := range records {
 		byName[r.Name] = r
 	}
-	out := make([]deltaCheckData, 0, len(checks))
-	for _, c := range checks {
+	selected := make(map[string]struct{}, len(measured))
+	for _, c := range measured {
+		selected[c.Name] = struct{}{}
+	}
+	out := make([]deltaCheckData, 0, len(declared))
+	for _, c := range declared {
 		d := deltaCheckData{Name: c.Name, Cmd: c.Cmd,
-			Measured: false, BaseExitCode: -1, HeadExitCode: -1}
+			Measured: false, BaseExitCode: -1, HeadExitCode: -1,
+			Detail: "nothing was compared: this run registered the base"}
+		if _, ok := selected[c.Name]; !ok {
+			d.Detail = fmt.Sprintf("not measured: excluded by --only %q", only)
+			out = append(out, d)
+			continue
+		}
 		if r, ok := byName[c.Name]; ok {
 			d.HeadStatus = r.Status
 			d.HeadExitCode = r.ExitCode
 			d.HeadDigest = r.OutputDigest
+			d.HeadTruncated = r.Truncated
 			d.Measured = r.Measured()
-			d.Detail = r.Detail
+			d.Detail = mergeDetail("nothing was compared: this run registered the base", r.Detail)
 		}
 		out = append(out, d)
 	}
 	return out
 }
 
-// baselineVerdict maps the measured statuses to the S19 exit code: 0 only when
-// every declared check was measured and passed.
+// baselineVerdict maps the recorded statuses to baseline's exit code (S25.2).
+//
+// A measured failure is not a reason to fail: the record exists and says what
+// failed, which is exactly what a later delta needs to attribute against. What
+// cannot be a base is a hole — a declared check that was not measured (timeout,
+// spawn error, escaping cwd) leaves no record of what it did, and nothing
+// unmeasured is ever green (S14). So: 0 when every declared check has a
+// measured record, 4 when any of them does not.
 func baselineVerdict(data *baselineData) (int, string) {
-	if data.Failed > 0 || data.NotMeasured > 0 {
-		return 4, fmt.Sprintf("%d of %d declared check(s) failed or could not be measured",
-			data.Failed+data.NotMeasured, len(data.Checks))
+	if data.NotMeasured > 0 {
+		return 4, fmt.Sprintf("%d of %d declared check(s) could not be measured, so this identity has no base for them",
+			data.NotMeasured, len(data.Checks))
 	}
 	return 0, ""
+}
+
+// mergeDetail keeps a not_measured run's own reason next to the reason there is
+// no attribution here.
+func mergeDetail(nothingCompared, measured string) string {
+	if measured == "" {
+		return nothingCompared
+	}
+	return nothingCompared + "; " + measured
+}
+
+// partialRecordWarning explains why a `--only` record does not reproduce
+// (S25.5): its missing checks would silently become "unknown".
+func partialRecordWarning(entry *baseline.Entry, declared int, cmdName string) string {
+	return fmt.Sprintf("the record for this identity measured %d of the %d declared check(s) (a --only record), so it is not replayed and is never used as a base; `faust %s` measured the declared set again",
+		len(entry.Checks), declared, cmdName)
+}
+
+// truncationWarnings reports every check whose captured output was cut at the
+// cap (S25.6). Silence here would be a lie of omission: the digest covers only
+// the bytes that were kept, so two different outputs can digest identically.
+func truncationWarnings(checks []baseline.Check, records []baseline.CheckRecord, recorded bool) []string {
+	capOf := make(map[string]int, len(checks))
+	for _, c := range checks {
+		capOf[c.Name] = c.MaxOutputBytes
+	}
+	var out []string
+	for _, r := range records {
+		if !r.Truncated {
+			continue
+		}
+		if recorded {
+			out = append(out, fmt.Sprintf("%s: the recorded run's output was truncated at the cap, so its digest covers only the bytes that were kept", r.Name))
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s: the captured output exceeded max_output_bytes (%d) and was truncated, so its digest covers only the bytes that were kept",
+			r.Name, capOf[r.Name]))
+	}
+	return out
 }
 
 func countBaseline(data *baselineData) {

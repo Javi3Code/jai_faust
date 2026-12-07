@@ -671,7 +671,7 @@ func TestStoreResolveBasePrefersTheCleanMeasurement(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	base := st.ResolveBase(dirtyB)
+	base := st.ResolveBase(dirtyB, nil)
 	if base == nil || !base.Identity.Equal(clean) {
 		t.Fatalf("ResolveBase = %+v, want the clean measurement of the same commit", base)
 	}
@@ -686,17 +686,134 @@ func TestStoreResolveBasePrefersTheCleanMeasurement(t *testing.T) {
 	if _, err := onlyDirty.Put(entryOf(dirtyA)); err != nil {
 		t.Fatal(err)
 	}
-	base = onlyDirty.ResolveBase(dirtyB)
+	base = onlyDirty.ResolveBase(dirtyB, nil)
 	if base == nil || !base.Identity.Equal(dirtyA) {
 		t.Fatalf("ResolveBase fallback = %+v, want the dirty measurement %+v", base, dirtyA)
 	}
 	// The current identity is never its own base through the fallback.
-	if base := onlyDirty.ResolveBase(dirtyA); base != nil && base.Identity.Equal(dirtyA) {
+	if base := onlyDirty.ResolveBase(dirtyA, nil); base != nil && base.Identity.Equal(dirtyA) {
 		t.Fatalf("ResolveBase returned the current identity as its own base: %+v", base)
 	}
 	// A different commit is never a base for attribution.
 	other := Identity{Sha: strings.Repeat("c", 40), TreeHash: strings.Repeat("d", 40), DiffHash: "sha256:ff", Dirty: true}
-	if base := onlyDirty.ResolveBase(other); base != nil && !base.Identity.Equal(dirtyA) {
+	if base := onlyDirty.ResolveBase(other, nil); base != nil && !base.Identity.Equal(dirtyA) {
 		t.Fatalf("ResolveBase crossed commits: %+v", base)
+	}
+}
+
+// ── S25.5: only a record covering the declared set reproduces ────────────
+
+func TestEntryCoversTheDeclaredSet(t *testing.T) {
+	declared := []Check{{Name: "a"}, {Name: "b"}}
+	partial := entryOf(ident(1), rec("a", "c", StatusPassed, "sha256:1", 0))
+	if partial.Covers(declared) {
+		t.Fatal("a record measuring 1 of 2 declared checks reported full coverage")
+	}
+	full := entryOf(ident(2),
+		rec("a", "c", StatusPassed, "sha256:1", 0),
+		rec("b", "c", StatusPassed, "sha256:1", 0))
+	if !full.Covers(declared) {
+		t.Fatal("a record measuring every declared check reported partial coverage")
+	}
+	if !entryOf(ident(3)).Covers(nil) {
+		t.Fatal("a declared set of no checks must be covered vacuously")
+	}
+}
+
+func TestResolveBaseNeverUsesAPartialEntry(t *testing.T) {
+	state := t.TempDir()
+	st, _, err := Open(state, "/repo/root", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean := ident(0)
+	clean.DiffHash = ""
+	clean.Dirty = false
+	if _, err := st.Put(entryOf(clean, rec("a", "c", StatusPassed, "sha256:1", 0))); err != nil {
+		t.Fatal(err)
+	}
+	declared := []Check{{Name: "a"}, {Name: "b"}}
+	if base := st.ResolveBase(ident(1), declared); base != nil {
+		t.Fatalf("ResolveBase returned a partial record as a base: %+v", base)
+	}
+	full := entryOf(clean,
+		rec("a", "c", StatusPassed, "sha256:1", 0),
+		rec("b", "c", StatusPassed, "sha256:1", 0))
+	if _, err := st.Put(full); err != nil {
+		t.Fatal(err)
+	}
+	base := st.ResolveBase(ident(1), declared)
+	if base == nil || !base.Identity.Equal(clean) {
+		t.Fatalf("ResolveBase = %+v, want the complete clean measurement", base)
+	}
+}
+
+// ── S25.6: truncation is measured, reported and never "same output" ──────
+
+func TestRunReportsTruncation(t *testing.T) {
+	dir := t.TempDir()
+	capped := Run(Check{Name: "chatty", Cmd: "printf 'xb%.0s' $(seq 1 2000)", Cwd: dir,
+		TimeoutS: 10, MaxOutputBytes: 1024})
+	if !capped.Truncated {
+		t.Fatalf("a run over the cap did not report truncation: %+v", capped)
+	}
+	if capped.OutputDigest == "" {
+		t.Fatal("a truncated run must keep the digest of what it captured")
+	}
+	small := Run(Check{Name: "quiet", Cmd: "echo hi", Cwd: dir, TimeoutS: 10, MaxOutputBytes: 1024})
+	if small.Truncated {
+		t.Fatalf("a run inside the cap reported truncation: %+v", small)
+	}
+}
+
+func TestClassifyTruncatedOutputIsNeverSameOutput(t *testing.T) {
+	id := Identity{Sha: strings.Repeat("a", 40), TreeHash: strings.Repeat("b", 40)}
+	truncatedBase := rec("c", "cmd", StatusFailed, "sha256:same", 1)
+	truncatedBase.Truncated = true
+	truncatedHead := rec("c", "cmd", StatusFailed, "sha256:same", 1)
+	truncatedHead.Truncated = true
+
+	verdicts := Classify([]Check{{Name: "c", Cmd: "cmd"}},
+		entryOf(id, truncatedBase), entryOf(id, truncatedHead))
+	if len(verdicts) != 1 {
+		t.Fatalf("verdicts = %+v", verdicts)
+	}
+	v := verdicts[0]
+	if v.Attribution != StillFailingOutputTruncated {
+		t.Fatalf("attribution = %q, want %q: equal digests over cut output prove nothing", v.Attribution, StillFailingOutputTruncated)
+	}
+	if v.Attribution == Passed || v.Attribution == StillFailingSameOutput {
+		t.Fatalf("truncated output classified as %q", v.Attribution)
+	}
+
+	// Truncation on either side is enough.
+	verdicts = Classify([]Check{{Name: "c", Cmd: "cmd"}},
+		entryOf(id, rec("c", "cmd", StatusFailed, "sha256:same", 1)), entryOf(id, truncatedHead))
+	if verdicts[0].Attribution != StillFailingOutputTruncated {
+		t.Fatalf("head-only truncation = %q, want %q", verdicts[0].Attribution, StillFailingOutputTruncated)
+	}
+
+	// Without truncation the digest comparison keeps working.
+	verdicts = Classify([]Check{{Name: "c", Cmd: "cmd"}},
+		entryOf(id, rec("c", "cmd", StatusFailed, "sha256:same", 1)),
+		entryOf(id, rec("c", "cmd", StatusFailed, "sha256:same", 1)))
+	if verdicts[0].Attribution != StillFailingSameOutput {
+		t.Fatalf("untruncated equal digests = %q, want %q", verdicts[0].Attribution, StillFailingSameOutput)
+	}
+}
+
+// ── S25.1: only a head pass is clean enough for exit 0 ────────────────────
+
+func TestCleanIsOnlyAHeadPass(t *testing.T) {
+	for _, a := range []string{Passed, Fixed} {
+		if !Clean(a) {
+			t.Fatalf("%q must be clean: the head run passed", a)
+		}
+	}
+	for _, a := range []string{NewlyFailing, StillFailingSameOutput, StillFailingChangedOutput,
+		StillFailingOutputTruncated, NotMeasured, Incomparable} {
+		if Clean(a) {
+			t.Fatalf("%q must never be clean: delta may not exit 0 on it", a)
+		}
 	}
 }

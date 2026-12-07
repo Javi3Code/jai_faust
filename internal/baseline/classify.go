@@ -1,13 +1,14 @@
 package baseline
 
-// Classification (S18). Exactly this vocabulary, and no other:
+// Classification (S18, S25.6). Exactly this vocabulary, and no other:
 //
-//	newly_failing               the base run passed and the head run fails
-//	still_failing_same_output   both failed, same output digest
-//	still_failing_changed_output both failed, different output digest
-//	fixed                       the base run failed and the head run passes
-//	not_measured                not executed, timed out or never started
-//	incomparable                the two runs cannot be compared at all
+//	newly_failing                  the base run passed and the head run fails
+//	still_failing_same_output      both failed, same output digest
+//	still_failing_changed_output   both failed, different output digest
+//	still_failing_output_truncated both failed, the captured output was cut
+//	fixed                          the base run failed and the head run passes
+//	not_measured                   not executed, timed out or never started
+//	incomparable                   the two runs cannot be compared at all
 //
 // Plus "passed" for the green case, which the S18 list does not name because
 // it classifies failures and non-measurements; a green check still needs a
@@ -17,6 +18,12 @@ package baseline
 //   - newly_failing is only reachable when the base run's status is passed;
 //   - a check that was not measured in head comes out not_measured, never
 //     newly_failing and never green.
+//
+// Truncation is a third (S25.6): the digest covers only the bytes that were
+// kept, so two failed runs whose digests match cannot be called
+// still_failing_same_output when either side was truncated. That case is
+// still_failing_output_truncated, which is not clean either: equal digests over
+// cut output prove nothing about the tail that changed.
 
 import "fmt"
 
@@ -30,6 +37,10 @@ const (
 	StillFailingSameOutput = "still_failing_same_output"
 	// StillFailingChangedOutput: both runs failed with different digests.
 	StillFailingChangedOutput = "still_failing_changed_output"
+	// StillFailingOutputTruncated: both runs failed and at least one of them
+	// had its captured output cut at the cap, so equal digests cannot prove
+	// the output is unchanged. Never clean (S25.6).
+	StillFailingOutputTruncated = "still_failing_output_truncated"
 	// Fixed: the base run failed, the head run passes.
 	Fixed = "fixed"
 	// NotMeasured: not executed, timed out, or never started. Never green.
@@ -39,15 +50,12 @@ const (
 	Incomparable = "incomparable"
 )
 
-// Failures lists the attributions that are not clean: the caller maps them to
-// exit 4 (S19: 4 covers a failing check, an unmeasured check and an
-// incomparable attribution; the JSON carries the discriminator).
-func Failing(attribution string) bool {
-	switch attribution {
-	case NewlyFailing, StillFailingSameOutput, StillFailingChangedOutput, NotMeasured, Incomparable:
-		return true
-	}
-	return false
+// Clean reports whether an attribution is a head pass measured in this run: the
+// only thing a delta may exit 0 on (S25.1). `passed` and `fixed` qualify;
+// everything else — a failure, an unmeasured check, an incomparable pair, or
+// equal digests over truncated output — does not.
+func Clean(attribution string) bool {
+	return attribution == Passed || attribution == Fixed
 }
 
 // Verdict is one check's attribution.
@@ -106,6 +114,12 @@ func Classify(checks []Check, base, head Entry) []Verdict {
 			v.Attribution = NewlyFailing
 		case b.Status == StatusFailed && h.Status == StatusPassed:
 			v.Attribution = Fixed
+		case b.Truncated || h.Truncated:
+			// S25.6: the digests only cover the bytes that were kept, so equal
+			// digests over cut output cannot prove the output is unchanged.
+			v.Attribution = StillFailingOutputTruncated
+			v.Detail = "the captured output was truncated on " + truncatedSide(b.Truncated, h.Truncated) +
+				", so equal output digests cannot prove the output is unchanged"
 		case b.OutputDigest == h.OutputDigest:
 			v.Attribution = StillFailingSameOutput
 		default:
@@ -152,4 +166,16 @@ func detailSuffix(detail string) string {
 		return ""
 	}
 	return ": " + detail
+}
+
+// truncatedSide names which of the two compared runs had its output cut.
+func truncatedSide(base, head bool) string {
+	switch {
+	case base && head:
+		return "both sides"
+	case base:
+		return "the base run"
+	default:
+		return "the head run"
+	}
 }

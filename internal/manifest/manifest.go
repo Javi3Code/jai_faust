@@ -70,8 +70,10 @@ type Dependencies struct {
 
 // Verification declares lightweight state-check commands that assert the
 // repo/task state independently (T40/S11).
-// faust does NOT execute these — reads never execute (invariant 9);
-// execution belongs to the consumer/harness.
+// faust reads them without executing them, and the only commands that do run
+// them are `faust baseline` and `faust delta`, behind a grant of the resolved
+// check set (`checks/declared`, SPEC §5.1): reading stays execution-free
+// (invariant 9), execution is a granted act.
 type Verification struct {
 	Checks []string `yaml:"checks,omitempty"`
 }
