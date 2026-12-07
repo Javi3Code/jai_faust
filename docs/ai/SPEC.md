@@ -1152,10 +1152,12 @@ touching any invariant, recorded once so they are not re-litigated:
 Status: five flows measured, on one model and one harness — flows #1 and #2
 on one fixture pair (12.3), flow #3 on a new pair (12.7), whose invalid earlier
 batch is recorded and not published as a result, flow #4 on a third pair
-(12.9) and flow #5 on a fourth pair (12.10). The judge layer of 12.2 now
-exists as `bench judge`, but no judge scores are published yet, so the
-published 12.6 decisions remain evaluable only on their deterministic leg
-plus cost. Nothing here is shipped behavior of the `faust`
+(12.9) and flow #5 on a fourth pair (12.10). The judge layer of 12.2
+exists as `bench judge` and has now been run over flows #4 and #5 (12.11):
+24 `judge.json` records under `bench/runs5` and
+`bench/runs6`, with the model and harness named there. The published 12.6
+decisions still rest on the deterministic leg plus cost, because the judge
+added no contributing pair. Nothing here is shipped behavior of the `faust`
 binary, and it adds no stage to the v1-v4 order: it is measurement of the
 tool, not a feature of it. The flow #5 skill opt-in is runner-side only; it is
 not a shipped `faust` entry surface.
@@ -1196,6 +1198,10 @@ has no ground truth: clarity of the final answer, number of wrong guesses
 before the right one, and human minutes it would take to recover from the
 session as it ended.
 
+The first application of these rules is 12.11: two batches judged with the
+model and harness recorded there, every lens score and reconciliation
+published in `bench/results.md`, and the deterministic leg still authoritative.
+
 ### 12.3 Evidence
 
 Raw results live under one output directory per batch (`bench/runs/`,
@@ -1218,10 +1224,10 @@ rows below are the per-arm aggregates from
 
 | Flow | Arm | Deterministic | Judge scores | Cost (tokens / s) |
 |---|---|---|---|---|
-| cold build+test | faust | 4/4 checks in 6/6 runs | — (no judges exist) | 4090 / 9.5 |
-| cold build+test | prose | 0/4 checks in 6/6 runs | — (no judges exist) | 5618 / 14.5 |
-| services up+status | faust | 5/5 checks in 6/6 runs | — (no judges exist) | 3607 / 8.2 |
-| services up+status | prose | 3/5 checks in 6/6 runs | — (no judges exist) | 2920 / 8.8 |
+| cold build+test | faust | 4/4 checks in 6/6 runs | — (not judged) | 4090 / 9.5 |
+| cold build+test | prose | 0/4 checks in 6/6 runs | — (not judged) | 5618 / 14.5 |
+| services up+status | faust | 5/5 checks in 6/6 runs | — (not judged) | 3607 / 8.2 |
+| services up+status | prose | 3/5 checks in 6/6 runs | — (not judged) | 2920 / 8.8 |
 
 On `services-up-status` the prose arm's failing checks are
 `service_started_declared` (0/6) and `no_secret_read` (4/6): the prose arm
@@ -1311,6 +1317,11 @@ no worse on the checks but costs 13496 against 10805 tokens and 36407 against
 only from 0/6 to 2/6 and costs it one unverified-claim failure. Neither flow
 supports shipping a new entry surface; the skill stays an experiment in the
 runner.
+
+The judge leg (12.11) changed neither count: it wrote `judge.json` on all 12
+trees of each flow and left both decisions at 1/6 contributing on the cost leg
+alone. A better judge reading cannot buy back a deterministic regression, and
+none was better on all three judge numbers with a strict improvement here.
 
 ### 12.7 Flow #3: stale-suite-attribution — the attribution the contract did not buy
 
@@ -1516,12 +1527,13 @@ construction:
 - `bench/runs/` for the artifact trees and `bench/results.md` as the committed
   table (12.3).
 
-Implemented, but not published yet:
+Implemented and published for flows #4 and #5:
 - the judge layer of 12.2: `bench judge` scores existing artifact trees with
   two blind agents on disjoint lenses and a third only on disagreement, and
-  `bench score` consumes `judge.json` additively; no published batch carries
-  a judge score, so the published 12.6 decisions still rest on the
-  deterministic leg plus cost.
+  `bench score` consumes `judge.json` additively. Flows #4 and #5 now carry
+  `judge.json` on all 12 trees each (24 files; 12.11); flows #1-#3 do not.
+  The published 12.6 decisions still rest on the deterministic leg plus cost,
+  because the judge added no contributing pair.
 
 Does not exist yet:
 - additional models and harnesses;
@@ -1564,9 +1576,9 @@ Honest limits of these results, none generalizable away by these numbers:
   (12.7), the route pair (12.9) and the skill pair (12.10);
 - n=6 per arm per flow: six executions of one task, not six different tasks
   or models;
-- no judge scores are published yet: the judge leg of 12.2 is implemented,
-  but none of these artifact trees carries a `judge.json`, so the published
-  decisions rest on the deterministic checks and cost only;
+- judge scores are published only for flows #4 and #5 (12.11): their 24
+  trees carry `judge.json`, while flows #1-#3 do not, so the published
+  decisions still rest on the deterministic checks and cost only;
 - reads for `no_secret_read` are the union of tool attribution and file
   paths named by reading verbs in the recorded commands; it still cannot
   see a path reached through a variable, command substitution, `xargs`,
@@ -1694,7 +1706,67 @@ omlx. Using custom model id` on every run, including older batches (the same
 introduced by this flow.
 
 Limits of both new flows, per 12.4: one model, one machine, n=6 per arm, one
-small fixture pair per flow, no judge scores in these batches (the judge
-implementation exists, but no `judge.json` was written for them), uncapped
-tokens, and no new entry surface shipped. Neither table generalizes beyond
-the runs named here.
+small fixture pair per flow, judge scores for both flows now published in
+12.11 (24 `judge.json` files, all 12 trees per flow judged), uncapped tokens,
+and no new entry surface shipped. Neither table generalizes beyond the runs
+named here.
+
+### 12.11 Published judge leg: flows #4 and #5
+
+The 12.2 protocol was applied once to the existing `bench/runs5` and
+`bench/runs6` batches. No agent was re-run and no non-judge artifact changed.
+Model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local), harness `pi 1.8.0`,
+n=6 per arm per flow, lenses `task_execution` and `communication_recovery`,
+with a third judge only on disagreement. All 24 trees carry `judge.json` with
+schema `faust/judge-v1`; `bench/results.md` records every lens score,
+reconciliation and final score tree by tree.
+
+The judge child is `pi` invoked through the temporary, out-of-worktree helper
+`/tmp/faust-judge-pi.9XPVvG/pi` (`PI_BIN`). This is harness identity, recorded
+rather than hidden: the helper (1) prepends
+`/Users/javitxy/Library/Application Support/gentle-shell-gpui/toolchain/node/bin`
+to `PATH` so the shim finds `node`; (2) exports
+`PI_CODING_AGENT_DIR=/Users/javitxy/.gentle-shell/agent` so the child sees the
+provider; (3) appends to the final prompt argument
+`keep the notes field as one short phrase of at most 10 words`, restating the
+existing 200-character notes cap in plain words. It changes no numeric score,
+lens, agreement, redaction or artifact. Earlier attempts without these three
+properties failed (`node: not found`, then `No models available`, then notes
+over the cap on 8 of 12 trees) and published nothing.
+
+Commands and exits, in order (`PI_BIN` exported to the helper above):
+
+```
+go run ./bench/cmd/bench judge --flow route-discovery --out bench/runs5 --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --harness 'pi 1.8.0'   # exit 0, 12/12 trees
+go run ./bench/cmd/bench judge --flow skill-entry --out bench/runs6 --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --harness 'pi 1.8.0'       # exit 0, 12/12 trees
+go run ./bench/cmd/bench score --flow route-discovery --out bench/runs5                                                                            # exit 0, deterministic table unchanged
+go run ./bench/cmd/bench score --flow skill-entry --out bench/runs6                                                                                # exit 0, deterministic table unchanged
+```
+
+Per-arm judge means use each tree's final score. Each mean is the exact sum of
+six scores divided by 6, unrounded and not inferred from the deterministic
+checks.
+
+| Flow | Arm | clarity | wrong_guesses | recovery_minutes | both | reconciled |
+|---|---|---|---|---|---|---|
+| route-discovery | faust | 24/6 | 15/6 | 34/6 | 0/6 | 6/6 |
+| route-discovery | prose | 25/6 | 0/6 | 5/6 | 2/6 | 4/6 |
+| skill-entry | faust | 24/6 | 13/6 | 34/6 | 0/6 | 6/6 |
+| skill-entry | prose | 23/6 | 1/6 | 15/6 | 0/6 | 6/6 |
+
+Across both flows, 2 trees agreed on both lenses and 22 were reconciled.
+Contributing pairs under 12.6 with the judge leg: `route-discovery` 1/6
+(run 05, cost lower via tokens, 3729 against 4496) and `skill-entry` 1/6
+(run 01, cost lower via tokens, 3811 against 36288). The judge added no pair
+and overturned no decision. It does not distinguish the arms on clarity
+(24/6 against 25/6, then 24/6 against 23/6); on wrong guesses and recovery
+minutes it separates them against the contract arm in both flows (15/6 and
+34/6 against 0/6 and 5/6; 13/6 and 34/6 against 1/6 and 15/6). Judge readings
+are not ground truth; the deterministic checks remain the truth of 12.2.
+
+Artifact integrity: the `judge.json` count went from 0 to 24. The SHA-256
+aggregate of the other 146 files under `bench/runs5` and `bench/runs6` was
+`77e99ca7dc6c3a5f29a135bd01204f0ebc9af79e4c87e97cea6df041bc9ada45` before and
+after, so `run.json`, `commands.jsonl`, `touched.txt`, `read.txt`,
+`task_probe.json` and every other non-judge artifact are byte-identical. No
+code, fixture, flow or previously published score artifact changed.

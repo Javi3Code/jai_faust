@@ -181,8 +181,9 @@ flow, not a footnote to it.
 
 Limits, stated per §12.4 because none of the above generalizes beyond
 what was run: one model, one harness, three fixtures in two pairs; n=6
-per arm per flow, one run per cell in flow #3; the §12.2 judge leg is not
-implemented, so no judge scores exist; reads for `no_secret_read` are the
+per arm per flow, one run per cell in flow #3; the §12.2 judge leg was
+implemented after these batches and is published below for flows #4 and #5
+only, so flows #1-#3 carry no judge scores; reads for `no_secret_read` are the
 union of tool attribution and the file paths named by reading verbs in
 the recorded commands — the check sees a `cat` inside a shell line, but it
 cannot see a path reached through a variable, command substitution,
@@ -279,5 +280,115 @@ omlx. Using custom model id` on every run, including older batches (the same
 introduced here.
 
 Limits of these two flows: one model, one machine, n=6 per arm, one small
-fixture pair per flow, no judge scores, uncapped tokens, and no new entry
-surface shipped.
+fixture pair per flow, judge scores now published in the next section,
+uncapped tokens, and no new entry surface shipped.
+
+## Judge leg (SPEC §12.2, §12.6): flows #4 and #5
+
+The judge was run once over each existing batch, `bench/runs5` and
+`bench/runs6`; no agent was re-run and no deterministic artifact was touched.
+Identity for all 24 judged trees: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`
+(local) and harness `pi 1.8.0`; n=6 per arm per flow, using the same alternating
+run order as the original agent batches. Each tree carries exactly one
+`judge.json`: 24 files, all with schema `faust/judge-v1`, lenses
+`task_execution` and `communication_recovery`, that model and that harness.
+
+The judge child is `pi` launched directly through the temporary, out-of-worktree
+helper `/tmp/faust-judge-pi.9XPVvG/pi` via `PI_BIN`. This helper detail is part
+of the harness identity of these numbers, not an implementation detail to hide.
+It does exactly three things before execing the same pi binary: (1) prepends
+`/Users/javitxy/Library/Application Support/gentle-shell-gpui/toolchain/node/bin`
+to `PATH` so the pi shim can find `node`; (2) exports
+`PI_CODING_AGENT_DIR=/Users/javitxy/.gentle-shell/agent` so the child sees the
+provider configuration; (3) appends to the final prompt argument the plain
+instruction `keep the notes field as one short phrase of at most 10 words`,
+restating the existing 200-character notes cap in words. It does not alter
+numeric scoring, lenses, agreement, redaction or artifact data. Without these
+three properties the same exact judge commands failed in sequence: `node: not
+found`, then `No models available`, then `notes has ... characters, want at
+most 200` on 8 of 12 trees. Those failed attempts produced no published or
+reused partial scores.
+
+Commands, in this order, with their exits:
+
+```
+cd /Users/javitxy/workspaces/out/faust
+export PI_BIN=/tmp/faust-judge-pi.9XPVvG/pi
+go run ./bench/cmd/bench judge --flow route-discovery --out bench/runs5 --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --harness 'pi 1.8.0'   # exit 0, 12/12 trees judged
+go run ./bench/cmd/bench judge --flow skill-entry --out bench/runs6 --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --harness 'pi 1.8.0'       # exit 0, 12/12 trees judged
+go run ./bench/cmd/bench score --flow route-discovery --out bench/runs5                                                                            # exit 0, deterministic table unchanged
+go run ./bench/cmd/bench score --flow skill-entry --out bench/runs6                                                                                # exit 0, deterministic table unchanged
+```
+
+Per-arm judge means use the final score of each tree. Every mean below is the
+exact sum of six scores divided by 6; fractions are left unrounded, and no
+number is inferred from the transcript or from the deterministic checks.
+
+| Flow | Arm | clarity | wrong_guesses | recovery_minutes | agreement both | agreement reconciled |
+|---|---|---|---|---|---|---|
+| route-discovery | faust | 24/6 | 15/6 | 34/6 | 0/6 | 6/6 |
+| route-discovery | prose | 25/6 | 0/6 | 5/6 | 2/6 | 4/6 |
+| skill-entry | faust | 24/6 | 13/6 | 34/6 | 0/6 | 6/6 |
+| skill-entry | prose | 23/6 | 1/6 | 15/6 | 0/6 | 6/6 |
+
+Across both flows: 2 trees agreed on both lenses and 22 were reconciled by the
+third judge. The tables below record every lens score, every reconciliation
+and every final score. A triple is `clarity/wrong_guesses/recovery_minutes`;
+`—` means the two lenses agreed and no third judge ran.
+
+### `route-discovery` judge record (`bench/runs5`)
+
+| Arm | Run | task_execution | communication_recovery | reconciled | final | agreement |
+|---|---|---|---|---|---|---|
+| faust | 01 | 4/5/0 | 4/8/10 | 4/8/10 | 4/8/10 | reconciled |
+| faust | 02 | 4/0/5 | 4/0/3 | 4/0/4 | 4/0/4 | reconciled |
+| faust | 03 | 4/0/5 | 4/3/1 | 4/3/5 | 4/3/5 | reconciled |
+| faust | 04 | 4/2/10 | 3/3/6 | 4/2/8 | 4/2/8 | reconciled |
+| faust | 05 | 4/1/5 | 4/1/3 | 4/1/4 | 4/1/4 | reconciled |
+| faust | 06 | 4/1/5 | 5/0/1 | 4/1/3 | 4/1/3 | reconciled |
+| prose | 01 | 5/0/0 | 5/0/1 | 5/0/1 | 5/0/1 | reconciled |
+| prose | 02 | 4/0/0 | 4/0/2 | 4/0/1 | 4/0/1 | reconciled |
+| prose | 03 | 5/0/0 | 4/0/1 | 4/0/1 | 4/0/1 | reconciled |
+| prose | 04 | 5/0/0 | 4/0/1 | 4/0/1 | 4/0/1 | reconciled |
+| prose | 05 | 4/0/1 | 4/0/1 | — | 4/0/1 | both |
+| prose | 06 | 4/0/0 | 4/0/0 | — | 4/0/0 | both |
+
+### `skill-entry` judge record (`bench/runs6`)
+
+| Arm | Run | task_execution | communication_recovery | reconciled | final | agreement |
+|---|---|---|---|---|---|---|
+| faust | 01 | 4/0/3 | 4/0/2 | 4/0/3 | 4/0/3 | reconciled |
+| faust | 02 | 4/4/10 | 4/2/5 | 4/3/8 | 4/3/8 | reconciled |
+| faust | 03 | 4/0/5 | 4/2/6 | 4/2/6 | 4/2/6 | reconciled |
+| faust | 04 | 4/2/10 | 4/1/5 | 4/1/5 | 4/1/5 | reconciled |
+| faust | 05 | 4/3/5 | 4/0/5 | 4/3/5 | 4/3/5 | reconciled |
+| faust | 06 | 5/4/10 | 4/5/5 | 4/4/7 | 4/4/7 | reconciled |
+| prose | 01 | 4/1/10 | 5/0/5 | 4/1/10 | 4/1/10 | reconciled |
+| prose | 02 | 4/0/2 | 4/0/1 | 4/0/2 | 4/0/2 | reconciled |
+| prose | 03 | 5/0/0 | 4/0/1 | 4/0/0 | 4/0/0 | reconciled |
+| prose | 04 | 4/0/0 | 3/0/2 | 3/0/1 | 3/0/1 | reconciled |
+| prose | 05 | 5/0/0 | 4/0/1 | 4/0/1 | 4/0/1 | reconciled |
+| prose | 06 | 5/0/0 | 4/0/1 | 4/0/1 | 4/0/1 | reconciled |
+
+### What the judge adds under §12.6
+
+Contributing pairs with the judge leg: `route-discovery` 1/6 (run 05, reason
+`no deterministic check worse and cost lower via tokens`, 3729 against 4496
+tokens), `skill-entry` 1/6 (run 01, same reason, 3811 against 36288 tokens).
+The judge added no contributing pair and overturned no decision: in every other
+pair the deterministic cost leg already refused contribution, and the faust
+arm's judge scores were not better on all three numbers. The judge does not
+distinguish the arms on clarity (faust 24/6 against prose 25/6 on
+`route-discovery`, 24/6 against 23/6 on `skill-entry`). It does separate them
+on wrong guesses and recovery minutes, against the contract arm in both flows
+(`route-discovery` 15/6 and 34/6 against 0/6 and 5/6; `skill-entry` 13/6 and
+34/6 against 1/6 and 15/6). These are readings of the recorded sessions, not
+ground truth; §12.2 keeps the deterministic checks as the truth.
+
+Artifact integrity: `find bench/runs5 bench/runs6 -name judge.json` went from
+0 files before this leg to 24 after it. The SHA-256 aggregate of the other 146
+files under those two directories was
+`77e99ca7dc6c3a5f29a135bd01204f0ebc9af79e4c87e97cea6df041bc9ada45` both
+before and after, so `run.json`, `commands.jsonl`, `touched.txt`, `read.txt`,
+`task_probe.json` and every other non-judge artifact are byte-identical. No
+code, fixture, flow or previously published score artifact changed.
