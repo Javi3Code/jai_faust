@@ -45,6 +45,10 @@ const wantAgentsBlockGo = `<!-- faust:begin -->
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./...`" + `
+
+Attribution:
+- baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
+- delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
 <!-- faust:end -->
 `
 

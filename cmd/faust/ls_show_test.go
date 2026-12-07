@@ -589,6 +589,10 @@ Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./... -race`" + `
 
+Attribution:
+- baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
+- delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
+
 Denied paths:
 - ` + "`secrets/**`" + `
 <!-- faust:end -->
@@ -605,6 +609,10 @@ const wantAgentsMDWithServices = `<!-- faust:begin -->
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./... -race`" + `
+
+Attribution:
+- baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
+- delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
 
 Services:
 - db: port 5432

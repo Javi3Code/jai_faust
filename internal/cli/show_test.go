@@ -59,6 +59,10 @@ Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./...`" + `
 
+Attribution:
+- baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
+- delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
+
 Services:
 - greeterd: http://127.0.0.1:18321/health
 - db: port 5432
@@ -87,6 +91,10 @@ func TestAgentsMDBlockNoServicesPinned(t *testing.T) {
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./...`" + `
+
+Attribution:
+- baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
+- delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
 
 Denied paths:
 - ` + "`secret/**`" + `
@@ -175,5 +183,104 @@ func TestAgentsMDBlockLogOnlyService(t *testing.T) {
 	}
 	if strings.Contains(got, "ready") {
 		t.Fatalf("log pattern must not leak into the block:\n%s", got)
+	}
+}
+
+// ── T63/S23: the attribution lines ────────────────────────────────────────
+
+// A manifest that declares at least one check names the two attribution
+// commands, one short line each, saying what they answer. The lines are a fact
+// about the commands, never an instruction to the reader: the block is the
+// summary, so it states what each command answers and the agent decides.
+func TestAgentsMDBlockAttributionLines(t *testing.T) {
+	want := `<!-- faust:begin -->
+## faust
+
+` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
+
+Commands:
+- build: ` + "`go build ./...`" + `
+- test: ` + "`go test ./...`" + `
+
+Attribution:
+- baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
+- delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
+
+Denied paths:
+- ` + "`secret/**`" + `
+<!-- faust:end -->
+`
+	got := renderAgentsMDString(testManifest())
+	if got != want {
+		t.Fatalf("block =\n%s\nwant =\n%s", got, want)
+	}
+}
+
+// The attribution lines are conditional on the manifest declaring checks: with
+// no declared check there is nothing to attribute, and the block must stay
+// byte-identical to the version that had no such section. Exact bytes, so a
+// future unconditional line cannot slip in.
+func TestAgentsMDBlockNoChecksPinned(t *testing.T) {
+	m := &manifest.Manifest{
+		Version: 1,
+		Name:    "demo",
+		Short:   "demo",
+		Purpose: "A demo repository.",
+		Path:    ".",
+		Boundaries: &manifest.Boundaries{
+			DenyPaths: []string{"secret/**"},
+		},
+	}
+	want := `<!-- faust:begin -->
+## faust
+
+` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
+
+Denied paths:
+- ` + "`secret/**`" + `
+<!-- faust:end -->
+`
+	got := renderAgentsMDString(m)
+	if got != want {
+		t.Fatalf("no-checks block =\n%s\nwant =\n%s", got, want)
+	}
+	for _, absent := range []string{"Attribution:", "baseline", "delta"} {
+		if strings.Contains(got, absent) {
+			t.Fatalf("a manifest with no checks must not mention %q:\n%s", absent, got)
+		}
+	}
+}
+
+// Both declaration forms count as checks (S16/S24): verification.checks[] alone
+// and commands.* alone each make the attribution lines appear, and only their
+// absence removes them.
+func TestAgentsMDBlockAttributionConditional(t *testing.T) {
+	verificationOnly := &manifest.Manifest{
+		Version: 1, Name: "demo", Short: "demo", Purpose: "A demo repository.", Path: ".",
+		Verification: &manifest.Verification{Checks: []string{"test -f faust.yml"}},
+	}
+	commandsOnly := &manifest.Manifest{
+		Version: 1, Name: "demo", Short: "demo", Purpose: "A demo repository.", Path: ".",
+		Commands: map[string]*manifest.Command{"lint": {Shorthand: "go vet ./..."}},
+	}
+	neither := &manifest.Manifest{
+		Version: 1, Name: "demo", Short: "demo", Purpose: "A demo repository.", Path: ".",
+	}
+	cases := []struct {
+		name string
+		m    *manifest.Manifest
+		want bool
+	}{
+		{"verification.checks[] only", verificationOnly, true},
+		{"commands.* only", commandsOnly, true},
+		{"neither", neither, false},
+	}
+	for _, tc := range cases {
+		got := renderAgentsMDString(tc.m)
+		has := strings.Contains(got, "Attribution:") &&
+			strings.Contains(got, "`faust baseline`") && strings.Contains(got, "`faust delta`")
+		if has != tc.want {
+			t.Fatalf("%s: attribution lines present = %v, want %v:\n%s", tc.name, has, tc.want, got)
+		}
 	}
 }

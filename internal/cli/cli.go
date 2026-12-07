@@ -75,9 +75,9 @@ type flags struct {
 	State    string
 
 	// scan-only flags (rejected by every other command, SPEC §4.3)
-	ScanRoots  []string
-	ScanDepth  int
-	ScanPrune  bool
+	ScanRoots []string
+	ScanDepth int
+	ScanPrune bool
 
 	// init-only flags (rejected by every other command, SPEC §4.3)
 	InitName    string
@@ -106,6 +106,10 @@ type flags struct {
 	RtWatch       string
 	RtServiceName string
 
+	// baseline/delta-only flags (rejected by every other command)
+	BtOnly string // --only <substr>: narrow the declared checks by name or command
+	BtRef  string // --ref <rev>: identity is measured against this commit
+
 	// guard-only flags (rejected by every other command)
 	GuardStage string
 	GuardStdin bool
@@ -113,18 +117,18 @@ type flags struct {
 	GuardHook  string // --hook <git|ci>: print an integration script (read-only)
 
 	// suite-only flags (rejected by every other command)
-	SuiteLock         string // --lock <path> (plan/check/lock/apply)
-	SuiteUpdate       bool   // --update (lock)
-	SuiteYes          bool   // --yes (apply)
-	SuiteRequireGrants bool  // --require-grants (check)
+	SuiteLock          string // --lock <path> (plan/check/lock/apply)
+	SuiteUpdate        bool   // --update (lock)
+	SuiteYes           bool   // --yes (apply)
+	SuiteRequireGrants bool   // --require-grants (check)
 
 	// grant-only flags (rejected by every other command)
-	GrantAllow  []string // --allow <cap> (repeatable)
-	GrantRevoke []string // --revoke <cap> (repeatable)
-	GrantAdd    bool     // --add
-	GrantConfirm bool    // --confirm
-	GrantAll    bool     // --all (grant)
-	GrantList   bool     // --list (grant)
+	GrantAllow   []string // --allow <cap> (repeatable)
+	GrantRevoke  []string // --revoke <cap> (repeatable)
+	GrantAdd     bool     // --add
+	GrantConfirm bool     // --confirm
+	GrantAll     bool     // --all (grant)
+	GrantList    bool     // --list (grant)
 
 	// mcp-only flags (rejected by every other command)
 	McpList  bool // --list (mcp)
@@ -137,6 +141,7 @@ var contractCommands = map[string]bool{
 	"ls": true, "show": true, "init": true, "add": true,
 	"edit": true, "rm": true, "scan": true, "up": true, "down": true,
 	"status": true, "guard": true, "suite": true, "grant": true, "mcp": true,
+	"baseline": true, "delta": true,
 }
 
 const helpText = `faust — the pact between a repo and your agent
@@ -158,6 +163,8 @@ Commands:
   down [service...]            stop running services
   status                       show service status
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
+  baseline                     measure and record every check faust.yml already declares
+  delta                        attribute the current tree against the recorded baseline
   suite plan|apply|check|lock  capability plan/apply/check/lock (v3 expander)
   grant --list|--add|--allow|--revoke|--all  manage machine grants (v4 grant boundary)
   mcp --list|--serve                 list or serve capabilities over MCP (v4)
@@ -229,13 +236,23 @@ Grant flags:
   --all               grant all capabilities
   --revoke <fp>       revoke a grant by fingerprint (repeatable)
 
+Baseline/delta flags:
+  --ref <rev>        measure the identity against this commit instead of HEAD
+                     (nothing is checked out; the base commit and tree of the
+                     identity are the named revision)
+  --only <substr>    narrow the declared checks to those whose name or command
+                     contains <substr>
+
 MCP flags:
   --list   list declared MCP capabilities with granted state (read-only)
   --serve  start an MCP server (stdio transport, resident)
 
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 
-validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime), guard (advisory boundary check, plus the --hook git|ci script generator), suite plan|check|lock|apply (v3 expander), and grant, mcp (v4 grant boundary). Other commands exit 1 (usage).
+validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime), guard (advisory boundary check, plus the --hook git|ci script generator), suite plan|check|lock|apply (v3 expander), and grant, mcp (v4 grant boundary), plus baseline and delta (failure attribution:
+measure the declared checks, record them under (sha, tree_hash, diff_hash, dirty)
+in the state dir, and attribute a later run against that record). Other commands
+exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
@@ -309,6 +326,10 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runDown(f, prog, stdout, stderr, positional)
 	case "status":
 		return runStatus(f, prog, stdout, stderr, positional)
+	case "baseline":
+		return runBaseline(f, prog, stdout, stderr, positional)
+	case "delta":
+		return runDelta(f, prog, stdout, stderr, positional)
 	case "guard":
 		if len(positional) > 1 {
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
@@ -338,7 +359,7 @@ var valueFlagNames = map[string]bool{
 	"--root": true, "--depth": true, "--set": true, "--unset": true,
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
 	"--stage": true, "--lock": true, "--allow": true, "--revoke": true,
-	"--hook": true,
+	"--hook": true, "--ref": true, "--only": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -410,6 +431,8 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	suiteCmd := cmdName == "suite"
 	grantCmd := cmdName == "grant"
 	mcpCmd := cmdName == "mcp"
+	baselineCmd := cmdName == "baseline"
+	deltaCmd := cmdName == "delta"
 	suiteSub := suiteSubcommand(args)
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
@@ -429,6 +452,10 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	}
 	if upCmd || downCmd {
 		valueFlags["--timeout"] = &f.RtTimeoutStr
+	}
+	if baselineCmd || deltaCmd {
+		valueFlags["--ref"] = &f.BtRef
+		valueFlags["--only"] = &f.BtOnly
 	}
 	if downCmd {
 		valueFlags["--signal"] = &f.RtSignal

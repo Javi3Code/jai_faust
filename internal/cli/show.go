@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/Javi3Code/faust/internal/baseline"
 	"github.com/Javi3Code/faust/internal/manifest"
 	"github.com/Javi3Code/faust/internal/validate"
 )
@@ -482,6 +483,12 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 			fmt.Fprintf(w, "- test: `%s`\n", testStr)
 		}
 	}
+	if declaresChecks(m) {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Attribution:")
+		fmt.Fprintln(w, "- baseline: `faust baseline` records what each declared check returned at this tree.")
+		fmt.Fprintln(w, "- delta: `faust delta` names the declared checks that newly fail against that record.")
+	}
 	if len(m.Services) > 0 {
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Services:")
@@ -506,6 +513,20 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 		}
 	}
 	fmt.Fprintln(w, agentsEndMarker)
+}
+
+// declaresChecks reports whether faust.yml declares at least one check, as S16
+// defines the set: verification.checks[] and commands.*. The block names
+// baseline and delta only then (S23): with nothing declared there is nothing to
+// attribute, and a manifest without checks keeps the block it had before them.
+//
+// The enumeration is the same one `faust baseline` and the checks/declared
+// capability use, so the block advertises attribution exactly when the pair can
+// measure something. Only the number of checks is read, and the repository root
+// decides nothing but each check's resolved cwd, so the empty root is not a
+// placeholder that could skew the answer.
+func declaresChecks(m *manifest.Manifest) bool {
+	return len(baseline.Enumerate(m, "")) > 0
 }
 
 // agentsLineSafe flattens newlines and neutralizes the block markers so a

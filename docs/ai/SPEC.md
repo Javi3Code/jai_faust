@@ -123,7 +123,7 @@ written only by an explicit human-run command.
 | `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `permissions`, `model`. See 3.3. |
 | `context` | object | no | `links` ([]object `{title, url}`) and `docs` ([]string, repo-relative paths) that an agent should read first. |
 | `setup` | object | no | Dependencies, environment expectations, and validation commands that `faust up` runs after services are ready (3.3). A failing validation command exits 4 (`external_failure`); the declared commands are surfaced in the `up` envelope as `data.setup_commands`. |
-| `verification` | object | no | Lightweight state-check commands (3.3). Surfaced declaratively by `faust suite check` in `data.verification`; faust never executes them (invariant 9: reads never execute). |
+| `verification` | object | no | Lightweight state-check commands (3.3). Surfaced declaratively by `faust suite check` in `data.verification`; every read stays execution-free (invariant 9), and the only commands that execute them are `faust baseline` / `faust delta`, behind a grant of the resolved check set (5.1). |
 | `registry_signature` | string | no | Optional integrity attestation, `sha256:<64 lowercase hex>`, over the canonical form of this manifest (3.3). Verified fail-closed at parse time by every manifest reader. |
 
 No field is a shell expression. Strings are data; the only substitution is the
@@ -275,10 +275,12 @@ state independently.
 |---|---|---|---|
 | `checks` | []string | no | `[]` |
 
-Declarative only: `faust suite check` surfaces the section in
-`data.verification` (`declared`, `checks` count). faust never executes
-verification commands — invariant 9 (reads never execute); execution belongs
-to the consumer/harness. Lightweight state-checks close the false-success class
+Declarative: `faust suite check` surfaces the section in
+`data.verification` (`declared`, `checks` count) and executes nothing. The only
+commands that ever execute a declared check are `faust baseline` and
+`faust delta`, and only after the machine granted the resolved check set
+(`checks/declared`, 5.1): every read stays execution-free (invariant 9).
+Lightweight state-checks close the false-success class
 (arXiv:2606.09863: 45-48% of failures are false success; LLM judges AUROC
 <0.65, light detectors 4-8×).
 
@@ -542,6 +544,8 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust up [service...]` | write (runtime) | `--all`, `--timeout`, `--follow`, `--json`, `--dry-run` | A service already running with the same command fingerprint is left alone, not restarted, not duplicated. |
 | `faust down [service...]` | write (runtime) | `--all`, `--signal`, `--timeout`, `--json`, `--dry-run` | Stopping an already-stopped service exits 0 with `changed:false`. Repeated `down` converges. |
 | `faust status` | read | `--json`, `--watch <dur>`, `--service <name>` | Read-only. |
+| `faust baseline` | write (state dir) | `--ref <rev>`, `--only <substr>`, `--json`, `--dry-run` | Measures every check `faust.yml` **already** declares — `verification.checks[]` (plain command strings) then `commands.*.cmd` with its `cwd`, `env`, `timeout_s` and `stdin_mode`, in declaration order — and records the run under the identity `(sha, tree_hash, diff_hash, dirty)` in `<state dir>/baseline/<repo-key>.json`, atomically and keeping the 8 most recent identities. No new manifest field is defined for it. The resolved check set is itself a capability (`checks/declared`, 5.1): its fingerprint covers each check's name, command, `cwd`, `env`, timeout, output cap and `stdin_mode`, so the commands run only after `faust grant` granted that exact set — including in a repository that declares nothing else. `dirty` is part of the identity: a dirty measurement never equals a clean one. The same identity replays the recorded run: nothing is executed and the file is not rewritten. `--dry-run` prints each check (cmd, cwd, env keys) and executes nothing; it needs no grant. Exit 0 only when every declared check was measured and passed; 4 when a check failed, could not be measured (timeout, spawn error, escaping `cwd`) or the identity is `incomparable`; 2 on an invalid manifest; 5 without a grant, with nothing executed and the message naming the capability, its fingerprint and `faust grant --all`. Text output is one short line per check and never the check's output. |
+| `faust delta` | write (state dir) | `--ref <rev>`, `--only <substr>`, `--json`, `--dry-run` | Attributes the current identity against the recorded baseline of the same base commit, in exactly this vocabulary: `newly_failing` (base passed, head fails), `still_failing_same_output` (both fail, same output digest), `still_failing_changed_output` (both fail, different digest), `fixed` (base failed, head passes), `not_measured` (not run, timed out, or never started), `incomparable` (the two runs cannot be compared). `newly_failing` is only reachable when the base run passed, and a check not measured in head is `not_measured` — never `newly_failing`, never green. With no recorded baseline it registers one and exits 3, naming `faust delta` to repeat, so the short path is one invocation. Exit 0 only when every declared check was measured and passes in head; 4 on any failing check, any unmeasured check or an `incomparable` identity; 3 when it registered the baseline; 2 on an invalid manifest; 5 without a grant for the resolved check set (`checks/declared`, 5.1), with nothing executed. The JSON carries the discriminator (`attribution`, `measured`) per check; the text carries the verdict per check. |
 | `faust guard` | read | `--stage pre-commit\|pre-push`, `--stdin`, `--paths`, `--hook <git\|ci>`, `--json` | Read-only and deterministic: same input, same verdict. `--hook git|ci` is a read-only generator: `git` emits a POSIX sh pre-commit hook, `ci` a CI pre-job fragment; in text mode the script is the entire stdout, `--json` wraps it in the envelope (`data.hook`, `data.kind`, `data.body`). Exit 0 ok, 1 usage (unknown kind), 2 config_invalid, 3 not_found. |
 | `faust suite plan` | read | `--json`, `--lock <path>` | Deterministic diff of declared vs granted vs locked capabilities. |
 | `faust suite apply` | write | `--yes`, `--json`, `--dry-run` | Applying an already-applied plan writes nothing (`changed:false`, exit 0). |
@@ -565,7 +569,11 @@ harness does read: `AGENTS.md`.
   never an imperative telling the agent to read the manifest (the block is the
   channel that makes that read optional; a read imperative was measured to cost
   more than it saves), the canonical build and test commands, and the denied
-  paths. When the manifest declares `services[]`, the block also names each
+  paths. When the manifest declares at least one check
+  (`verification.checks[]` or `commands.*`), the block also names `baseline` and
+  `delta` in one factual line each — what each one answers, never an imperative;
+  a manifest that declares no check renders the block byte-identically to before
+  them. When the manifest declares `services[]`, the block also names each
   service with where it serves (`readiness.http.url` or the port) and states
   that `faust up [service...]` starts the named services (all when none are
   named) and returns only once the declared readiness passes — a service that
@@ -596,7 +604,7 @@ harness does read: `AGENTS.md`.
 | 2 | `config_invalid` | Manifest, machine config, index or lockfile is invalid or drifted. | Unknown field in `faust.yml`; `suite check` after a capability edit. |
 | 3 | `not_found` | The addressed object does not exist. | `faust show nope`; `faust rm service.db` when `db` is absent. |
 | 4 | `external_failure` | A tool faust invoked failed or timed out: `sh`, a child service, a probe target. | A service crashes before readiness within `--timeout`. |
-| 5 | `capability_not_granted` | The operation requires a capability the machine has not granted. | `faust up` on a service whose grant was revoked; `faust mcp --serve` with an ungranted server. |
+| 5 | `capability_not_granted` | The operation requires a capability the machine has not granted. | `faust up` on a service whose grant was revoked; `faust mcp --serve` with an ungranted server; `faust baseline`/`faust delta` in a repository whose declared checks were never granted, or changed by one byte since they were. |
 
 Exit codes are part of the contract: they never change meaning within a major
 version, and a new code is never introduced inside 0-5.
@@ -612,6 +620,14 @@ run's exit code is documented in the table above. Two supporting rules:
   original file is never written in place and never opened twice for writing.
 - Writes are serialized with an advisory lock per target path, so two concurrent
   `faust add` calls serialize instead of losing an entry.
+
+- **Attribution replays** (`faust baseline`, `faust delta`). The record is keyed by
+  the identity `(sha, tree_hash, diff_hash, dirty)`, so the same identity returns
+  the recorded run, executes nothing and rewrites no file: a second invocation is
+  byte-identical on disk and spawns no check. Recording a measurement that is
+  already recorded replaces it in place, never duplicates it, and retention keeps
+  the 8 most recent identities per repository. A recorded run that failed replays
+  as a failure: exit 4 stays exit 4, because a replay is not a new green.
 
 The old tool violated both: it wrote the live file with `yq eval -i` and only
 validated a copy, so a failed validation still left the real file mutated.
@@ -631,8 +647,18 @@ validated a copy, so a failed validation still left the real file mutated.
 
 A grant entry is keyed by `short` plus repo root plus capability `sha256` of the
 canonical capability document (name, transport, command, args, url, `env_allow`,
-allow/deny tokens, skill content hash). Nothing else identifies a capability: not
+allow/deny tokens, skill content hash; for the declared check set `checks/declared`,
+each check's name, command, `cwd`, `env`, `timeout_s`, `max_output_bytes` and
+`stdin_mode`). Nothing else identifies a capability: not
 the file path, not the entry order.
+
+The declared check set is a capability with no manifest field of its own: it is
+derived from `verification.checks[]` and `commands.*` as they already are, and it
+exists in every repository that declares at least one check, whether or not the
+repository declares anything else. Executing those commands is the same class of
+act as starting a declared service, so it takes the same grant; a clone that
+adds a byte to one check produces a different fingerprint and is refused until a
+human grants again.
 
 **File mode.** `grants.yml` must be mode `0600`. Any other mode is a hard error:
 exit 2, `error.code: config_invalid`, and a `next` entry with `by: "user"`
@@ -642,7 +668,7 @@ faust's.
 
 **`faust grant --list --json`.** The `data.grants` array carries, per entry,
 these fields exactly: `short`, `repo_root`, `capability_type` (`mcp` | `skills` |
-`subagents` | `permissions` | `model`), `capability_name`, `fingerprint`
+`subagents` | `permissions` | `model` | `checks`), `capability_name`, `fingerprint`
 (`sha256:…`), `granted_at` (RFC 3339, UTC), `status` (`active` | `orphaned` |
 `stale`). Status is one of three states, defined in one line each: `active` —
 matches the declared capability on this machine; `orphaned` — the repo root no
@@ -674,8 +700,10 @@ The repo did not need a grant; it needed a `git clone`.
 
 - Reading, validating, listing, showing, scanning and planning never execute
   anything from the manifest.
-- `up`, `mcp --serve`, and any capability activation compare the resolved
-  fingerprint against `grants.yml`. No match: exit 5, nothing spawned.
+- `up`, `mcp --serve`, `baseline`/`delta` and any capability activation compare
+  the resolved fingerprint against `grants.yml`. No match: exit 5, nothing
+  spawned or executed. `baseline`/`delta` gate the resolved check set, so a
+  repository that declares checks and no other capability is not an exception.
 - `faust` never writes `grants.yml` implicitly. There is no `--yes` on `grant`,
   no auto-grant on `scan`, no trust-on-first-use, and no "remember this repo".
 - A grant is per capability, not per repo. Granting `postgres` does not grant a
@@ -690,12 +718,22 @@ Three artifacts can disagree, and each disagreement has one verdict:
 | Condition | Verdict |
 |---|---|
 | `faust.yml` capability differs from `faust.lock` entry | `suite check` exit 2, code `lock_drift`. `suite apply` refuses until `suite lock`. |
-| `faust.lock` entry fingerprint differs from the grant fingerprint | `suite check` exit 2, code `grant_drift`. `up`/`mcp` exit 5. |
+| `faust.lock` entry fingerprint differs from the grant fingerprint | `suite check` exit 2, code `grant_drift`. `up`/`mcp`/`baseline`/`delta` exit 5. |
 | Grant exists for a capability the manifest no longer declares | Warning only. `grant --list` shows it as `orphaned`; `grant --revoke` clears it. |
 | Manifest `short` changed under an existing grant | Grants marked stale; `validate` reports `short_changed`. |
 | Skill or subagent file content changed | New content hash, therefore a new fingerprint, therefore the old grant does not match. |
+| Any byte of a declared check changed (`cmd`, `cwd`, `env`, `timeout_s`, `max_output_bytes`, `stdin_mode`) | New `checks/declared` fingerprint: `baseline`/`delta` exit 5 with nothing executed, and `suite check` reports `lock_drift` until the lockfile is regenerated. |
 
 Drift is never auto-resolved. `faust` reports, and the human re-grants.
+
+**One-time additive step on upgrade.** The declared check set was always
+executable-in-principle and is now a resolved capability, so a repository that
+declares checks gains exactly one row, `checks/declared`, in `suite plan` and
+therefore in `faust.lock`. Existing lockfile entries keep their ids and
+fingerprints — nothing is retargeted (invariant 12) — and `--json` only gains
+that row. Until the author runs `faust suite lock` once, `suite check` exits 2
+with `lock_drift: checks/declared is declared but not locked`, which is the
+same verdict any newly declared capability already produces.
 
 ### 5.4 The grant flow end to end
 

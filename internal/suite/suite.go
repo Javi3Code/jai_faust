@@ -2,7 +2,8 @@
 // faust.lock (SPEC §4.3, §5.1, §7 v3). It imports manifest and atomicfs only.
 //
 // A capability is one declared thing the repo wants enabled: a service, an MCP
-// server, a skill, a subagent, a permission token set, or the model hint. Each
+// server, a skill, a subagent, a permission token set, or the model hint, or the
+// declared check set the attribution commands execute (S24). Each
 // gets a stable id (<type>/<name>, SPEC §5.4) and a fingerprint: sha256 of the
 // canonical JSON encoding of its document (deterministic across runs and
 // machines — v3 criterion 5). T37 (grant) consumes these fingerprints; T38
@@ -27,6 +28,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/Javi3Code/faust/internal/atomicfs"
+	"github.com/Javi3Code/faust/internal/baseline"
 	"github.com/Javi3Code/faust/internal/manifest"
 )
 
@@ -140,6 +142,15 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 				"type": "model", "hint": mo.Hint, "reason": mo.Reason,
 			})
 		}
+	}
+
+	// checks/declared (S24, §5.1): executing the checks a manifest declares is
+	// a capability, with or without any other capability in the repo. The
+	// document is the resolved check set — each check's name, command, cwd,
+	// env, timeout, output cap and stdin mode — so a change to any byte of the
+	// set produces a new fingerprint and therefore needs a new grant.
+	if checks := baseline.Enumerate(m, repoRoot); len(checks) > 0 {
+		add(baseline.CheckSetID, baseline.CheckSetType, baseline.CheckSetName, baseline.SetDoc(checks))
 	}
 
 	sort.Slice(caps, func(i, j int) bool { return caps[i].ID < caps[j].ID })

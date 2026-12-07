@@ -586,6 +586,13 @@ func TestSmokeS11VerificationSuiteCheck(t *testing.T) {
     - touch verification-not-executed
 `)
 
+	// The declared check set is a capability of its own (S24), so declaring one
+	// leaves the lockfile stale until `suite lock` runs — the same one-time step
+	// any newly declared capability already needs.
+	if lock := runFaust(t, bin, repo, "suite", "lock"); lock.exit != 0 {
+		t.Fatalf("suite lock exit = %d (stdout: %q)", lock.exit, lock.stdout)
+	}
+
 	env := requireEnvelope(t, runFaust(t, bin, repo, "suite", "check", "--json"), "suite check")
 	data, _ := env["data"].(map[string]any)
 	verif, ok := data["verification"].(map[string]any)
@@ -771,5 +778,355 @@ func TestSmokeS11RegistrySignatureRoundTrip(t *testing.T) {
 	}
 	if !foundInvalid {
 		t.Fatalf("malformed signature violations lack registry_signature_invalid: %v", mEnv["error"])
+	}
+}
+
+// ---- T63: failure attribution (baseline / delta), end to end --------------
+//
+// The final gate of S14-S24, proved against the built binary on a disposable
+// copy: what the agent is told (the AGENTS.md block names both commands), what
+// it costs (no grant, nothing executes), and what the verdict is worth (a check
+// that never ran is never green; a green base turns an edit into
+// newly_failing; a one-byte drift of a granted check closes the gate again).
+//
+// Every assertion here is observable from outside the process: the exit code,
+// the stdout line it depends on, and the marker file that only an executed
+// check can write. No internal state is inspected.
+
+// t63Fixture is one disposable copy prepared for the attribution flow: a copy
+// of the committed fixture with a manifest that declares the checks the flow
+// measures, committed so the measurement identity is clean, plus machine state
+// (state dir, grants file, run marker) that lives OUTSIDE the tree so no faust
+// invocation moves the identity it just measured.
+type t63Fixture struct {
+	repo   string
+	marker string // each executed marker check appends one "x" here
+	env    map[string]string
+}
+
+// t63Git runs git for the fixture. GIT_CONFIG_NOSYSTEM keeps the host's git
+// configuration from deciding anything.
+func t63Git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// t63GitOut runs git and returns its trimmed stdout, for the assertions that
+// read the tree's state instead of commanding it.
+func t63GitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// t63CommitAll commits the whole tree, so the measurement identity is the clean
+// one an edit is attributed against.
+func t63CommitAll(t *testing.T, repo, msg string) {
+	t.Helper()
+	t63Git(t, repo, "add", "-A")
+	t63Git(t, repo, "-c", "user.name=smoke", "-c", "user.email=smoke@example.invalid",
+		"-c", "commit.gpgsign=false", "commit", "-q", "-m", msg)
+}
+
+// t63Manifest is the manifest the flow measures: the two declaration forms S16
+// already has, and nothing else. attribution.txt is the file the real edit
+// touches; the marker check appends outside the tree, so it proves a run
+// without changing the identity that run just measured.
+func t63Manifest(marker string) string {
+	return `version: 1
+name: lab.attribution
+short: attr
+purpose: >
+  Disposable copy of the lab contract, measuring failure attribution.
+path: "."
+
+verification:
+  checks:
+    - grep -q greetings-ok attribution.txt
+    - sh -c 'printf x >> ` + marker + `'
+`
+}
+
+// t63EscapingManifest declares one check that cannot run: its cwd leaves the
+// repository, so it is not_measured and never green. The key uses the `x-`
+// prefix because the manifest reserves the canonical keys for build/test/lint/run.
+func t63EscapingManifest() string {
+	return `version: 1
+name: lab.attribution
+short: attr
+purpose: >
+  Disposable copy of the lab contract, measuring failure attribution.
+path: "."
+
+commands:
+  x-escaping:
+    cmd: "true"
+    cwd: ../outside-attribution
+`
+}
+
+// t63FixtureRepo builds the disposable copy. manifest receives the marker path.
+func t63FixtureRepo(t *testing.T, manifest func(marker string) string) *t63Fixture {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available: an attribution identity needs git and a commit")
+	}
+	repo := copyFixture(t)
+	state := t.TempDir()
+	f := &t63Fixture{
+		repo:   repo,
+		marker: filepath.Join(state, "runs"),
+		env: map[string]string{
+			"FAUST_STATE_DIR": filepath.Join(state, "state"),
+			"FAUST_GRANTS":    filepath.Join(state, "grants.yml"),
+		},
+	}
+	if err := os.WriteFile(filepath.Join(repo, "faust.yml"), []byte(manifest(f.marker)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "attribution.txt"), []byte("greetings-ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t63Git(t, repo, "init", "-q")
+	t63CommitAll(t, repo, "init")
+	return f
+}
+
+// run invokes faust with the pinned state dir and grants file.
+func (f *t63Fixture) run(t *testing.T, bin string, args ...string) runResult {
+	t.Helper()
+	return runFaustEnv(t, bin, f.repo, f.env, args...)
+}
+
+// runs is how many marker checks executed: the absent side effect the gate
+// promises. Zero means nothing ran.
+func (f *t63Fixture) runs(t *testing.T) int {
+	t.Helper()
+	data, err := os.ReadFile(f.marker)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0
+		}
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), "x")
+}
+
+// TestSmokeT63AgentsMDNamesAttributionCommands: discovery without friction
+// (S23). The block an agent already reads names both commands when the manifest
+// declares checks, and each line says what the command answers.
+func TestSmokeT63AgentsMDNamesAttributionCommands(t *testing.T) {
+	f := t63FixtureRepo(t, t63Manifest)
+	r := f.run(t, faustBin(t), "show", "--agents-md")
+	if r.exit != 0 {
+		t.Fatalf("show --agents-md exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	for _, want := range []string{
+		"Attribution:\n- baseline: `faust baseline` records what each declared check returned at this tree.\n- delta: `faust delta` names the declared checks that newly fail against that record.\n",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Fatalf("agents-md block does not name attribution as S23 requires:\n%s", r.stdout)
+		}
+	}
+	// Factual, not imperative: the block never tells the reader to run anything.
+	if strings.Contains(r.stdout, "run `faust baseline`") || strings.Contains(r.stdout, "run `faust delta`") {
+		t.Fatalf("attribution lines must state what the commands answer, not issue an imperative:\n%s", r.stdout)
+	}
+}
+
+// TestSmokeT63GrantGateAndDrift: nothing declared executes without a grant
+// (S21/S24), a dry run needs none and executes nothing (S22), and a one-byte
+// change to a granted check closes the gate again (S24 drift).
+func TestSmokeT63GrantGateAndDrift(t *testing.T) {
+	f := t63FixtureRepo(t, t63Manifest)
+	bin := faustBin(t)
+
+	// No grant: exit 5, the message names the command that grants, nothing ran.
+	r := f.run(t, bin, "baseline")
+	if r.exit != 5 {
+		t.Fatalf("baseline without a grant exit = %d, want 5 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "capability_not_granted") || !strings.Contains(r.stdout, "faust grant --all") {
+		t.Fatalf("exit-5 message must name the granting command: %q", r.stdout)
+	}
+	if n := f.runs(t); n != 0 {
+		t.Fatalf("a check ran without a grant: marker has %d run(s)", n)
+	}
+
+	// delta with no grant and no baseline: still the gate (5), still nothing ran.
+	rd := f.run(t, bin, "delta")
+	if rd.exit != 5 {
+		t.Fatalf("delta without a grant exit = %d, want 5 (stdout: %q)", rd.exit, rd.stdout)
+	}
+	if n := f.runs(t); n != 0 {
+		t.Fatalf("delta ran a check without a grant: marker has %d run(s)", n)
+	}
+
+	// --dry-run needs no grant (nothing executes) and says what it would run.
+	dry := f.run(t, bin, "baseline", "--dry-run")
+	if dry.exit != 0 {
+		t.Fatalf("baseline --dry-run exit = %d, want 0 (stdout: %q)", dry.exit, dry.stdout)
+	}
+	if !strings.Contains(dry.stdout, `verification.checks[0]: would run "grep -q greetings-ok attribution.txt"`) {
+		t.Fatalf("dry run must print each check: %q", dry.stdout)
+	}
+	if !strings.Contains(dry.stdout, "verification.checks[1]: would run") {
+		t.Fatalf("dry run must print every declared check: %q", dry.stdout)
+	}
+	if n := f.runs(t); n != 0 {
+		t.Fatalf("--dry-run executed a check: marker has %d run(s)", n)
+	}
+
+	// Grant, then the clean tree records: every declared check measured and
+	// passing, and the marker proves the run really happened.
+	if g := f.run(t, bin, "grant", "--all"); g.exit != 0 {
+		t.Fatalf("grant --all exit = %d (stdout: %q)", g.exit, g.stdout)
+	}
+	b := f.run(t, bin, "baseline")
+	if b.exit != 0 {
+		t.Fatalf("baseline on a clean tree exit = %d, want 0 (stdout: %q stderr: %q)", b.exit, b.stdout, b.stderr)
+	}
+	if !strings.Contains(b.stdout, "verification.checks[0]: passed (exit 0)") ||
+		!strings.Contains(b.stdout, "verification.checks[1]: passed (exit 0)") {
+		t.Fatalf("baseline must report one passing line per check: %q", b.stdout)
+	}
+	if n := f.runs(t); n != 1 {
+		t.Fatalf("baseline marker runs = %d, want 1", n)
+	}
+	// The record is machine state, never repository content (S20): a tree that
+	// was just measured is still clean.
+	if status := t63GitOut(t, f.repo, "status", "--porcelain"); status != "" {
+		t.Fatalf("baseline wrote into the repository tree: %q", status)
+	}
+
+	// Drift: one byte of one granted check changes the resolved set, so the
+	// grant no longer matches. Exit 5 again, and nothing ran this time either.
+	manifestPath := filepath.Join(f.repo, "faust.yml")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drifted := strings.Replace(string(raw), "greetings-ok attribution.txt", "greetings-oK attribution.txt", 1)
+	if drifted == string(raw) {
+		t.Fatal("drift fixture did not change the check by one byte")
+	}
+	if err := os.WriteFile(manifestPath, []byte(drifted), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dr := f.run(t, bin, "delta")
+	if dr.exit != 5 {
+		t.Fatalf("delta after one-byte drift exit = %d, want 5 (stdout: %q)", dr.exit, dr.stdout)
+	}
+	if !strings.Contains(dr.stdout, "capability_not_granted") || !strings.Contains(dr.stdout, "faust grant --all") {
+		t.Fatalf("drift message must name the granting command: %q", dr.stdout)
+	}
+	if n := f.runs(t); n != 1 {
+		t.Fatalf("a drifted check ran: marker runs = %d, want 1", n)
+	}
+}
+
+// TestSmokeT63DeltaWithoutBaselineRegistersAndSaysSo: one invocation is the
+// short path (S14). delta with no recorded base registers one, exits 3 and
+// names the command to repeat; the repeat compares and is green because both
+// runs are the recorded one.
+func TestSmokeT63DeltaWithoutBaselineRegistersAndSaysSo(t *testing.T) {
+	f := t63FixtureRepo(t, t63Manifest)
+	bin := faustBin(t)
+	if g := f.run(t, bin, "grant", "--all"); g.exit != 0 {
+		t.Fatalf("grant --all exit = %d (stdout: %q)", g.exit, g.stdout)
+	}
+
+	r := f.run(t, bin, "delta")
+	if r.exit != 3 {
+		t.Fatalf("delta with no baseline exit = %d, want 3 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "no baseline recorded for this identity") ||
+		!strings.Contains(r.stdout, "Re-run `faust delta` to compare against it") {
+		t.Fatalf("exit-3 output must name the command to repeat: %q", r.stdout)
+	}
+	if n := f.runs(t); n != 1 {
+		t.Fatalf("registering delta marker runs = %d, want 1", n)
+	}
+
+	again := f.run(t, bin, "delta")
+	if again.exit != 0 {
+		t.Fatalf("repeated delta exit = %d, want 0 (stdout: %q)", again.exit, again.stdout)
+	}
+	if !strings.Contains(again.stdout, "verification.checks[0]: passed (exit 0)") {
+		t.Fatalf("repeated delta must report the recorded pass: %q", again.stdout)
+	}
+}
+
+// TestSmokeT63NewlyFailingAfterEdit: a clean recorded base plus a real edit
+// attributes the failure to the touched check (S18), and only to it.
+func TestSmokeT63NewlyFailingAfterEdit(t *testing.T) {
+	f := t63FixtureRepo(t, t63Manifest)
+	bin := faustBin(t)
+	if g := f.run(t, bin, "grant", "--all"); g.exit != 0 {
+		t.Fatalf("grant --all exit = %d (stdout: %q)", g.exit, g.stdout)
+	}
+	if b := f.run(t, bin, "baseline"); b.exit != 0 {
+		t.Fatalf("baseline on a clean tree exit = %d, want 0 (stdout: %q)", b.exit, b.stdout)
+	}
+
+	// The real edit: one tracked file, the one the first check reads.
+	if err := os.WriteFile(filepath.Join(f.repo, "attribution.txt"), []byte("greetings-broken\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := f.run(t, bin, "delta")
+	if d.exit != 4 {
+		t.Fatalf("delta after a failing edit exit = %d, want 4 (stdout: %q stderr: %q)", d.exit, d.stdout, d.stderr)
+	}
+	if !strings.Contains(d.stdout, "verification.checks[0]: newly_failing (base passed, head exit 1)") {
+		t.Fatalf("the touched check must be newly_failing: %q", d.stdout)
+	}
+	if !strings.Contains(d.stdout, "verification.checks[1]: passed (exit 0)") {
+		t.Fatalf("the untouched check must stay passed: %q", d.stdout)
+	}
+	if n := f.runs(t); n != 2 {
+		t.Fatalf("marker runs = %d, want 2 (baseline + delta head)", n)
+	}
+}
+
+// TestSmokeT63NotMeasuredIsNeverGreen: a check that cannot run is not_measured
+// in both commands, never green and never newly_failing (S18/S19).
+func TestSmokeT63NotMeasuredIsNeverGreen(t *testing.T) {
+	f := t63FixtureRepo(t, func(string) string { return t63EscapingManifest() })
+	bin := faustBin(t)
+	if g := f.run(t, bin, "grant", "--all"); g.exit != 0 {
+		t.Fatalf("grant --all exit = %d (stdout: %q)", g.exit, g.stdout)
+	}
+
+	b := f.run(t, bin, "baseline")
+	if b.exit != 4 {
+		t.Fatalf("baseline with an unrunnable check exit = %d, want 4 (stdout: %q stderr: %q)", b.exit, b.stdout, b.stderr)
+	}
+	if !strings.Contains(b.stdout, "commands.x-escaping: not_measured (declared cwd \"../outside-attribution\" escapes the repository root)") {
+		t.Fatalf("unrunnable check must report not_measured with its cause: %q", b.stdout)
+	}
+	if strings.Contains(b.stdout, "commands.x-escaping: passed") {
+		t.Fatalf("an unrunnable check must never be green: %q", b.stdout)
+	}
+
+	d := f.run(t, bin, "delta")
+	if d.exit != 4 {
+		t.Fatalf("delta with an unmeasured base exit = %d, want 4 (stdout: %q)", d.exit, d.stdout)
+	}
+	if !strings.Contains(d.stdout, "commands.x-escaping: not_measured") {
+		t.Fatalf("delta must report not_measured for a check it never measured: %q", d.stdout)
+	}
+	for _, never := range []string{"commands.x-escaping: passed", "commands.x-escaping: newly_failing", "commands.x-escaping: fixed"} {
+		if strings.Contains(d.stdout, never) {
+			t.Fatalf("an unmeasured check was reported %q: %q", never, d.stdout)
+		}
 	}
 }
