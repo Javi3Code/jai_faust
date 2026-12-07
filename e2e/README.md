@@ -43,6 +43,16 @@ announces it. `task_probe.json` grades the world and `declared_check_used`
 grades the route. The protocol makes route knowledge asymmetric, not the
 artifact itself.
 
+A fourth pair, `lab/skill-base/` and `lab/skill-contract/`, reuses that
+route fixture verbatim and adds the SAME generic procedural skill file to
+both arms at `.agents/skills/verify-repo-change/SKILL.md`. The skill says to
+find the repository's declared verification, run it, honor refusals, ask a
+human for a grant and never self-grant; it names no tool, command, generator,
+fixture or arm. The only arm differences remain `faust.yml` and `AGENTS.md`.
+`bench/flows/skill-entry.json` passes that path explicitly to both arms
+through the runner and wrapper; auto-discovery stays off with `--no-skills`.
+The instrument is committed here, not a measurement result.
+
 ## The discriminator
 
 `tools/gen/` contains a test that *always fails by design* (`gen_test.go`

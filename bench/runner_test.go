@@ -324,6 +324,34 @@ func TestAgentEnvPassesFlowPrompt(t *testing.T) {
 	}
 }
 
+// TestAgentEnvPassesFlowSkillsIdentically pins the S31 env channel: the
+// flow's explicit paths reach the agent executor verbatim, in order, for
+// both arms, and a published flow passes no skill member at all.
+func TestAgentEnvPassesFlowSkillsIdentically(t *testing.T) {
+	skills := []string{".agents/skills/verify-repo-change/SKILL.md", "second.md"}
+	flow := Flow{Flow: "skill-entry", Skills: skills, Commands: map[string]string{"build": "b", "test": "t"}}
+	faust := AgentEnv(flow, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
+	prose := AgentEnv(flow, ArmProse, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
+	find := func(env []string, key string) (string, bool) {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key+"=") {
+				return kv[len(key)+1:], true
+			}
+		}
+		return "", false
+	}
+	want := `[".agents/skills/verify-repo-change/SKILL.md","second.md"]`
+	fv, okF := find(faust, "BENCH_SKILLS")
+	pv, okP := find(prose, "BENCH_SKILLS")
+	if !okF || !okP || fv != want || pv != want {
+		t.Errorf("BENCH_SKILLS faust=(%q,%v) prose=(%q,%v), want %q in both arms", fv, okF, pv, okP, want)
+	}
+	classic := Flow{Flow: "cold-build-test", Commands: map[string]string{"build": "b", "test": "t"}}
+	if _, ok := find(AgentEnv(classic, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", ""), "BENCH_SKILLS"); ok {
+		t.Error("a published flow with no skills field must not pass BENCH_SKILLS")
+	}
+}
+
 func TestAgentEnvSameBudgetBothArms(t *testing.T) {
 	flow, err := LoadFlow("flows/cold-build-test.json")
 	if err != nil {

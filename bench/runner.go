@@ -32,6 +32,10 @@ const (
 	envModel        = "BENCH_MODEL"
 	envHarness      = "BENCH_HARNESS"
 	envPrompt       = "BENCH_PROMPT"
+	// envSkills carries the flow's explicit skill paths as a JSON array of
+	// strings (the same bytes for both arms). The wrapper turns each entry
+	// into one --skill <path>; a flow with no skills field passes nothing.
+	envSkills = "BENCH_SKILLS"
 	// envServiceExpectStatus carries the flow's expected readiness
 	// statuses (comma-joined): the wrapper's sampler needs them to compute
 	// ever_expected, and both arms must get the same set.
@@ -610,8 +614,9 @@ func ensureFreshDir(dir string) (bool, error) {
 // paths the wrapper contract needs, the flow's declared commands (one
 // source of truth: the flow definition), the task prompt when the flow
 // definition carries one (single source: flow.Prompt, identical for both
-// arms), and the budget the caller fixed for both arms. Model and harness
-// identity are passed through when set. faustBinDir, when non-empty, is
+// arms), the flow's explicit skill paths when it opts in (BENCH_SKILLS,
+// identical for both arms), and the budget the caller fixed for both arms.
+// Model and harness identity are passed through when set. faustBinDir, when non-empty, is
 // passed as BENCH_PATH_PREPEND: the directory the runner prepends to the
 // child's PATH so `faust` resolves to the batch's binary. The value is
 // the directory itself (callers pass a directory, never a file path),
@@ -629,6 +634,11 @@ func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, bud
 	}
 	if flow.Prompt != "" {
 		env = append(env, envPrompt+"="+flow.Prompt)
+	}
+	if len(flow.Skills) > 0 {
+		// []string always marshals; never silently drop a flow's opt-in.
+		raw, _ := json.Marshal(flow.Skills)
+		env = append(env, envSkills+"="+string(raw))
 	}
 	if len(flow.ServiceExpectStatus) > 0 {
 		parts := make([]string, len(flow.ServiceExpectStatus))

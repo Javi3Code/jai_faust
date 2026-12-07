@@ -72,7 +72,13 @@ type Flow struct {
 	// service kind: the service kind stays inferred from its own ground
 	// truth, so no flow acquired a selector it does not need. Attribution
 	// is the only explicitly selected kind.
-	Kind     string            `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
+	// Skills are repo-relative paths to skills the flow explicitly installs
+	// in BOTH arms. Optional and absent in every published flow: the runner
+	// carries the paths to the agent executor unchanged, and the wrapper
+	// turns each into one --skill <path> while keeping --no-skills for
+	// auto-discovery, so only the explicit skill loads.
+	Skills   []string          `json:"skills,omitempty"`
 	Commands map[string]string `json:"commands"`
 	// TaskPackage and UnrelatedPackage are the attribution kind's ground
 	// truth: the package the task's edit must make pass, and the package

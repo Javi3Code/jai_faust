@@ -9,8 +9,9 @@
 // BENCH_ARM (`faust`|`prose`) and BENCH_REPO (the copy). The bench runner
 // also passes BENCH_FLOW, BENCH_BUDGET_TOKENS, BENCH_PROMPT (the flow's
 // task text, when the flow definition carries one),
-// BENCH_SERVICE_EXPECT_STATUS (the flow's expected readiness statuses,
-// comma-joined — the sampler needs them to compute ever_expected) and the
+// BENCH_SKILLS (a JSON array of explicit skill paths, only when the flow
+// opts in), BENCH_SERVICE_EXPECT_STATUS (the flow's expected readiness
+// statuses, comma-joined — the sampler needs them to compute ever_expected) and the
 // identity passthroughs BENCH_MODEL/BENCH_HARNESS; this wrapper honours
 // them. The wrapper's own flags carry the probe targets:
 // `wrapper --service-port <port> --service-url <url>` (each repeatable) —
@@ -63,6 +64,11 @@ type config struct {
 	// carries one (BENCH_PROMPT); empty means the wrapper reads its own
 	// prompt.md beside the executable.
 	prompt string
+	// skills are the flow's explicit skill paths. Empty means the published
+	// argv (no --skill and no trust override); non-empty means one --skill
+	// per path, with --approve for both arms so a trust-gated project path
+	// cannot make the arms differ.
+	skills []string
 	// servicePorts and serviceURLs are the probe targets
 	// (--service-port / --service-url, each repeatable): the ports are
 	// TCP-dialled for the listening fact, the URLs are sampled while the
@@ -119,6 +125,16 @@ func configFromEnv(get func(string) string) (config, error) {
 		cfg.model = defaultModel
 	}
 	cfg.prompt = get("BENCH_PROMPT")
+	if raw := get("BENCH_SKILLS"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &cfg.skills); err != nil {
+			return config{}, fmt.Errorf("BENCH_SKILLS = %q: %w", raw, err)
+		}
+		for _, p := range cfg.skills {
+			if strings.TrimSpace(p) == "" {
+				return config{}, fmt.Errorf("BENCH_SKILLS = %q: empty skill path", raw)
+			}
+		}
+	}
 	if raw := get("BENCH_SERVICE_EXPECT_STATUS"); raw != "" {
 		for _, part := range strings.Split(raw, ",") {
 			n, err := strconv.Atoi(strings.TrimSpace(part))
@@ -134,19 +150,31 @@ func configFromEnv(get func(string) string) (config, error) {
 // buildChildCmd returns the agent command: the verified pi invocation.
 // Context-file discovery stays ENABLED on purpose — that is how
 // AGENTS.md (the contract delivery channel) reaches the agent — so
-// --no-context-files is never passed. The model is passed in as the same
-// value run.json records (single source of truth: cfg.model); this
-// function applies no fallback of its own. The flags are identical for
-// both arms.
-func buildChildCmd(piBin, prompt, model string) *exec.Cmd {
+// --no-context-files is never passed. --no-skills stays on for every flow:
+// discovered and configured skills never load, so a flow that opts in gets
+// exactly its explicit --skill paths and nothing else. pi 1.8.0 loads an
+// explicit --skill path even with --no-skills; the presence of a project
+// .agents/skills directory still makes project trust resolve, so an opted-in
+// flow also passes --approve — identically for both arms — to remove the
+// machine's saved trust decision from the measurement. Published flows
+// (skills empty) keep their exact old argv. The model is passed in as the
+// same value run.json records (single source of truth: cfg.model); this
+// function applies no fallback of its own.
+func buildChildCmd(piBin, prompt, model string, skills []string) *exec.Cmd {
 	args := []string{
 		"--print", "--mode", "json",
 		"--model", model,
 		"--thinking", "low",
 		"--no-session", "--no-extensions", "--no-mcp", "--no-skills",
 		"--no-prompt-templates",
-		"--", prompt,
 	}
+	if len(skills) > 0 {
+		args = append(args, "--approve")
+		for _, p := range skills {
+			args = append(args, "--skill", p)
+		}
+	}
+	args = append(args, "--", prompt)
 	return exec.Command(piBin, args...)
 }
 
@@ -993,7 +1021,7 @@ func run() int {
 // never change the recorded exit code, and the probe data is recorded
 // before the kill, so it can never be erased by it.
 func execute(cfg config, prompt string) int {
-	child := buildChildCmd(cfg.piBin, prompt, cfg.model)
+	child := buildChildCmd(cfg.piBin, prompt, cfg.model, cfg.skills)
 	child.Dir = cfg.repo
 	// The child's stderr still reaches the console, and its tail is kept: a
 	// provider or model-server failure is written there, and losing it is what

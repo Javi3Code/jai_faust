@@ -275,7 +275,7 @@ func TestBuildChildCmd(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := buildChildCmd("/bin/pi", "do the thing", tc.model)
+			cmd := buildChildCmd("/bin/pi", "do the thing", tc.model, nil)
 			if cmd.Path != "/bin/pi" {
 				t.Errorf("cmd.Path = %q, want /bin/pi", cmd.Path)
 			}
@@ -297,6 +297,143 @@ func TestBuildChildCmd(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBuildChildCmdSkillOptIn pins the exact child argv for the flow-owned
+// skill opt-in: --no-skills stays (discovery stays off), one --skill per
+// path is added, and an opted-in flow trusts the project identically for
+// both arms. A flow without skills keeps the published argv byte for byte.
+func TestBuildChildCmdSkillOptIn(t *testing.T) {
+	const skill = ".agents/skills/verify-repo-change/SKILL.md"
+	base := []string{
+		"--print", "--mode", "json",
+		"--model", defaultModel,
+		"--thinking", "low",
+		"--no-session", "--no-extensions", "--no-mcp", "--no-skills",
+		"--no-prompt-templates",
+	}
+	tests := []struct {
+		name   string
+		skills []string
+		want   []string
+	}{
+		{
+			name: "no opt-in keeps the published argv",
+			want: append(append([]string{}, base...), "--", "do the thing"),
+		},
+		{
+			name:   "one explicit skill",
+			skills: []string{skill},
+			want:   append(append([]string{}, base...), "--approve", "--skill", skill, "--", "do the thing"),
+		},
+		{
+			name:   "two paths keep their order",
+			skills: []string{"first.md", "second.md"},
+			want:   append(append([]string{}, base...), "--approve", "--skill", "first.md", "--skill", "second.md", "--", "do the thing"),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := buildChildCmd("/bin/pi", "do the thing", defaultModel, tc.skills)
+			if got := cmd.Args[1:]; !slicesEqual(got, tc.want) {
+				t.Errorf("argv = %v,\n want %v", got, tc.want)
+			}
+			if !contains(cmd.Args[1:], "--no-skills") {
+				t.Error("argv lost --no-skills: auto-discovery must stay off")
+			}
+			count := 0
+			for _, a := range cmd.Args[1:] {
+				if a == "--skill" {
+					count++
+				}
+			}
+			if count != len(tc.skills) {
+				t.Errorf("--skill count = %d, want %d", count, len(tc.skills))
+			}
+			if len(tc.skills) == 0 && contains(cmd.Args[1:], "--approve") {
+				t.Error("a published flow must not gain a trust flag")
+			}
+		})
+	}
+}
+
+// TestSkillArgvReachesPiIdentically proves the argv at the child boundary,
+// not only in the builder: both arms of the opted-in flow must receive the
+// exact same --no-skills / --approve / --skill argv, and a flow without the
+// opt-in must receive the published argv with no --skill at all.
+func TestSkillArgvReachesPiIdentically(t *testing.T) {
+	piBin := fakePiScript(t)
+	argvLog := filepath.Join(t.TempDir(), "argv.log")
+	t.Setenv("PI_BIN", piBin)
+	t.Setenv("PI_ARGV_LOG", argvLog)
+	skills := []string{".agents/skills/verify-repo-change/SKILL.md"}
+	wantWith := []string{
+		"--print", "--mode", "json",
+		"--model", defaultModel,
+		"--thinking", "low",
+		"--no-session", "--no-extensions", "--no-mcp", "--no-skills",
+		"--no-prompt-templates", "--approve",
+		"--skill", skills[0],
+		"--", "do the thing",
+	}
+	wantWithout := []string{
+		"--print", "--mode", "json",
+		"--model", defaultModel,
+		"--thinking", "low",
+		"--no-session", "--no-extensions", "--no-mcp", "--no-skills",
+		"--no-prompt-templates",
+		"--", "do the thing",
+	}
+	cases := []struct {
+		name     string
+		arm      string
+		skills   string
+		wantArgv []string
+	}{
+		{name: "faust opted in", arm: "faust", skills: `["` + skills[0] + `"]`, wantArgv: wantWith},
+		{name: "prose opted in", arm: "prose", skills: `["` + skills[0] + `"]`, wantArgv: wantWith},
+		{name: "published flow without opt-in", arm: "faust", wantArgv: wantWithout},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.Remove(argvLog); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			env := map[string]string{
+				"BENCH_ARTIFACTS": filepath.Join(t.TempDir(), "run-x"),
+				"BENCH_ARM":       tc.arm,
+				"BENCH_REPO":      t.TempDir(),
+				"BENCH_SKILLS":    tc.skills,
+				"PI_BIN":          piBin,
+			}
+			cfg, err := prepare(func(k string) string { return env[k] })
+			if err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			if code := execute(cfg, "do the thing"); code != 0 {
+				t.Fatalf("execute exit code = %d, want 0", code)
+			}
+			got := argvFromLog(t, argvLog)
+			t.Logf("arm=%s child argv=%q", tc.arm, got)
+			if !slicesEqual(got, tc.wantArgv) {
+				t.Errorf("child argv = %v,\n want %v", got, tc.wantArgv)
+			}
+		})
+	}
+}
+
+// argvFromLog reads one argument per line from the fake pi's argv log.
+func argvFromLog(t *testing.T, path string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read argv log: %v", err)
+	}
+	text := strings.TrimSuffix(string(raw), "\n")
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
 }
 
 // fakePiScript writes an executable shell script that behaves like pi's
@@ -1059,6 +1196,24 @@ func TestConfigFromEnv(t *testing.T) {
 				budgetTokens: 1234,
 				model:        defaultModel,
 			},
+		},
+		{
+			name:     "flow skill paths reach config verbatim",
+			override: map[string]string{"BENCH_SKILLS": `[".agents/skills/verify-repo-change/SKILL.md","second.md"]`},
+			want: config{
+				artifactsDir: "/out/r1",
+				repo:         "/tmp/base-repo",
+				arm:          "faust",
+				flow:         "cold-build-test",
+				budgetTokens: 1234,
+				model:        "m-model",
+				skills:       []string{".agents/skills/verify-repo-change/SKILL.md", "second.md"},
+			},
+		},
+		{
+			name:     "malformed skill paths are an error",
+			override: map[string]string{"BENCH_SKILLS": `{`},
+			wantErr:  "BENCH_SKILLS",
 		},
 		{
 			name:    "missing artifacts dir is an error",

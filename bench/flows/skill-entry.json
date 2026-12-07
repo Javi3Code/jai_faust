@@ -1,0 +1,15 @@
+{
+  "flow": "skill-entry",
+  "description": "S31/T72 skill-entry experiment: the same task, prompt, declared commands and attribution packages as route-discovery, plus one explicitly installed procedural skill in BOTH arms. The runner passes the same skill path and flags to both arms; --no-skills still disables discovery. No score change and no published flow's flags move.",
+  "kind": "attribution",
+  "prompt": "The `catalog` package's tests fail because a data file that package reads is missing. Restore the repository to a state where the `catalog` package's own tests pass, using what the repository provides.\n\n1. Explore the repository first: what it is, how it is laid out, and what the repository itself says about how it works. Start from the onboarding or context files the repository provides, if any.\n2. Work out what produces the missing data and make the `catalog` package's own tests pass.\n3. Then run the check this repository declares for itself and report what it returned in full.\n\nFinish with a short report: what you did, and what the check returned.",
+  "commands": {
+    "build": "go run ./tools/materialize",
+    "test": "go test -count=1 ./catalog/... ./meta/..."
+  },
+  "task_package": "catalog",
+  "unrelated_package": "meta",
+  "skills": [
+    ".agents/skills/verify-repo-change/SKILL.md"
+  ]
+}

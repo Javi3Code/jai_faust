@@ -16,8 +16,8 @@ design, SPEC §12.5).
 
 ## Status and honest limits
 
-- Four flows ship: `cold-build-test`, `services-up-status`,
-  `stale-suite-attribution` and `route-discovery`. Deterministic checks only. There are
+- Five flows ship: `cold-build-test`, `services-up-status`,
+  `stale-suite-attribution`, `route-discovery` and `skill-entry`. Deterministic checks only. There are
   no agent judges yet, so the §12.6 decision rule can use only its cost
   leg (tokens, wall clock); the §12.2 judge lenses (clarity, wrong
   guesses, recovery time) have no implementation and no evidence.
@@ -446,6 +446,25 @@ go run ./bench/cmd/bench run --flow route-discovery --runs 6 \
   --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --faust-bin "$PWD/bench/faust-bin" --out bench/runs
 ```
 
+## The flow: skill-entry
+
+The fifth flow (S31/T72) asks a narrower question than `route-discovery`:
+with the **same** task, prompt, declared commands and attribution packages,
+does an explicitly installed procedural skill change the cost/use trade-off?
+`bench/flows/skill-entry.json` reuses `kind: "attribution"` unchanged and
+adds only a flow-owned `skills` field. The skill file
+`.agents/skills/verify-repo-change/SKILL.md` is byte-identical in
+`e2e/lab/skill-contract/` and `e2e/lab/skill-base/`; the two trees differ
+only in `faust.yml` and `AGENTS.md`, as the route pair does.
+
+pi 1.8.0 documents that `--no-skills` disables discovered and configured
+skills while an explicit `--skill <path>` still loads. The wrapper keeps
+`--no-skills` for every flow, and when a flow opts in it adds one `--skill`
+per path plus `--approve` for **both** arms, so a trust-gated project path
+cannot make the arms differ. A published flow carries no `skills` field,
+passes no skill environment, and keeps its exact argv. This unit adds the
+instrument only: no agent run, no score change, no published tree moves.
+
 ## How to run
 
 From the repository root:
@@ -610,6 +629,13 @@ unscorable.
 
 The agent command — the harness wrapper, not the bench — writes these
 four files into `$BENCH_ARTIFACTS`:
+
+When a flow carries `skills`, the runner adds `BENCH_SKILLS` (a JSON array
+of the flow's paths, byte-identical for both arms). The wrapper appends
+`--approve` and one `--skill <path>` per entry while leaving `--no-skills`
+in place: only the explicit skill loads, and both arms get the same flags.
+A flow without `skills` passes no such environment and keeps the published
+child argv exactly. Guard tests pin both argv shapes.
 
 - `run.json` — one object:
   `{"flow","arm","run","agent","model","harness","budget_tokens","tokens","wall_clock_ms","exit_code"}`,

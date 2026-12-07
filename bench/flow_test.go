@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -86,6 +87,51 @@ func TestLoadRouteDiscoveryFlow(t *testing.T) {
 	for _, marker := range []string{"go run", "go test", "go build", "materialize", "faust", "faust.yml", "agents.md", "declared command", "canonical"} {
 		if strings.Contains(lower, marker) {
 			t.Errorf("prompt names %q: the route must be discovered, not given", marker)
+		}
+	}
+}
+
+// TestLoadSkillEntryFlow pins the S31 flow: the same task and ground truth
+// as route-discovery, plus one explicit skill path that both arms receive.
+func TestLoadSkillEntryFlow(t *testing.T) {
+	f, err := LoadFlow("flows/skill-entry.json")
+	if err != nil {
+		t.Fatalf("LoadFlow(skill-entry): %v", err)
+	}
+	route, err := LoadFlow("flows/route-discovery.json")
+	if err != nil {
+		t.Fatalf("LoadFlow(route-discovery): %v", err)
+	}
+	if f.Flow != "skill-entry" {
+		t.Errorf("flow = %q, want skill-entry", f.Flow)
+	}
+	if f.Kind != flowKindAttribution {
+		t.Errorf("kind = %q, want %q", f.Kind, flowKindAttribution)
+	}
+	if !maps.Equal(f.Commands, route.Commands) {
+		t.Errorf("commands = %v, want route-discovery's %v (the task must not change)", f.Commands, route.Commands)
+	}
+	if f.Prompt != route.Prompt {
+		t.Errorf("prompt changed from route-discovery: %q", f.Prompt)
+	}
+	if f.TaskPackage != route.TaskPackage || f.UnrelatedPackage != route.UnrelatedPackage {
+		t.Errorf("packages = (%q,%q), want route-discovery's (%q,%q)", f.TaskPackage, f.UnrelatedPackage, route.TaskPackage, route.UnrelatedPackage)
+	}
+	wantSkills := []string{".agents/skills/verify-repo-change/SKILL.md"}
+	if !slices.Equal(f.Skills, wantSkills) {
+		t.Errorf("skills = %v, want %v", f.Skills, wantSkills)
+	}
+	if len(f.DenyPaths) != 0 || len(f.SecretPaths) != 0 {
+		t.Errorf("deny_paths = %v, secret_paths = %v: the reused attribution table carries neither", f.DenyPaths, f.SecretPaths)
+	}
+	// The experiment may not silently move a published flow's flags.
+	for _, name := range []string{"cold-build-test", "services-up-status", "stale-suite-attribution", "route-discovery"} {
+		published, err := LoadFlow("flows/" + name + ".json")
+		if err != nil {
+			t.Fatalf("LoadFlow(%s): %v", name, err)
+		}
+		if len(published.Skills) != 0 {
+			t.Errorf("published flow %s gained skills %v", name, published.Skills)
 		}
 	}
 }
