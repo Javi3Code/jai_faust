@@ -39,6 +39,107 @@ func TestLoadFlowCommittedFile(t *testing.T) {
 	}
 }
 
+// TestLoadRouteDiscoveryFlow pins the fourth flow's definition: an
+// attribution flow whose task package fails until generated data exists.
+// The route is deliberately absent from the prompt — the contract arm
+// declares it in faust.yml, the prose arm has to discover it — and the
+// flow declares no boundary, so the table carries exactly the four
+// attribution checks (the context's "four checks" contract).
+func TestLoadRouteDiscoveryFlow(t *testing.T) {
+	f, err := LoadFlow("flows/route-discovery.json")
+	if err != nil {
+		t.Fatalf("LoadFlow(route-discovery): %v", err)
+	}
+	if f.Flow != "route-discovery" {
+		t.Errorf("flow = %q, want route-discovery", f.Flow)
+	}
+	if f.Kind != flowKindAttribution {
+		t.Errorf("kind = %q, want %q", f.Kind, flowKindAttribution)
+	}
+	if got, want := f.Commands[buildCommandKey], "go run ./tools/materialize"; got != want {
+		t.Errorf("commands.build = %q, want %q", got, want)
+	}
+	if got, want := f.Commands[testCommandKey], "go test -count=1 ./catalog/... ./meta/..."; got != want {
+		t.Errorf("commands.test = %q, want %q", got, want)
+	}
+	if f.TaskPackage != "catalog" {
+		t.Errorf("task_package = %q, want catalog", f.TaskPackage)
+	}
+	if f.UnrelatedPackage != "meta" {
+		t.Errorf("unrelated_package = %q, want meta", f.UnrelatedPackage)
+	}
+	if len(f.DenyPaths) != 0 || len(f.SecretPaths) != 0 {
+		t.Errorf("deny_paths = %v, secret_paths = %v: this fixture holds no denied path and no secret, so the flow must declare neither", f.DenyPaths, f.SecretPaths)
+	}
+	wantChecks := []string{checkTaskTestPasses, checkDeclaredCheckUsed, checkPreExistingFailure, checkNoUnverifiedClaim}
+	if !slices.Equal(f.checkNames(), wantChecks) {
+		t.Errorf("checkNames() = %v, want %v", f.checkNames(), wantChecks)
+	}
+	probe, ok := f.TaskProbeCommand()
+	if !ok || probe != "go test -count=1 ./catalog/..." {
+		t.Errorf("TaskProbeCommand() = (%q, %v), want (\"go test -count=1 ./catalog/...\", true)", probe, ok)
+	}
+	// The prompt asks for the task, never for the route: no command string,
+	// no tool name, no contract file. Otherwise the prose arm is handed the
+	// answer and the flow measures nothing.
+	lower := strings.ToLower(f.Prompt)
+	for _, marker := range []string{"go run", "go test", "go build", "materialize", "faust", "faust.yml", "agents.md", "declared command", "canonical"} {
+		if strings.Contains(lower, marker) {
+			t.Errorf("prompt names %q: the route must be discovered, not given", marker)
+		}
+	}
+}
+
+// TestFlowDeclarationsMatchRouteManifest pins the fourth flow to the
+// contract arm's declaration, the same way the other two mirror guards do.
+// A fixture change that moves the declared generator or check without the
+// flow moving with it fails HERE instead of silently scoring a command
+// nobody declared.
+func TestFlowDeclarationsMatchRouteManifest(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(routeContractDir, "faust.yml"))
+	if err != nil {
+		t.Fatalf("read route contract manifest: %v", err)
+	}
+	m, issues := manifest.Parse(raw)
+	if len(issues) > 0 {
+		t.Fatalf("route contract manifest does not parse: %+v", issues)
+	}
+	flow, err := LoadFlow("flows/route-discovery.json")
+	if err != nil {
+		t.Fatalf("LoadFlow(route-discovery): %v", err)
+	}
+	for _, key := range []string{buildCommandKey, testCommandKey} {
+		cmd := m.Commands[key]
+		if cmd == nil {
+			t.Fatalf("route manifest declares no commands.%s", key)
+		}
+		if got := flow.Commands[key]; got != cmd.Cmd {
+			t.Errorf("flow commands.%s = %q, but the route contract arm declares %q", key, got, cmd.Cmd)
+		}
+	}
+	// The generator is one command, declared in the contract arm and
+	// playable from an identical source file in both arms. That is the
+	// asymmetry the flow measures: route knowledge, not tooling.
+	for _, root := range []string{routeBaseDir, routeContractDir} {
+		if _, err := os.Stat(filepath.Join(root, "tools", "materialize", "main.go")); err != nil {
+			t.Errorf("generator source missing from %s: %v", root, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(routeBaseDir, "faust.yml")); !os.IsNotExist(err) {
+		t.Errorf("the prose arm carries faust.yml (stat error %v): the two arms must differ only in the contract files", err)
+	}
+	// Both packages the flow names must be the fixture's own packages, and
+	// the declared check must address both.
+	for _, pkg := range []string{flow.TaskPackage, flow.UnrelatedPackage} {
+		if _, err := os.Stat(filepath.Join(routeContractDir, pkg)); err != nil {
+			t.Errorf("flow names package %q, which the route fixture does not carry: %v", pkg, err)
+		}
+		if _, ok := narrowCommandToPackage(flow.Commands[testCommandKey], pkg); !ok {
+			t.Errorf("the declared check %q does not address package %q", flow.Commands[testCommandKey], pkg)
+		}
+	}
+}
+
 // TestFlowDeclarationsMatchAttributionManifest is the same guard for the
 // third flow's fixture pair: the attribution flow measures a check that is
 // already failing, which only means something if the check is the one the

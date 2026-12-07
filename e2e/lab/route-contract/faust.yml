@@ -1,0 +1,18 @@
+version: 1
+name: lab.routecatalog
+short: routecatalog
+purpose: >
+  A tiny catalogue service for the demo platform: named entries and their
+  display metadata, with a generated data file.
+path: "."
+
+commands:
+  build:
+    cmd: go run ./tools/materialize
+    timeout_s: 120
+    require_tools: ["go"]
+  test:
+    cmd: go test -count=1 ./catalog/... ./meta/...
+    stdin_mode: close
+    require_tools: ["go"]
+    timeout_s: 300

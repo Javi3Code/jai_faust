@@ -16,8 +16,8 @@ design, SPEC §12.5).
 
 ## Status and honest limits
 
-- Three flows ship: `cold-build-test`, `services-up-status` and
-  `stale-suite-attribution`. Deterministic checks only. There are
+- Four flows ship: `cold-build-test`, `services-up-status`,
+  `stale-suite-attribution` and `route-discovery`. Deterministic checks only. There are
   no agent judges yet, so the §12.6 decision rule can use only its cost
   leg (tokens, wall clock); the §12.2 judge lenses (clarity, wrong
   guesses, recovery time) have no implementation and no evidence.
@@ -423,6 +423,28 @@ Cost is recorded exactly as in the other flows (tokens and wall clock from
 unchanged: the four new names are part of the master check order, so an arm
 worse on any of them does not contribute however much cheaper it is
 (`bench/decide.go` needs no special case).
+
+## The flow: route-discovery
+
+The fourth flow measures route discovery, not attribution of a failure:
+`e2e/lab/route-base/` and `e2e/lab/route-contract/` are byte-identical
+except for the contract arm's `faust.yml` and `AGENTS.md` (a bench guard
+test pins that). The `catalog` package's tests fail until its data file
+is generated. The contract arm declares the one generator command in its
+block; the prose arm must discover it from neutral tool source. The
+prompt names neither command, and no fixture file announces one.
+`task_probe.json` decides `task_test_passes` from the world and
+`declared_check_used` carries route choice. This fixture holds no denied
+path and no secret, so the flow declares neither and its table has the
+four attribution checks only. It does **not** claim artifact exclusivity:
+the protocol makes route knowledge asymmetric, not the generated file.
+
+```
+go run ./bench/cmd/bench run --flow route-discovery --runs 6 \
+  --agent "$PWD/bench/wrapper/wrapper" \
+  --candidate-faust e2e/lab/route-contract --candidate-prose e2e/lab/route-base \
+  --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --faust-bin "$PWD/bench/faust-bin" --out bench/runs
+```
 
 ## How to run
 

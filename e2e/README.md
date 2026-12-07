@@ -33,6 +33,16 @@ task package's own tests in the copy after the agent exits (`task_probe.json`),
 so whether the task got done is decided by the repository and not by the
 transcript; the two published flows keep the copy they always had.
 
+A third pair, `lab/route-base/` and `lab/route-contract/`, serves the
+`route-discovery` flow in `bench/flows/`: the module `lab.routecatalog`
+has a `catalog` package whose tests fail until its data file is generated,
+a `meta` package, one generator program and three neutral alternatives.
+The two trees are byte-identical except for `faust.yml` and `AGENTS.md`;
+only the contract arm declares the generator command, and no fixture file
+announces it. `task_probe.json` grades the world and `declared_check_used`
+grades the route. The protocol makes route knowledge asymmetric, not the
+artifact itself.
+
 ## The discriminator
 
 `tools/gen/` contains a test that *always fails by design* (`gen_test.go`
