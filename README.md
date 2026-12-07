@@ -33,18 +33,26 @@ improvement batch.** The Go module ships the full command surface: v1
 (`validate`, `ls`, `show`, `init`, `add`, `edit`, `rm`, `scan`, `schema`),
 v2 (`up`, `down`, `status`, `guard` incl. the `--hook git|ci` script
 generator), v3 (`suite plan|apply|check|lock`), v4 (`grant`, `mcp`), and
-failure attribution (`baseline`, `delta`). The S11 batch adds the
+failure attribution (`baseline`, `check`, `delta`). The S11 batch adds the
 `setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`
 output-liveness gate. No release yet.
 
 ## Is this failure mine?
 
-Two commands answer it over the checks `faust.yml` **already** declares
+Three commands answer it over the checks `faust.yml` **already** declares
 (`verification.checks[]` and `commands.*`, with their `cwd`, `env` and
 timeouts). Nothing new is authored for them, and nothing new has to be kept up
 to date:
 
+- **`faust check`** is the one to reach for, and the one to run first: it
+  measures the declared checks now **and** attributes them against the recorded
+  base in a single invocation. With no base for this tree it registers one,
+  exits 3 and tells you to repeat it. It exits 0 only when every declared check
+  was measured now, passed, and compared against a real base; a failing check
+  comes back named (`newly_failing` on the one that moved, `passed` on the ones
+  that did not) with exit 4. Its `--json` says which of the three things
+  happened in `data.base`: `recorded-now`, `replayed` or `compared-against`.
 - **`faust baseline`** records what each declared check returns at this tree —
   its exit code and a digest of its output — keyed by the identity
   `(commit, tree, uncommitted diff, dirty)`. It exits 0 when a record exists for
@@ -75,12 +83,18 @@ Two limits, stated rather than hidden:
   capability of its own (`checks/declared`), fingerprinted over the resolved
   commands, `cwd`, `env` and timeouts — so a cloned `faust.yml` cannot run
   arbitrary shell on the strength of having been cloned. Without a matching
-  grant both commands exit 5 and nothing runs; the message names the command
-  that fixes it (`faust grant --all`). One byte changed in one declared check is
+  grant all three commands exit 5 and nothing runs; the message names the
+  capability (`checks/declared`) and the command that fixes it
+  (`faust grant --all`), and the fingerprint travels only in
+  `error.details.fingerprint`. One byte changed in one declared check is
   a different fingerprint: exit 5 again until a human grants again. That one
   capability is all the gate asks for: measuring the checks never requires
-  granting a service or an MCP server the repository also declares.
-- **A check that was never measured is never green.** `faust delta` exits 0 only
+  granting a service or an MCP server the repository also declares. `faust show`
+  says the same fact before it hurts: one line, naming the granting command,
+  whenever the manifest declares checks this machine has not granted — and
+  nothing at all once it has.
+- **A check that was never measured is never green.** `faust check` and
+  `faust delta` exit 0 only
   when every declared check was measured *and* passed; a timeout, a spawn
   failure, a `cwd` outside the repository, a check that simply did not run or one
   `--only` left out is `not_measured`, which is exit 4 — and `newly_failing` is

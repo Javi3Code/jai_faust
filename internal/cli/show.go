@@ -7,10 +7,13 @@ package cli
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 
 	"github.com/Javi3Code/faust/internal/baseline"
+	"github.com/Javi3Code/faust/internal/grant"
 	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/faust/internal/suite"
 	"github.com/Javi3Code/faust/internal/validate"
 )
 
@@ -124,29 +127,76 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	m := res.Manifest
+	// S27.2: the refusal is declared where the agent reads. One factual line,
+	// only when the manifest declares checks and this machine has not granted
+	// the resolved check set; empty otherwise, so a granted machine and a
+	// manifest without checks render exactly what they rendered before.
+	note := checksGrantNote(m, showRepoRoot(res))
 	switch {
 	case f.AgentsMD:
 		renderAgentsMD(m, stdout)
+		// The note states machine state, and AGENTS.md is committed repository
+		// content: it is printed after the block, never inside it, so
+		// `init --agents-md` keeps installing exactly the block — on every
+		// machine, byte for byte.
+		if note != "" {
+			fmt.Fprintln(stdout, note)
+		}
 		for _, wmsg := range res.Warnings {
 			fmt.Fprintf(stderr, "faust: warning: %s\n", wmsg)
 		}
 		return 0
 	case f.JSON:
+		warnings := nonNil(res.Warnings)
+		if note != "" {
+			warnings = append(warnings, note)
+		}
 		writeJSON(stdout, Envelope{
 			Schema:   "faust/v1",
 			Command:  "show",
 			OK:       true,
 			Data:     buildShowData(res),
-			Warnings: nonNil(res.Warnings),
+			Warnings: warnings,
 			Error:    nil,
 			Meta:     Meta{ExitCode: 0},
 			Next:     []NextEntry{},
 		})
 		return 0
 	default:
-		renderShowText(m, res.Warnings, stdout)
+		renderShowText(m, res.Warnings, note, stdout)
 		return 0
 	}
+}
+
+// showRepoRoot is the repository the manifest was read from: the directory of
+// the resolved manifest path, the same root the mutation commands and the
+// attribution commands use to resolve a declared cwd.
+func showRepoRoot(res *validate.Result) string {
+	abs, err := filepath.Abs(res.ManifestPath)
+	if err != nil {
+		abs = res.ManifestPath
+	}
+	return filepath.Dir(abs)
+}
+
+// checksGrantNote is S27.2's one factual line, or "" when there is nothing to
+// declare: a manifest that declares no check has nothing to grant, and a
+// granted machine has nothing to refuse. It names the capability as type/name
+// (S27.3) and the command that grants it, and it states a fact rather than
+// issuing an instruction — the reader decides.
+func checksGrantNote(m *manifest.Manifest, repoRoot string) string {
+	checkSet := suite.CheckSet(m, repoRoot)
+	if checkSet == nil {
+		return ""
+	}
+	store := grant.NewStore(grant.GrantsPath())
+	// Any load problem — a missing file, a wrong mode, an unparsable file —
+	// means nothing in it is granted; `show` is a read and must not turn that
+	// into a failure of its own.
+	if err := store.Load(); err == nil && store.IsGranted(checkSet.Fingerprint) {
+		return ""
+	}
+	return fmt.Sprintf("declared checks: not granted on this machine (%s); `faust grant --all` grants them", capabilityRef(checkSet))
 }
 
 func buildShowData(res *validate.Result) showData {
@@ -259,7 +309,7 @@ func buildShowData(res *validate.Result) showData {
 	return d
 }
 
-func renderShowText(m *manifest.Manifest, warnings []string, w io.Writer) {
+func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.Writer) {
 	fmt.Fprintf(w, "%s (%s)\n", m.Short, m.Name)
 	fmt.Fprintf(w, "purpose: %s\n", m.Purpose)
 	fmt.Fprintf(w, "path: %s\n", m.Path)
@@ -419,6 +469,9 @@ func renderShowText(m *manifest.Manifest, warnings []string, w io.Writer) {
 				fmt.Fprintf(w, "    - %s\n", d)
 			}
 		}
+	}
+	if note != "" {
+		fmt.Fprintln(w, note)
 	}
 	for _, wmsg := range warnings {
 		fmt.Fprintf(w, "warning: %s\n", wmsg)

@@ -430,7 +430,7 @@ tooling:
       args: -y pg-server
   skills:
     - skills/demo/SKILL.md
-`
+` + "declared checks: not granted on this machine (checks/declared); `faust grant --all` grants them\n"
 
 func TestShowOKText(t *testing.T) {
 	bin := faustBin(t)
@@ -596,7 +596,7 @@ Attribution:
 Denied paths:
 - ` + "`secrets/**`" + `
 <!-- faust:end -->
-`
+` + "declared checks: not granted on this machine (checks/declared); `faust grant --all` grants them\n"
 
 // wantAgentsMDWithServices is the block for lsShowManifest, which declares
 // the db service (port readiness): the services section plus the faust
@@ -622,7 +622,7 @@ Services:
 Denied paths:
 - ` + "`secrets/**`" + `
 <!-- faust:end -->
-`
+` + "declared checks: not granted on this machine (checks/declared); `faust grant --all` grants them\n"
 
 func TestShowAgentsMD(t *testing.T) {
 	bin := faustBin(t)

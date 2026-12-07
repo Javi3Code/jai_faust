@@ -1,0 +1,405 @@
+package cli
+
+// check: one verb for the daily question (SPEC §4.3 `check` row, §4.5; S27.1).
+//
+// `baseline` answers "what is the base" and `delta` answers "what changed". The
+// question an agent actually asks — "is this failure mine?" — is both at once,
+// and requiring two invocations with two concepts was measured to lose the tool
+// altogether: in a six-run agentic measurement the contract arm reached for it
+// in one run of six. `check` composes the pair — it measures the declared check
+// set now and attributes it against the recorded base in one invocation —
+// without replacing or moving either of them: `baseline` and `delta` keep their
+// contract, their output and their exit codes byte for byte.
+//
+// Shape of one run (S27.1):
+//   - no base for this identity: measure the declared set, record it as the
+//     base, exit 3 and name `faust check` to repeat, so the short path is one
+//     invocation (S14) and the base is measured against the tree the agent was
+//     handed, dirty or clean (S17);
+//   - a base exists: measure the head run now, compare, and exit 0 only when
+//     every declared check was measured now, passed and compared;
+//   - the identity is already recorded: replay it and exit 4, saying nothing was
+//     measured now and offering `--remeasure`. A replay is never a green
+//     (S25.2), and the convenient verb is no exception to that rule;
+//   - a declared check that cannot be measured is a hole: never a pass, never
+//     green, and never a usable base (S14/S25).
+//
+// Exit codes stay within the six (invariant 2): 0, 2 (invalid manifest or an
+// empty `--only`), 3 (registered the base now), 4 (a failing, unmeasured,
+// incomparable or replayed check, or unreadable state), 5 (no grant, nothing
+// executed).
+//
+// It is idempotent in the documented sense (SPEC §4.3/§4.5): the second
+// identical invocation replays the record, executes nothing, rewrites nothing
+// and exits 4; `--dry-run` comes before the replay, prints the plan, executes
+// nothing and needs no grant.
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/Javi3Code/faust/internal/baseline"
+)
+
+// data.base values (S27.1): which of the three things this run did with the
+// base. Empty when nothing was measured at all (--dry-run, or a manifest that
+// declares no check).
+const (
+	checkBaseRecordedNow = "recorded-now"
+	checkBaseReplayed    = "replayed"
+	checkBaseCompared    = "compared-against"
+)
+
+// checkData is the faust/v1 data member of `check`. It is deltaData plus the one
+// fact delta leaves the reader to infer: whether the base was recorded now, was
+// replayed, or was compared against (S27.1).
+type checkData struct {
+	Path         string             `json:"path"`
+	StatePath    string             `json:"state_path"`
+	Short        string             `json:"short"`
+	Identity     baseline.Identity  `json:"identity"`
+	BaseIdentity *baseline.Identity `json:"base_identity"`
+	Ref          string             `json:"ref,omitempty"`
+	DryRun       bool               `json:"dry_run"`
+	// Base is recorded-now, replayed or compared-against.
+	Base string `json:"base"`
+	// Checks carries one entry per declared check, with the S18 attribution
+	// vocabulary and the truncation markers (S25.6). A run that registered the
+	// base compared nothing, so its rows carry no attribution (S25.9).
+	Checks []deltaCheckData `json:"checks"`
+	Counts map[string]int   `json:"counts"`
+}
+
+// ── faust check ───────────────────────────────────────────────────────────
+
+func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
+	if len(positional) > 1 {
+		return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), "check", stdout, stderr)
+	}
+	ctx, code := loadAttribution("check", f, stdout)
+	if code != 0 {
+		return code
+	}
+	if code := ctx.computeIdentity(f, stdout); code != 0 {
+		return code
+	}
+
+	data := checkData{
+		Path:      ctx.path,
+		StatePath: ctx.store.Path(),
+		Short:     ctx.m.Short,
+		Identity:  ctx.identity,
+		Ref:       f.BtRef,
+		Checks:    []deltaCheckData{},
+		Counts:    map[string]int{},
+	}
+
+	// S25.4: --dry-run comes before the replay, prints the plan and executes
+	// nothing; it needs no grant because nothing runs.
+	if f.DryRun {
+		data.DryRun = true
+		if base := ctx.store.ResolveBase(ctx.identity, ctx.all); base != nil {
+			baseIdentity := base.Identity
+			data.BaseIdentity = &baseIdentity
+		}
+		for _, c := range ctx.checks {
+			data.Checks = append(data.Checks, deltaCheckData{
+				Name: c.Name, Cmd: c.Cmd, Cwd: c.Cwd, EnvKeys: nonNilKeys(c.EnvKeys),
+				Attribution: baselineStatusPlanned,
+				Measured:    false, BaseExitCode: -1, HeadExitCode: -1,
+				Detail: c.CwdError,
+			})
+		}
+		return writeCheckResult(f, data, ctx.warnings, 0, "", stdout)
+	}
+
+	if len(ctx.all) == 0 {
+		// Nothing is declared, so there is nothing to measure and nothing to
+		// attribute: check says so and writes no record. It is not a green
+		// either — the warning is the whole answer.
+		ctx.warnings = append(ctx.warnings, "faust.yml declares no checks (verification.checks[] and commands.* are empty)")
+		return writeCheckResult(f, data, ctx.warnings, 0, "", stdout)
+	}
+
+	// S20 replay, under S25.5: only a record covering the declared set is
+	// replayed, and --remeasure is the way out of a replay.
+	head := ctx.store.Find(ctx.identity)
+	if head != nil && !head.Covers(ctx.all) {
+		ctx.warnings = append(ctx.warnings, partialRecordWarning(head, len(ctx.all), "check"))
+		head = nil
+	}
+	if f.BtRemeasure {
+		head = nil
+	}
+	base := ctx.store.ResolveBase(ctx.identity, ctx.all)
+
+	if head != nil {
+		// S25.2: a replay is not a green. The recorded verdicts are reported
+		// and the exit is 4, because nothing was measured against the tree as
+		// it is now.
+		data.Base = checkBaseReplayed
+		if base == nil {
+			base = head
+		}
+		return classifyCheck(f, ctx, data, base, *head, true, stdout)
+	}
+
+	if base == nil {
+		// No usable base: measure the declared set, record it as the base, name
+		// the command to repeat (S27.1, S14).
+		if code := checkExecutionGrants(f, "check", ctx, stdout); code != 0 {
+			return code
+		}
+		records := baseline.Measure(ctx.checks)
+		ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.checks, records, false)...)
+		recorded := baseline.Entry{
+			Identity:   ctx.identity,
+			RecordedAt: time.Now().UTC().Format(time.RFC3339),
+			Checks:     records,
+		}
+		if _, err := ctx.store.Put(recorded); err != nil {
+			return attributionStateFailure(f, "check", err, stdout)
+		}
+		data.Base = checkBaseRecordedNow
+		data.Checks = checkRowsRegistered(ctx.all, ctx.checks, records, ctx.only)
+		msg := fmt.Sprintf("no baseline recorded for this identity (%s); registered it now with %d check(s). Re-run `faust check` to attribute against it",
+			ctx.identity.Short(), len(records))
+		code := 3
+		if partial := len(ctx.checks) != len(ctx.all); partial {
+			msg = fmt.Sprintf("no baseline recorded for this identity (%s); registered the %d check(s) `--only %s` selected. A partial record is never used as a base (S25.5): re-run `faust check` without --only to record all %d declared check(s)",
+				ctx.identity.Short(), len(records), ctx.only, len(ctx.all))
+		}
+		if holes := unmeasuredRecords(records); holes > 0 {
+			// A hole is not a base (S14/S25): repeating the command cannot make
+			// this identity attributable, so the exit is 4 and the message says
+			// why instead of inviting another registration.
+			code = 4
+			msg = fmt.Sprintf("%d of %d declared check(s) could not be measured, so this identity has no base for them; fix the cause and run `faust check --remeasure`",
+				holes, len(ctx.all))
+		}
+		return writeCheckResult(f, data, ctx.warnings, code, msg, stdout)
+	}
+
+	// A base exists and this identity has not been measured: measure the head
+	// run now, record it (so a repeat replays instead of executing), compare.
+	if code := checkExecutionGrants(f, "check", ctx, stdout); code != 0 {
+		return code
+	}
+	records := baseline.Measure(ctx.checks)
+	ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.checks, records, false)...)
+	entry := baseline.Entry{
+		Identity:   ctx.identity,
+		RecordedAt: time.Now().UTC().Format(time.RFC3339),
+		Checks:     records,
+	}
+	if _, err := ctx.store.Put(entry); err != nil {
+		return attributionStateFailure(f, "check", err, stdout)
+	}
+	data.Base = checkBaseCompared
+	return classifyCheck(f, ctx, data, base, entry, false, stdout)
+}
+
+// classifyCheck attributes every declared check (S18) and maps it to the exit
+// code. Exit 0 requires all three of S27.1's conditions at once: every declared
+// check measured, passing in head, and compared against a real base. A replay
+// is never a green (S25.2); a `--only` exclusion and a hole are `not_measured`,
+// which is never green either (S25.1).
+func classifyCheck(f flags, ctx *attributionCtx, data checkData, base *baseline.Entry, head baseline.Entry, replayed bool, stdout io.Writer) int {
+	baseIdentity := base.Identity
+	data.BaseIdentity = &baseIdentity
+
+	selected := make(map[string]struct{}, len(ctx.checks))
+	for _, c := range ctx.checks {
+		selected[c.Name] = struct{}{}
+	}
+
+	// The recorded side's truncation is reported too: its digest covers only
+	// the bytes that were kept (S25.6).
+	ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.all, base.Checks, true)...)
+
+	verdicts := baseline.Classify(ctx.all, *base, head)
+	unclean := 0
+	for _, v := range verdicts {
+		row := checkRow(v)
+		if _, ok := selected[v.Name]; !ok {
+			// S25.1: --only narrowed what this run measured. The declared check
+			// is reported, never green, and the reason is the filter.
+			row.Detail = fmt.Sprintf("not measured: excluded by --only %q", ctx.only)
+		}
+		data.Checks = append(data.Checks, row)
+		data.Counts[v.Attribution]++
+		if !baseline.Clean(v.Attribution) {
+			unclean++
+		}
+	}
+
+	code := 0
+	msg := ""
+	if unclean > 0 {
+		code = 4
+		msg = fmt.Sprintf("%d of %d declared check(s) were not measured now and passing against the recorded base",
+			unclean, len(verdicts))
+	}
+	if replayed {
+		code = 4
+		msg = fmt.Sprintf("nothing was measured now: this is the run recorded for %s. Run `faust check --remeasure` to measure it again",
+			ctx.identity.Short())
+	}
+	return writeCheckResult(f, data, ctx.warnings, code, msg, stdout)
+}
+
+// checkRow maps one S18 verdict to its JSON row: the attribution vocabulary
+// plus the truncation markers, which are the discriminator S27.1 requires.
+func checkRow(v baseline.Verdict) deltaCheckData {
+	row := deltaCheckData{
+		Name: v.Name, Cmd: v.Cmd,
+		Attribution: v.Attribution, Measured: v.Measured,
+		BaseExitCode: -1, HeadExitCode: -1, Detail: v.Detail,
+	}
+	if v.Base != nil {
+		row.BaseStatus = v.Base.Status
+		row.BaseExitCode = v.Base.ExitCode
+		row.BaseDigest = v.Base.OutputDigest
+		row.BaseTruncated = v.Base.Truncated
+	}
+	if v.Head != nil {
+		row.HeadStatus = v.Head.Status
+		row.HeadExitCode = v.Head.ExitCode
+		row.HeadDigest = v.Head.OutputDigest
+		row.HeadTruncated = v.Head.Truncated
+	}
+	return row
+}
+
+// checkRowsRegistered renders the run that just became the base: nothing was
+// compared, so no row carries an attribution (S25.9), and a check that could
+// not be measured keeps its own cause, because the hole is what the reader has
+// to act on (S27.1).
+func checkRowsRegistered(declared, measured []baseline.Check, records []baseline.CheckRecord, only string) []deltaCheckData {
+	byName := make(map[string]baseline.CheckRecord, len(records))
+	for _, r := range records {
+		byName[r.Name] = r
+	}
+	selected := make(map[string]struct{}, len(measured))
+	for _, c := range measured {
+		selected[c.Name] = struct{}{}
+	}
+	out := make([]deltaCheckData, 0, len(declared))
+	for _, c := range declared {
+		row := deltaCheckData{
+			Name: c.Name, Cmd: c.Cmd,
+			Measured: false, BaseExitCode: -1, HeadExitCode: -1,
+			Detail: "nothing was compared: this run registered the base",
+		}
+		if _, ok := selected[c.Name]; !ok {
+			row.Detail = fmt.Sprintf("not measured: excluded by --only %q", only)
+			out = append(out, row)
+			continue
+		}
+		if r, ok := byName[c.Name]; ok {
+			row.HeadStatus = r.Status
+			row.HeadExitCode = r.ExitCode
+			row.HeadDigest = r.OutputDigest
+			row.HeadTruncated = r.Truncated
+			row.Measured = r.Measured()
+			if r.Detail != "" {
+				row.Detail = r.Detail
+			}
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// checkRowLine is one short line per check (S14, S27.1). The compared rows use
+// the delta vocabulary verbatim; a registration row says it registered, and a
+// hole says not_measured with its cause.
+func checkRowLine(c deltaCheckData) string {
+	if c.Attribution == "" {
+		if c.HeadStatus == baseline.StatusNotMeasured {
+			detail := c.Detail
+			if detail == "" {
+				detail = "not measured"
+			}
+			return fmt.Sprintf("%s: not_measured (%s)", c.Name, detail)
+		}
+		line := fmt.Sprintf("%s: registered (%s", c.Name, orNotMeasured(c.HeadStatus))
+		if c.HeadExitCode >= 0 {
+			line += fmt.Sprintf(", exit %d", c.HeadExitCode)
+		}
+		return line + ")"
+	}
+	return deltaCheckLine(c)
+}
+
+// writeCheckResult renders the document (one faust/v1 envelope) or the text:
+// one line per check, plus one line when the run has something the per-check
+// lines cannot say — that it registered the base, that it replayed one, or how
+// many declared checks stayed unclean.
+func writeCheckResult(f flags, data checkData, warnings []string, code int, msg string, stdout io.Writer) int {
+	if f.JSON {
+		var envErr *EnvelopeError
+		switch code {
+		case 3:
+			envErr = &EnvelopeError{Code: "not_found", Message: msg, Retryable: false}
+		case 4:
+			envErr = &EnvelopeError{Code: "external_failure", Message: msg, Retryable: true}
+		}
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: "check", OK: code == 0,
+			Data: data, Warnings: nonNil(warnings), Error: envErr,
+			Meta: Meta{ExitCode: code}, Next: checkNext(code, data.Base),
+		})
+		return code
+	}
+	for _, c := range data.Checks {
+		fmt.Fprintln(stdout, checkRowLine(c))
+	}
+	if len(data.Checks) == 0 && len(warnings) > 0 {
+		fmt.Fprintln(stdout, "check: "+warnings[len(warnings)-1])
+	}
+	if code != 0 && msg != "" {
+		fmt.Fprintln(stdout, "check: "+msg)
+	}
+	return code
+}
+
+// checkNext is the remediation hint: repeat the same verb after a registration,
+// measure again instead of replaying, or look at the JSON after a failure.
+func checkNext(code int, base string) []NextEntry {
+	switch {
+	case base == checkBaseReplayed:
+		return []NextEntry{{
+			By:          "agent",
+			Command:     strPtr("faust check --remeasure"),
+			Description: "nothing was measured now: --remeasure measures the declared checks against the recorded base instead of replaying the record",
+		}}
+	case code == 3:
+		return []NextEntry{{
+			By:          "agent",
+			Command:     strPtr("faust check"),
+			Description: "a base is now recorded for this identity; repeat check to measure and attribute in one invocation",
+		}}
+	case code == 4:
+		return []NextEntry{{
+			By:          "agent",
+			Command:     strPtr("faust check --json"),
+			Description: "re-run check after the next edit to see whether the failure moved",
+		}}
+	}
+	return []NextEntry{}
+}
+
+// unmeasuredRecords counts the declared checks this run could not measure: a
+// hole, which is never a base (S14/S25).
+func unmeasuredRecords(records []baseline.CheckRecord) int {
+	holes := 0
+	for _, r := range records {
+		if !r.Measured() {
+			holes++
+		}
+	}
+	return holes
+}

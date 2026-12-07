@@ -550,13 +550,7 @@ func classifyAndWrite(f flags, ctx *attributionCtx, data deltaData, base *baseli
 // fingerprint and therefore exit 5 with nothing executed until a human grants
 // again.
 func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout io.Writer) int {
-	var checkSet *suite.Capability
-	for _, cap := range suite.Resolve(ctx.m, ctx.repoRoot) {
-		if cap.ID == baseline.CheckSetID {
-			checkSet = &cap
-			break
-		}
-	}
+	checkSet := suite.CheckSet(ctx.m, ctx.repoRoot)
 	if checkSet == nil {
 		// Unreachable on a path that executes: a non-empty declared check set
 		// always resolves checks/declared. Kept as a safety net for a manifest
@@ -588,14 +582,15 @@ func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout i
 		return 0
 	}
 
-	msg := fmt.Sprintf("nothing was executed: %d declared check(s) would run commands, but the declared check set is not granted: %s (%s, the %d command(s) faust.yml declares); run `faust grant --all` to grant it",
-		len(ctx.checks), checkSet.ID, checkSet.Fingerprint, len(ctx.all))
+	msg := fmt.Sprintf("nothing was executed: %d declared check(s) would run commands, but the declared check set is not granted: %s (the %d command(s) faust.yml declares); run `faust grant --all` to grant it",
+		len(ctx.checks), capabilityRef(checkSet), len(ctx.all))
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmdName, OK: false,
 			Warnings: nonNil(ctx.warnings), Data: nil,
-			Error: &EnvelopeError{Code: "capability_not_granted", Message: msg, Retryable: false},
-			Meta:  Meta{ExitCode: 5},
+			Error: &EnvelopeError{Code: "capability_not_granted", Message: msg, Retryable: false,
+				Details: map[string]any{"fingerprint": checkSet.Fingerprint}},
+			Meta: Meta{ExitCode: 5},
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     strPtr("faust grant --all"),
@@ -610,6 +605,19 @@ func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout i
 }
 
 // ── failure envelopes ─────────────────────────────────────────────────────
+
+// capabilityRef names a capability the way a reader can act on it (S27.3):
+// type/name, plus its short when the resolved document carries one. The
+// fingerprint is never part of it — it lives in error.details.fingerprint,
+// where a machine compares it and a human does not have to read 64 hex digits
+// to learn which capability was refused.
+func capabilityRef(cap *suite.Capability) string {
+	ref := cap.ID
+	if short, ok := cap.Doc["short"].(string); ok && short != "" {
+		ref += " (short: " + short + ")"
+	}
+	return ref
+}
 
 // attributionIncomparable is the S17 verdict: git is unavailable or the
 // identity cannot be computed, so nothing was measured and the exit is 4.

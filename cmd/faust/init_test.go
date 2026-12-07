@@ -574,13 +574,17 @@ func TestInitAgentsMDCreateAndIdempotent(t *testing.T) {
 	if agents != wantAgentsBlockGo {
 		t.Fatalf("AGENTS.md = %q, want %q", agents, wantAgentsBlockGo)
 	}
-	// The installed block must be byte-identical to `show --agents-md`.
+	// The installed block must be byte-identical to the block `show --agents-md`
+	// renders. show appends the S27.2 machine-state line after the block — never
+	// inside it: AGENTS.md is committed repository content and must not record
+	// which machine granted what.
 	rs := runFaust(t, bin, repo, "show", "--agents-md")
 	if rs.exit != 0 {
 		t.Fatalf("show --agents-md exit = %d (stderr: %q)", rs.exit, rs.stderr)
 	}
-	if rs.stdout != agents {
-		t.Fatalf("installed block diverges from show --agents-md:\n%q\n%q", agents, rs.stdout)
+	const checksNotGranted = "declared checks: not granted on this machine (checks/declared); `faust grant --all` grants them\n"
+	if want := agents + checksNotGranted; rs.stdout != want {
+		t.Fatalf("installed block plus the machine-state line diverges from show --agents-md:\n%q\n%q", want, rs.stdout)
 	}
 	assertNoLitter(t, repo)
 

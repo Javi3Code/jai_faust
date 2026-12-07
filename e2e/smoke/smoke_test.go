@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -1132,5 +1133,471 @@ func TestSmokeT63NotMeasuredIsNeverGreen(t *testing.T) {
 		if strings.Contains(d.stdout, never) {
 			t.Fatalf("an unmeasured check was reported %q: %q", never, d.stdout)
 		}
+	}
+}
+
+// ---- T67: one daily verb, the refusal declared early, names not hashes ------
+//
+// S27. The measured motivation is in the task document: in a six-run agentic
+// measurement the contract arm reached for its own tool in one run of six,
+// because the daily question took two invocations with two concepts
+// (baseline then delta) and because nothing told the agent, before it needed
+// it, that this machine had not granted the check set. Every assertion below is
+// observable from outside the process: the exit code, the stdout line, and the
+// marker file only an executed check writes.
+
+// t67GrantLine is the one factual line S27.2 adds to `show`: when the manifest
+// declares at least one check and this machine has not granted checks/declared,
+// the reader is told so and told which command grants it.
+const t67GrantLine = "declared checks: not granted on this machine (checks/declared); `faust grant --all` grants them"
+
+// t67NoChecksManifest declares no check at all — no verification.checks[] and
+// no commands.* — so the S27.2 line must never appear and the delivery block
+// stays byte-identical to what it rendered before S27.
+func t67NoChecksManifest() string {
+	return `version: 1
+name: lab.attribution
+short: attr
+purpose: >
+  Disposable copy of the lab contract, declaring no check at all.
+path: "."
+`
+}
+
+// decodeEnvelope parses a faust/v1 envelope from stdout without requiring
+// ok:true, so a test can read a failure document (the exit-5 refusal, the
+// exit-3 registration) field by field. meta.exit_code must mirror the process.
+func decodeEnvelope(t *testing.T, r runResult) map[string]any {
+	t.Helper()
+	if !json.Valid([]byte(r.stdout)) {
+		t.Fatalf("stdout is not one JSON document: %q (stderr: %q)", r.stdout, r.stderr)
+	}
+	var env map[string]any
+	if err := json.Unmarshal([]byte(r.stdout), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env["schema"] != "faust/v1" {
+		t.Fatalf("envelope schema = %v, want faust/v1", env["schema"])
+	}
+	meta, _ := env["meta"].(map[string]any)
+	if meta == nil || meta["exit_code"] != float64(r.exit) {
+		t.Fatalf("meta.exit_code = %v, want %d (%q)", env["meta"], r.exit, r.stdout)
+	}
+	return env
+}
+
+// t67Data returns the envelope's data member.
+func t67Data(t *testing.T, env map[string]any) map[string]any {
+	t.Helper()
+	data, ok := env["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("envelope has no data member: %v", env)
+	}
+	return data
+}
+
+// t67Rows indexes data.checks[] by check name.
+func t67Rows(t *testing.T, data map[string]any) map[string]map[string]any {
+	t.Helper()
+	items, ok := data["checks"].([]any)
+	if !ok {
+		t.Fatalf("data.checks is not an array: %v", data)
+	}
+	rows := make(map[string]map[string]any, len(items))
+	for _, item := range items {
+		row, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("data.checks entry is not an object: %v", item)
+		}
+		name, _ := row["name"].(string)
+		rows[name] = row
+	}
+	return rows
+}
+
+// t67Warnings returns the envelope's warnings as strings.
+func t67Warnings(t *testing.T, env map[string]any) []string {
+	t.Helper()
+	items, ok := env["warnings"].([]any)
+	if !ok {
+		t.Fatalf("envelope warnings is not an array: %v", env["warnings"])
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			t.Fatalf("warning is not a string: %v", item)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// TestSmokeT67CheckMeasuresAndAttributesInOneInvocation: S27.1. One verb
+// measures the declared check set and attributes it against the recorded base:
+// no base means register and exit 3 naming `faust check`; a replay is not a
+// green (exit 4, `--remeasure`); exit 0 only when every declared check was
+// measured now, passed and compared; an unmeasured check is a hole, never a
+// pass.
+func TestSmokeT67CheckMeasuresAndAttributesInOneInvocation(t *testing.T) {
+	f := t63FixtureRepo(t, t63Manifest)
+	bin := faustBin(t)
+	if g := f.run(t, bin, "grant", "--all"); g.exit != 0 {
+		t.Fatalf("grant --all exit = %d (stdout: %q)", g.exit, g.stdout)
+	}
+
+	// No base for this identity: one invocation measures the declared set,
+	// records it as the base, exits 3 and names the command to repeat.
+	first := f.run(t, bin, "check", "--json")
+	if first.exit != 3 {
+		t.Fatalf("check with no baseline exit = %d, want 3 (stdout: %q stderr: %q)", first.exit, first.stdout, first.stderr)
+	}
+	firstEnv := decodeEnvelope(t, first)
+	if firstEnv["command"] != "check" || firstEnv["ok"] != false {
+		t.Fatalf("exit-3 envelope wrong: %v", firstEnv)
+	}
+	firstData := t67Data(t, firstEnv)
+	if firstData["base"] != "recorded-now" {
+		t.Fatalf("data.base = %v, want recorded-now (this run recorded the base)", firstData["base"])
+	}
+	firstRows := t67Rows(t, firstData)
+	if len(firstRows) != 2 {
+		t.Fatalf("data.checks must carry one entry per declared check: %v", firstData["checks"])
+	}
+	for name, row := range firstRows {
+		if _, compared := row["attribution"]; compared {
+			t.Fatalf("%s: a run that registered the base compared nothing and carries no attribution: %v", name, row)
+		}
+		if row["head_status"] != "passed" {
+			t.Fatalf("%s: registered base head_status = %v, want passed", name, row["head_status"])
+		}
+	}
+	errObj, _ := firstEnv["error"].(map[string]any)
+	if msg, _ := errObj["message"].(string); !strings.Contains(msg, "Re-run `faust check`") {
+		t.Fatalf("exit-3 message must name `faust check` as the command to repeat: %q", msg)
+	}
+	if n := f.runs(t); n != 1 {
+		t.Fatalf("the registering check measured the marker %d time(s), want 1", n)
+	}
+
+	// S25.2 through check: a replay measures nothing, exits 4 and offers
+	// --remeasure. Text is one line per check, never a dump.
+	replay := f.run(t, bin, "check")
+	if replay.exit != 4 {
+		t.Fatalf("repeated check exit = %d, want 4: a replay is not a green (stdout: %q)", replay.exit, replay.stdout)
+	}
+	for _, want := range []string{
+		"nothing was measured now",
+		"--remeasure",
+		"verification.checks[0]: passed (exit 0)",
+		"verification.checks[1]: passed (exit 0)",
+	} {
+		if !strings.Contains(replay.stdout, want) {
+			t.Fatalf("replay text is missing %q: %q", want, replay.stdout)
+		}
+	}
+	if got := strings.Count(replay.stdout, "\n"); got != 3 {
+		t.Fatalf("replay text must be one line per check plus one line saying nothing was measured now, got %d line(s): %q", got, replay.stdout)
+	}
+	if n := f.runs(t); n != 1 {
+		t.Fatalf("a replayed check executed something: marker runs = %d, want 1", n)
+	}
+
+	replayJSON := f.run(t, bin, "check", "--json")
+	if replayJSON.exit != 4 {
+		t.Fatalf("check --json replay exit = %d, want 4 (stdout: %q)", replayJSON.exit, replayJSON.stdout)
+	}
+	if got := t67Data(t, decodeEnvelope(t, replayJSON))["base"]; got != "replayed" {
+		t.Fatalf("replay data.base = %v, want replayed", got)
+	}
+
+	// A new identity whose checks all pass is measured now and compared
+	// against the recorded base: exit 0, data.base says compared-against, and
+	// each row carries the S18 attribution.
+	edit := func(body string) {
+		if err := os.WriteFile(filepath.Join(f.repo, "attribution.txt"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit("greetings-ok\nkeep\n")
+	passing := f.run(t, bin, "check", "--json")
+	if passing.exit != 0 {
+		t.Fatalf("check on a passing tree against a recorded base exit = %d, want 0 (stdout: %q)", passing.exit, passing.stdout)
+	}
+	passData := t67Data(t, decodeEnvelope(t, passing))
+	if passData["base"] != "compared-against" {
+		t.Fatalf("data.base = %v, want compared-against", passData["base"])
+	}
+	if passData["base_identity"] == nil {
+		t.Fatalf("a compared run must name the base it compared against: %v", passData)
+	}
+	for name, row := range t67Rows(t, passData) {
+		if row["attribution"] != "passed" || row["measured"] != true {
+			t.Fatalf("%s: attribution/measured = %v/%v, want passed/true", name, row["attribution"], row["measured"])
+		}
+	}
+	if n := f.runs(t); n != 2 {
+		t.Fatalf("the compared check measured the marker %d time(s), want 2", n)
+	}
+
+	// A real edit that breaks one declared check: newly_failing on that one,
+	// passed on the other, exit 4.
+	edit("greetings-broken\n")
+	failing := f.run(t, bin, "check", "--json")
+	if failing.exit != 4 {
+		t.Fatalf("check after a failing edit exit = %d, want 4 (stdout: %q)", failing.exit, failing.stdout)
+	}
+	failRows := t67Rows(t, t67Data(t, decodeEnvelope(t, failing)))
+	if got := failRows["verification.checks[0]"]["attribution"]; got != "newly_failing" {
+		t.Fatalf("the touched check attribution = %v, want newly_failing", got)
+	}
+	if got := failRows["verification.checks[1]"]["attribution"]; got != "passed" {
+		t.Fatalf("the untouched check attribution = %v, want passed", got)
+	}
+
+	// S25.1 through check: --only leaves the declared check it excluded
+	// not_measured, which is exit 4 and never 0.
+	edit("greetings-broken2\n")
+	partial := f.run(t, bin, "check", "--only", "verification.checks[0]")
+	if partial.exit != 4 {
+		t.Fatalf("check --only on a partial set exit = %d, want 4 (stdout: %q)", partial.exit, partial.stdout)
+	}
+	if want := `verification.checks[1]: not_measured (not measured: excluded by --only "verification.checks[0]")`; !strings.Contains(partial.stdout, want) {
+		t.Fatalf("check --only must report the excluded declared check not_measured: %q", partial.stdout)
+	}
+
+	// A filter that matches nothing is exit 2 naming the filter, and it
+	// measures nothing at all.
+	runsBeforeFilter := f.runs(t)
+	none := f.run(t, bin, "check", "--only", "nomatch-xyz")
+	if none.exit != 2 {
+		t.Fatalf("check --only that matches nothing exit = %d, want 2 (stdout: %q)", none.exit, none.stdout)
+	}
+	if want := `--only "nomatch-xyz" matched none of the 2 declared check(s)`; !strings.Contains(none.stdout, want) {
+		t.Fatalf("the empty-filter message must name the filter: %q", none.stdout)
+	}
+	if got := f.runs(t); got != runsBeforeFilter {
+		t.Fatalf("an empty --only filter executed a check: marker runs = %d, want %d", got, runsBeforeFilter)
+	}
+
+	// --dry-run prints the plan, executes nothing and needs no grant.
+	dry := f.run(t, bin, "check", "--dry-run")
+	if dry.exit != 0 {
+		t.Fatalf("check --dry-run exit = %d, want 0 (stdout: %q)", dry.exit, dry.stdout)
+	}
+	if !strings.Contains(dry.stdout, `verification.checks[0]: would run "grep -q greetings-ok attribution.txt"`) {
+		t.Fatalf("check --dry-run must print each check it would run: %q", dry.stdout)
+	}
+	if got := f.runs(t); got != runsBeforeFilter {
+		t.Fatalf("check --dry-run executed a check: marker runs = %d, want %d", got, runsBeforeFilter)
+	}
+
+	// A declared check that cannot be measured is a hole, not a pass: the run
+	// that would have registered the base says so and exits 4, and the check is
+	// never reported green.
+	hole := t63FixtureRepo(t, func(string) string { return t63EscapingManifest() })
+	if g := hole.run(t, bin, "grant", "--all"); g.exit != 0 {
+		t.Fatalf("grant --all on the hole fixture exit = %d (stdout: %q)", g.exit, g.stdout)
+	}
+	h := hole.run(t, bin, "check")
+	if h.exit != 4 {
+		t.Fatalf("check with an unrunnable declared check exit = %d, want 4 (stdout: %q)", h.exit, h.stdout)
+	}
+	if want := `commands.x-escaping: not_measured (declared cwd "../outside-attribution" escapes the repository root)`; !strings.Contains(h.stdout, want) {
+		t.Fatalf("a hole must be reported not_measured with its cause: %q", h.stdout)
+	}
+	for _, never := range []string{"commands.x-escaping: passed", "commands.x-escaping: newly_failing", "commands.x-escaping: registered (passed"} {
+		if strings.Contains(h.stdout, never) {
+			t.Fatalf("an unmeasured check was reported %q: %q", never, h.stdout)
+		}
+	}
+}
+
+// TestSmokeT67ShowDeclaresUngrantedChecks: S27.2. Before it hurts, the reader is
+// told that this machine has not granted the declared check set and which
+// command grants it — in all three modes `show` has — and the output is
+// byte-identical when the capability is granted or when no check is declared.
+func TestSmokeT67ShowDeclaresUngrantedChecks(t *testing.T) {
+	bin := faustBin(t)
+	f := t63FixtureRepo(t, t63Manifest)
+
+	textBefore := f.run(t, bin, "show")
+	if textBefore.exit != 0 {
+		t.Fatalf("show exit = %d, want 0 (stdout: %q stderr: %q)", textBefore.exit, textBefore.stdout, textBefore.stderr)
+	}
+	if got := strings.Count(textBefore.stdout, t67GrantLine); got != 1 {
+		t.Fatalf("show text must carry the not-granted line exactly once, got %d:\n%s", got, textBefore.stdout)
+	}
+	jsonBefore := f.run(t, bin, "show", "--json")
+	if jsonBefore.exit != 0 {
+		t.Fatalf("show --json exit = %d (stdout: %q)", jsonBefore.exit, jsonBefore.stdout)
+	}
+	warningsBefore := t67Warnings(t, decodeEnvelope(t, jsonBefore))
+	carried := 0
+	for _, w := range warningsBefore {
+		if w == t67GrantLine {
+			carried++
+		}
+	}
+	if carried != 1 {
+		t.Fatalf("show --json must carry the not-granted line exactly once in warnings, got %v", warningsBefore)
+	}
+	agentsBefore := f.run(t, bin, "show", "--agents-md")
+	if agentsBefore.exit != 0 {
+		t.Fatalf("show --agents-md exit = %d (stdout: %q)", agentsBefore.exit, agentsBefore.stdout)
+	}
+	if !strings.Contains(agentsBefore.stdout, t67GrantLine) {
+		t.Fatalf("show --agents-md must carry the not-granted line:\n%s", agentsBefore.stdout)
+	}
+	if strings.Index(agentsBefore.stdout, t67GrantLine) < strings.Index(agentsBefore.stdout, "<!-- faust:end -->") {
+		t.Fatalf("the not-granted line must follow the block: it states machine state and the committed block must not:\n%s", agentsBefore.stdout)
+	}
+
+	// Granting the resolved check set removes the line and nothing else: the
+	// text loses exactly that one line.
+	if g := f.run(t, bin, "grant", "--all"); g.exit != 0 {
+		t.Fatalf("grant --all exit = %d (stdout: %q)", g.exit, g.stdout)
+	}
+	textAfter := f.run(t, bin, "show")
+	if want := strings.Replace(textBefore.stdout, t67GrantLine+"\n", "", 1); textAfter.stdout != want {
+		t.Fatalf("a granted machine must render the same text minus that one line:\ngot:\n%s\nwant:\n%s", textAfter.stdout, want)
+	}
+	jsonAfter := decodeEnvelope(t, f.run(t, bin, "show", "--json"))
+	warningsAfter := t67Warnings(t, jsonAfter)
+	if len(warningsAfter) != len(warningsBefore)-1 || len(warningsAfter) != 0 {
+		t.Fatalf("warnings after granting = %v, want %v", warningsAfter, warningsBefore[:len(warningsBefore)-1])
+	}
+	agentsAfter := f.run(t, bin, "show", "--agents-md")
+	if agentsAfter.stdout != textAgentsBlock(agentsBefore.stdout) {
+		t.Fatalf("a granted machine must render the block byte-identically:\ngot:\n%s\nwant:\n%s", agentsAfter.stdout, textAgentsBlock(agentsBefore.stdout))
+	}
+	if !strings.HasSuffix(agentsAfter.stdout, "<!-- faust:end -->\n") {
+		t.Fatalf("the granted --agents-md output is the block and nothing else: %q", agentsAfter.stdout)
+	}
+	// And the block it prints is the block init installs for the same manifest.
+	if r := f.run(t, bin, "init", "--agents-md"); r.exit != 0 {
+		t.Fatalf("init --agents-md exit = %d (stdout: %q)", r.exit, r.stdout)
+	}
+	installed, err := os.ReadFile(filepath.Join(f.repo, "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("init --agents-md did not write AGENTS.md: %v", err)
+	}
+	if string(installed) != agentsAfter.stdout {
+		t.Fatalf("the installed block diverges from show --agents-md on a granted machine:\n%q\n%q", installed, agentsAfter.stdout)
+	}
+
+	// No check declared: no line, in any mode, and granting changes nothing
+	// byte for byte — including the delivery block.
+	noChecks := t63FixtureRepo(t, func(string) string { return t67NoChecksManifest() })
+	textNo := noChecks.run(t, bin, "show")
+	jsonNo := noChecks.run(t, bin, "show", "--json")
+	agentsNo := noChecks.run(t, bin, "show", "--agents-md")
+	for mode, r := range map[string]runResult{"show": textNo, "show --json": jsonNo, "show --agents-md": agentsNo} {
+		if r.exit != 0 {
+			t.Fatalf("%s on a no-checks manifest exit = %d (stdout: %q stderr: %q)", mode, r.exit, r.stdout, r.stderr)
+		}
+		if strings.Contains(r.stdout, t67GrantLine) || strings.Contains(r.stdout, "not granted") {
+			t.Fatalf("%s must not carry the not-granted line when no check is declared: %q", mode, r.stdout)
+		}
+	}
+	if g := noChecks.run(t, bin, "grant", "--all"); g.exit != 0 {
+		t.Fatalf("grant --all on a no-checks manifest exit = %d (stdout: %q)", g.exit, g.stdout)
+	}
+	if after := noChecks.run(t, bin, "show"); after.stdout != textNo.stdout {
+		t.Fatalf("granting changed the show text of a no-checks manifest:\n%q\n%q", textNo.stdout, after.stdout)
+	}
+	if after := noChecks.run(t, bin, "show", "--json"); after.stdout != jsonNo.stdout {
+		t.Fatalf("granting changed the show --json output of a no-checks manifest:\n%q\n%q", jsonNo.stdout, after.stdout)
+	}
+	if after := noChecks.run(t, bin, "show", "--agents-md"); after.stdout != agentsNo.stdout {
+		t.Fatalf("granting changed the --agents-md block of a no-checks manifest:\n%q\n%q", agentsNo.stdout, after.stdout)
+	}
+	if r := noChecks.run(t, bin, "init", "--agents-md"); r.exit != 0 {
+		t.Fatalf("init --agents-md on a no-checks manifest exit = %d (stdout: %q)", r.exit, r.stdout)
+	}
+	noChecksBlock, err := os.ReadFile(filepath.Join(noChecks.repo, "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(noChecksBlock) != agentsNo.stdout {
+		t.Fatalf("the no-checks block diverges from show --agents-md:\n%q\n%q", noChecksBlock, agentsNo.stdout)
+	}
+}
+
+// textAgentsBlock strips the trailing S27.2 line from a `show --agents-md`
+// output, leaving the block the granted machine must render.
+func textAgentsBlock(out string) string {
+	return strings.TrimSuffix(out, t67GrantLine+"\n")
+}
+
+// TestSmokeT67RefusalNamesCapabilityNotFingerprint: S27.3. The exit-5 refusal
+// of baseline, check and delta names the capability as type/name, and the full
+// fingerprint travels only in error.details.fingerprint — where the machine that
+// grants it reads it.
+func TestSmokeT67RefusalNamesCapabilityNotFingerprint(t *testing.T) {
+	f := t63FixtureRepo(t, t63Manifest)
+	bin := faustBin(t)
+
+	refusal := f.run(t, bin, "check", "--json")
+	if refusal.exit != 5 {
+		t.Fatalf("check without a grant exit = %d, want 5 (stdout: %q stderr: %q)", refusal.exit, refusal.stdout, refusal.stderr)
+	}
+	env := decodeEnvelope(t, refusal)
+	errObj, _ := env["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "capability_not_granted" {
+		t.Fatalf("error = %v, want capability_not_granted", env["error"])
+	}
+	msg, _ := errObj["message"].(string)
+	if !strings.Contains(msg, "checks/declared") {
+		t.Fatalf("the refusal must name the capability as type/name: %q", msg)
+	}
+	if strings.Contains(msg, "sha256:") {
+		t.Fatalf("the refusal message must not carry the fingerprint: %q", msg)
+	}
+	details, _ := errObj["details"].(map[string]any)
+	fp, _ := details["fingerprint"].(string)
+	if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(fp) {
+		t.Fatalf("error.details.fingerprint = %q, want sha256:<64 lowercase hex>", fp)
+	}
+
+	// Text mode of all three commands: the name, never the hash.
+	for _, cmd := range []string{"baseline", "check", "delta"} {
+		r := f.run(t, bin, cmd)
+		if r.exit != 5 {
+			t.Fatalf("%s without a grant exit = %d, want 5 (stdout: %q)", cmd, r.exit, r.stdout)
+		}
+		if !strings.Contains(r.stdout, "checks/declared") {
+			t.Fatalf("%s exit-5 text must name the capability: %q", cmd, r.stdout)
+		}
+		if strings.Contains(r.stdout, "sha256:") {
+			t.Fatalf("%s exit-5 text must not carry the fingerprint: %q", cmd, r.stdout)
+		}
+		if !strings.Contains(r.stdout, "faust grant --all") {
+			t.Fatalf("%s exit-5 text must name the granting command: %q", cmd, r.stdout)
+		}
+	}
+
+	// The fingerprint in details is the one the machine actually grants: the
+	// human runs the named command and the grant it writes is that fingerprint.
+	if g := f.run(t, bin, "grant", "--all"); g.exit != 0 {
+		t.Fatalf("grant --all exit = %d (stdout: %q)", g.exit, g.stdout)
+	}
+	list := decodeEnvelope(t, f.run(t, bin, "grant", "--list", "--json"))
+	listData := t67Data(t, list)
+	grants, _ := listData["grants"].([]any)
+	if len(grants) != 1 {
+		t.Fatalf("grant --list must report exactly the granted check set: %v", listData["grants"])
+	}
+	grant, _ := grants[0].(map[string]any)
+	if grant["fingerprint"] != fp {
+		t.Fatalf("the granted fingerprint %v is not the one the refusal named in details: %q", grant["fingerprint"], fp)
+	}
+	if grant["capability_type"] != "checks" || grant["capability_name"] != "declared" {
+		t.Fatalf("the granted capability is not checks/declared: %v", grant)
+	}
+	// And it unblocks the daily verb: the same invocation now measures.
+	after := f.run(t, bin, "check", "--json")
+	if after.exit != 3 {
+		t.Fatalf("granted check exit = %d, want 3 (registered the base) (stdout: %q)", after.exit, after.stdout)
 	}
 }

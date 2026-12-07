@@ -149,12 +149,32 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 	// document is the resolved check set — each check's name, command, cwd,
 	// env, timeout, output cap and stdin mode — so a change to any byte of the
 	// set produces a new fingerprint and therefore needs a new grant.
-	if checks := baseline.Enumerate(m, repoRoot); len(checks) > 0 {
-		add(baseline.CheckSetID, baseline.CheckSetType, baseline.CheckSetName, baseline.SetDoc(checks))
+	if checkSet := CheckSet(m, repoRoot); checkSet != nil {
+		caps = append(caps, *checkSet)
 	}
 
 	sort.Slice(caps, func(i, j int) bool { return caps[i].ID < caps[j].ID })
 	return caps
+}
+
+// CheckSet resolves the declared check set as a capability (S24), or nil when
+// the manifest declares no check. The document is baseline.SetDoc over the
+// declared checks, so the fingerprint covers each check's name, command, cwd,
+// env, timeout, output cap and stdin mode; `grant`, `suite` and the attribution
+// commands all read the identity from here instead of recomputing it.
+func CheckSet(m *manifest.Manifest, repoRoot string) *Capability {
+	checks := baseline.Enumerate(m, repoRoot)
+	if len(checks) == 0 {
+		return nil
+	}
+	doc := baseline.SetDoc(checks)
+	return &Capability{
+		ID:          baseline.CheckSetID,
+		Type:        baseline.CheckSetType,
+		Name:        baseline.CheckSetName,
+		Fingerprint: Fingerprint(doc),
+		Doc:         doc,
+	}
 }
 
 func contentHash(repoRoot, rel string) string {

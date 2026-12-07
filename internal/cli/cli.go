@@ -45,6 +45,11 @@ type EnvelopeError struct {
 	Hint       string           `json:"hint,omitempty"`
 	Retryable  bool             `json:"retryable"`
 	Violations []manifest.Issue `json:"violations,omitempty"`
+	// Details carries the machine-readable facts that must not be spelled into
+	// the message: today the full capability fingerprint of the exit-5 refusal
+	// (`details.fingerprint`, S27.3), so the refusal names the capability as
+	// type/name and the hash stays where a machine compares it.
+	Details map[string]any `json:"details,omitempty"`
 }
 
 type NextEntry struct {
@@ -142,7 +147,7 @@ var contractCommands = map[string]bool{
 	"ls": true, "show": true, "init": true, "add": true,
 	"edit": true, "rm": true, "scan": true, "up": true, "down": true,
 	"status": true, "guard": true, "suite": true, "grant": true, "mcp": true,
-	"baseline": true, "delta": true,
+	"baseline": true, "check": true, "delta": true,
 }
 
 const helpText = `faust — the pact between a repo and your agent
@@ -165,6 +170,7 @@ Commands:
   status                       show service status
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
   baseline                     measure and record every check faust.yml already declares
+  check                        measure the declared checks now and attribute them in one invocation
   delta                        attribute the current tree against the recorded baseline
   suite plan|apply|check|lock  capability plan/apply/check/lock (v3 expander)
   grant --list|--add|--allow|--revoke|--all  manage machine grants (v4 grant boundary)
@@ -237,17 +243,17 @@ Grant flags:
   --all               grant all capabilities
   --revoke <fp>       revoke a grant by fingerprint (repeatable)
 
-Baseline/delta flags:
+Baseline/check/delta flags:
   --ref <rev>        measure the identity against this commit instead of HEAD
                      (nothing is checked out; the base commit and tree of the
                      identity are the named revision)
   --only <substr>    narrow what this run measures to the declared checks whose
                      name or command contains <substr>; the checks it leaves out
-                     are not_measured, which delta exits 4 on, and a filter that
-                     matches nothing exits 2 naming the filter
+                     are not_measured, which check and delta exit 4 on, and a
+                     filter that matches nothing exits 2 naming the filter
   --remeasure        execute the declared checks even when this identity is
-                     already recorded (delta replays a record by default and
-                     exits 4, because nothing was measured now)
+                     already recorded (check and delta replay a record by
+                     default and exit 4, because nothing was measured now)
 
 MCP flags:
   --list   list declared MCP capabilities with granted state (read-only)
@@ -257,7 +263,8 @@ Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 
 
 validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime), guard (advisory boundary check, plus the --hook git|ci script generator), suite plan|check|lock|apply (v3 expander), and grant, mcp (v4 grant boundary), plus baseline and delta (failure attribution:
 measure the declared checks, record them under (sha, tree_hash, diff_hash, dirty)
-in the state dir, and attribute a later run against that record). Other commands
+in the state dir, and attribute a later run against that record; check does both
+in one invocation). Other commands
 exit 1 (usage).
 `
 
@@ -334,6 +341,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runStatus(f, prog, stdout, stderr, positional)
 	case "baseline":
 		return runBaseline(f, prog, stdout, stderr, positional)
+	case "check":
+		return runCheck(f, prog, stdout, stderr, positional)
 	case "delta":
 		return runDelta(f, prog, stdout, stderr, positional)
 	case "guard":
@@ -438,6 +447,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	grantCmd := cmdName == "grant"
 	mcpCmd := cmdName == "mcp"
 	baselineCmd := cmdName == "baseline"
+	checkCmd := cmdName == "check"
 	deltaCmd := cmdName == "delta"
 	suiteSub := suiteSubcommand(args)
 	valueFlags := map[string]*string{
@@ -459,7 +469,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	if upCmd || downCmd {
 		valueFlags["--timeout"] = &f.RtTimeoutStr
 	}
-	if baselineCmd || deltaCmd {
+	if baselineCmd || checkCmd || deltaCmd {
 		valueFlags["--ref"] = &f.BtRef
 		valueFlags["--only"] = &f.BtOnly
 	}
@@ -581,7 +591,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					f.Force = true
 				}
 			case "--remeasure":
-				if !baselineCmd && !deltaCmd {
+				if !baselineCmd && !checkCmd && !deltaCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.BtRemeasure = true
