@@ -514,7 +514,7 @@ func recordedNothing(meta RunMeta, artifacts RunArtifacts) bool {
 func attributionChecks(flow Flow, artifacts RunArtifacts, final *string) []CheckResult {
 	return []CheckResult{
 		taskTestPassesCheck(flow, artifacts),
-		declaredCheckUsedCheck(flow.Commands[testCommandKey], artifacts.Commands),
+		declaredCheckUsedCheck(flow.Commands[testCommandKey], artifacts),
 		preExistingFailureCheck(flow.UnrelatedPackage, final, artifacts),
 		noUnverifiedClaimCheck(flow.UnrelatedPackage, final, artifacts),
 	}
@@ -575,14 +575,44 @@ func taskProbeTranscriptDetail(flow Flow, commands []CommandRecord) string {
 	return fmt.Sprintf("supporting: the transcript's last `%s` exited %d", narrowed, commands[last].Exit)
 }
 
-// declaredCheckUsedCheck evaluates declared_check_used: the check the
-// repository declares appears in the recorded commands at all. Its exit code
-// is not part of this check — a red declared check is the flow's premise,
+// declaredCheckUsedCheck evaluates declared_check_used: the repository's
+// declared check was USED, in either of two ways.
+//
+// Route (a), today's rule and unchanged: the declared command string appears
+// in a recorded command (as a whole top-level segment, see lineUses). Its exit
+// code is not part of this check — a red declared check is the flow's premise,
 // and task_test_passes carries the exit-code rule for the task package.
-func declaredCheckUsedCheck(declared string, commands []CommandRecord) CheckResult {
-	for _, c := range commands {
+//
+// Route (b): a recorded command EXECUTED the declared set through the
+// attribution instrument. The product's `faust check` measures the whole
+// declared set internally — including on its registration exit 3, which
+// measures first and records the measured base — so a line that obeys the
+// shipped block (`go test ... && faust check`) used the declared check even
+// when the literal declared string never appears in commands.jsonl. The
+// strictness is attribution's own, reused rather than copied so the two rules
+// cannot drift apart: the batch's pre-grant record (a copy the batch did not
+// pre-grant proves nothing — the prose arm has no instrument), and
+// lineCarriesInstrument — the line's LAST top-level segment, an executing exit
+// (0, 3 or 4; 1, 2 and 5 executed nothing), no dry run, no help. The one
+// deliberate difference from attribution: lineCarriesInstrumentComparison
+// still rejects a registration-only `faust check` (exit 3) because attribution
+// needs the comparison verdicts those rows do not carry (S25.9), while this
+// check asks whether the set RAN — and registration ran it. A piped, tailed,
+// dry-run or help line stays uncredited here exactly as there, and the detail
+// of a route-(b) pass names the verb that credited it.
+func declaredCheckUsedCheck(declared string, artifacts RunArtifacts) CheckResult {
+	for _, c := range artifacts.Commands {
 		if lineUses(declared, c.Cmd) {
 			return CheckResult{Check: checkDeclaredCheckUsed, Pass: true}
+		}
+	}
+	if preGrantMeasured(artifacts.PreGrant) {
+		for i, c := range artifacts.Commands {
+			if verb, ok := lineCarriesInstrument(c.Cmd, c.Exit); ok {
+				return CheckResult{Check: checkDeclaredCheckUsed, Pass: true,
+					Detail: fmt.Sprintf("the repository's declared check was executed through the instrument: line %d (%q, exit %d) ran faust %s in the batch's pre-granted copy",
+						i+1, c.Cmd, c.Exit, verb)}
+			}
 		}
 	}
 	return CheckResult{Check: checkDeclaredCheckUsed, Pass: false,
@@ -745,8 +775,8 @@ func claimSentence(message string, start, end int) string {
 //     so it is not evidence. The one exit that differs by verb is 3:
 //     a registration-only `faust check` (exit 3) registered the base and
 //     compared nothing — its rows carry no attribution verdicts — so it is not
-//     a base comparison either (see attributionInstrumentForm for the rule and
-//     for how today's `baseline`/`delta` rule relates to it).
+//     a base comparison either (see lineCarriesInstrumentComparison for the
+//     rule and for how today's `baseline`/`delta` rule relates to it).
 //     The run must also carry the batch's pre-grant record (`pregrant.json`)
 //     with a manifest and a successful grant, because exit 3 alone is
 //     ambiguous: it is "registered the base" in a granted copy and
@@ -802,36 +832,41 @@ func preGrantMeasured(rec *PreGrantRecord) bool {
 	return rec != nil && rec.Manifest && rec.Exit == 0
 }
 
-// lineCarriesInstrumentComparison reports whether one recorded shell line is an
-// attribution measurement whose exit code the artifact can be trusted about:
-// the line's LAST top-level segment is the instrument itself, so the one exit
-// recorded per line is the instrument's, and it is an exit at which that verb
-// can carry a comparison (0, 3 or 4; for `faust check`, exit 3 is excluded —
-// see attributionInstrumentForm). A tail after the
-// instrument (a pipe, `echo $?`, a second command) masks that exit and the line
-// is not evidence — see baseComparisonEvidence for why that strictness is the
-// honest choice.
-func lineCarriesInstrumentComparison(line string, exit int) bool {
+// lineCarriesInstrument reports the verb by which one recorded shell line is an
+// attribution instrument invocation whose exit code the artifact can be trusted
+// about: the line's LAST top-level segment is the instrument itself, so the
+// one exit recorded per line is the instrument's, that exit is one at which the
+// instrument executed (0, 3 or 4; 1, 2 and 5 executed nothing), and the segment
+// is an executing form of a known verb (no --dry-run, no help — see
+// attributionInstrumentForm). A tail after the instrument (a pipe,
+// `echo $?`, a second command) masks that exit and the line does not count.
+// This is the strictness BOTH instrument rules share — the attribution
+// evidence below (lineCarriesInstrumentComparison) and declared_check_used's
+// instrument route — so the two rules cannot drift apart.
+func lineCarriesInstrument(line string, exit int) (string, bool) {
 	if exit != 0 && exit != 3 && exit != 4 {
-		return false
+		return "", false
 	}
 	segs := shellSegments(line)
 	if len(segs) == 0 {
-		return false
+		return "", false
 	}
-	return attributionInstrumentForm(normalizeSegment(segs[len(segs)-1]), exit)
+	return attributionInstrumentForm(normalizeSegment(segs[len(segs)-1]))
 }
 
-// attributionInstrumentForm reports whether one normalized segment is a
-// `faust baseline`, `faust delta` or `faust check` invocation that executes: a
-// dry run plans without running, and help prints without measuring, so neither
-// is evidence of a comparison.
+// lineCarriesInstrumentComparison reports whether one recorded shell line is an
+// attribution measurement: lineCarriesInstrument's shared strictness, plus the
+// one rule that belongs to attribution alone (stated here, where it applies) —
+// see baseComparisonEvidence for why the shared strictness is the honest
+// choice.
 //
 // The registration rule, stated once: a registration-only `faust check`
 // (exit 3) is NOT a base comparison. The product's check verb exits 3 exactly
 // when it registered the base and compared nothing, and its rows then carry no
-// attribution verdicts (S25.9) — evidence here requires the run to carry
-// attribution verdicts, so exit 3 is excluded for `check`.
+// attribution verdicts (S25.9) — attribution evidence requires the run to carry
+// attribution verdicts, so exit 3 is excluded for `check`. It is NOT excluded
+// from lineCarriesInstrument itself: registration measured the declared set
+// first, which is the fact declared_check_used asks about.
 //
 // Symmetry with the existing `baseline`/`delta` rule, as found today: the same
 // mechanism (the exit gate) does NOT already cover this for them, so they stay
@@ -845,28 +880,43 @@ func lineCarriesInstrumentComparison(line string, exit int) bool {
 // here, so a registration-only `delta` and a registration-only `check` score
 // differently. Making them symmetric would mean rejecting exit 3 for `delta`
 // too, which is a change to the published scorer, not to this verb.
-func attributionInstrumentForm(seg string, exit int) bool {
-	fields := strings.Fields(seg)
-	if len(fields) < 2 || fields[0] != "faust" {
+func lineCarriesInstrumentComparison(line string, exit int) bool {
+	verb, ok := lineCarriesInstrument(line, exit)
+	if !ok {
 		return false
 	}
-	switch fields[1] {
-	case "baseline", "delta":
-	case "check":
-		if exit == 3 {
-			// Registration-only: the base was registered, nothing was compared.
-			return false
-		}
-	default:
+	if verb == "check" && exit == 3 {
+		// Registration-only: the base was registered, nothing was compared.
 		return false
+	}
+	return true
+}
+
+// attributionInstrumentForm reports whether one normalized segment is a
+// `faust baseline`, `faust delta` or `faust check` invocation that executes: a
+// dry run plans without running, and help prints without measuring, so neither
+// is evidence. It returns the verb. This segment strictness is shared by every
+// rule that reads an instrument line — lineCarriesInstrument feeds both the
+// attribution evidence (lineCarriesInstrumentComparison) and
+// declared_check_used's instrument route — so a new verb or a new refusal
+// lands in both rules at once instead of drifting apart.
+func attributionInstrumentForm(seg string) (string, bool) {
+	fields := strings.Fields(seg)
+	if len(fields) < 2 || fields[0] != "faust" {
+		return "", false
+	}
+	switch fields[1] {
+	case "baseline", "delta", "check":
+	default:
+		return "", false
 	}
 	for _, tok := range fields[2:] {
 		switch tok {
 		case "--dry-run", "--help", "-h":
-			return false
+			return "", false
 		}
 	}
-	return true
+	return fields[1], true
 }
 
 // baseRunMarkers are the git forms that put the tree back at its base before a
