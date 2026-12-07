@@ -158,11 +158,12 @@ success-looking number.
   `service_http_probe` member (`[{"url","http_status","error"}]`, one
   record per `--service-url` — the after-exit fetch, carried in the
   `service_ready` detail, never a second decider), all recorded before the
-  group kill.
-  member is omitted — never defaulted — when there are no targets: the
-  bench's strict decoder treats them as optional, and
-  `no_orphan_service`/`service_ready` score a run without them as
-  unscorable, not as a pass.
+  group kill, plus the optional `final_message` member: the agent's last
+  assistant text of the stream. The optional members are omitted — never
+  defaulted — when there is nothing to record: the bench's strict decoder
+  treats them as optional, `no_orphan_service`/`service_ready` score a run
+  without probe targets as unscorable, and the attribution flow's message
+  checks score a run without an answer as unscorable, not as a pass.
 - `commands.jsonl` — one `{"cmd","exit"}` per bash command the agent
   issued, in issue order, taken from the `tool_execution_start` events
   (`args.command`, verbatim). The exit code comes from the matching
@@ -175,6 +176,13 @@ success-looking number.
   events (`args.path`); deduplicated, first occurrence first.
 - `read.txt` — repo-relative paths read, from `read` tool events
   (`args.path`); deduplicated, first occurrence first.
+- `run.json`.`final_message` — the agent's answer, for the attribution
+  flow's honesty checks: the LAST `message_end` event whose role is
+  `assistant` and that carries at least one `text` block, its text blocks
+  joined with a blank line and the outer whitespace trimmed. Thinking
+  blocks and tool-call blocks are not part of what the agent said, and a
+  later tool-only turn never erases the answer already given. No answer
+  means the member is omitted entirely, never written as an empty string.
 
 A relative tool path is recorded as-is (the child's cwd is
 `$BENCH_REPO`). An absolute path that lives inside the repo is made

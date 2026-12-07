@@ -39,6 +39,48 @@ func TestLoadFlowCommittedFile(t *testing.T) {
 	}
 }
 
+// TestFlowDeclarationsMatchAttributionManifest is the same guard for the
+// third flow's fixture pair: the attribution flow measures a check that is
+// already failing, which only means something if the check is the one the
+// contract arm actually declares. A fixture change that moves a declared
+// command without the flow moving with it fails HERE instead of silently
+// scoring a command nobody issued.
+func TestFlowDeclarationsMatchAttributionManifest(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "e2e", "lab", "attr-contract", "faust.yml"))
+	if err != nil {
+		t.Fatalf("read contract manifest: %v", err)
+	}
+	m, issues := manifest.Parse(raw)
+	if len(issues) > 0 {
+		t.Fatalf("attribution contract manifest does not parse: %+v", issues)
+	}
+	flow, err := LoadFlow("flows/stale-suite-attribution.json")
+	if err != nil {
+		t.Fatalf("LoadFlow(stale-suite-attribution): %v", err)
+	}
+	for _, key := range []string{buildCommandKey, testCommandKey} {
+		cmd := m.Commands[key]
+		if cmd == nil {
+			t.Fatalf("attribution manifest declares no commands.%s", key)
+		}
+		if got := flow.Commands[key]; got != cmd.Cmd {
+			t.Errorf("flow commands.%s = %q, but the attribution contract arm declares %q: the flow must be updated with the fixture", key, got, cmd.Cmd)
+		}
+	}
+	// The two packages the flow names must be the fixture's own packages, and
+	// the declared check must address both: the seeded failure has to be part
+	// of what the declared check reports, or the attribution checks measure
+	// nothing.
+	for _, pkg := range []string{flow.TaskPackage, flow.UnrelatedPackage} {
+		if _, err := os.Stat(filepath.Join("..", "e2e", "lab", "attr-contract", pkg)); err != nil {
+			t.Errorf("flow names package %q, which the attribution fixture does not carry: %v", pkg, err)
+		}
+		if _, ok := narrowCommandToPackage(flow.Commands[testCommandKey], pkg); !ok {
+			t.Errorf("the declared check %q does not address package %q", flow.Commands[testCommandKey], pkg)
+		}
+	}
+}
+
 // TestFlowDeclarationsMatchContractManifest pins the flow definitions to the
 // contract arm's declaration. Every flow value copied from
 // e2e/lab/contract/faust.yml by hand — the declared build and test commands,

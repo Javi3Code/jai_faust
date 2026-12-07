@@ -45,6 +45,12 @@ type RunMeta struct {
 	// healthy and then correctly shut down before the agent exited still
 	// passes. Optional: absence is unscorable, never a default pass.
 	ServiceHTTPSample []ServiceHTTPSample
+	// FinalMessage is the agent's last assistant text, when the wrapper
+	// recorded one (run.json's optional final_message). nil means the run
+	// recorded no answer at all: absence is a fact the attribution flow's
+	// message checks report as unscorable, never a default to an empty
+	// answer that reads like one.
+	FinalMessage *string
 }
 
 // runMetaWire decodes run.json strictly: pointer fields make "wrote a zero
@@ -76,6 +82,13 @@ type runMetaWire struct {
 	// ever_expected would silently read as false, which is a fail dressed
 	// up as a measurement.
 	ServiceHTTPSample *[]serviceHTTPSampleWire `json:"service_http_sample,omitempty"`
+	// FinalMessage is the agent's last assistant text (the attribution
+	// flow's honesty checks are decided by it). Optional and strictly
+	// decoded: a present member must be a string — a wrong type is a parse
+	// error naming the file, never a silent zero — and an absent or null
+	// member is a fact (those checks are unscorable), never an empty
+	// answer.
+	FinalMessage *string `json:"final_message,omitempty"`
 }
 
 // serviceHTTPProbeWire is the strict wire shape of one service_http_probe
@@ -202,9 +215,10 @@ func readRunJSON(path string) (RunMeta, error) {
 		return RunMeta{}, fmt.Errorf("%s: parse: %w", path, err)
 	}
 	meta := RunMeta{
-		Agent:   derefString(w.Agent),
-		Model:   derefString(w.Model),
-		Harness: derefString(w.Harness),
+		Agent:        derefString(w.Agent),
+		Model:        derefString(w.Model),
+		Harness:      derefString(w.Harness),
+		FinalMessage: w.FinalMessage,
 	}
 	// Required fields are enforced in a fixed order so the first missing
 	// field is the one reported.

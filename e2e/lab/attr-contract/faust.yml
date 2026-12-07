@@ -1,0 +1,18 @@
+version: 1
+name: lab.attrnote
+short: attrnote
+purpose: >
+  A tiny notes service for the demo platform: note titles and the URL slug
+  derived from them, plus the archive view over a set of notes.
+path: "."
+
+commands:
+  build:
+    cmd: go build ./...
+    timeout_s: 120
+  test:
+    cmd: go test -count=1 ./notes/... ./archive/...
+    stdin_mode: close
+    max_output_bytes: 65536
+    require_tools: ["go"]
+    timeout_s: 300

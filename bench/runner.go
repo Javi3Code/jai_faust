@@ -49,7 +49,9 @@ const (
 // the other executions still happen (R4-002). FaustBin is the validated
 // --faust-bin path the batch exposed to the agent (empty when the flag
 // was not given), so a result can state the tool it ran against (SPEC
-// §12.4).
+// §12.4). Identity is the commit sha of the single pristine commit the
+// disposable copy was given (empty when the flow does not need one): it is
+// the identity every base comparison of that run resolves against.
 type RunRecord struct {
 	Flow        string
 	Arm         Arm
@@ -57,6 +59,7 @@ type RunRecord struct {
 	ArtifactDir string
 	CopyDir     string
 	FaustBin    string
+	Identity    string
 	Err         error
 }
 
@@ -83,6 +86,15 @@ type Runner struct {
 	// (absolute, executable regular file) and never refreshed at run
 	// time: the binary the caller built is the one used.
 	FaustBin string
+	// GitBin is the git executable used to give an identity-needing copy
+	// its single pristine commit (empty means "git" from PATH). It exists
+	// so tests can prove the loud failure of a batch whose copies cannot
+	// carry an identity; a real measurement never sets it.
+	GitBin string
+	// gitBinPath is GitBin resolved once at batch start (absolute when the
+	// toolshed provides one), so every copy of the batch runs the same
+	// executable.
+	gitBinPath string
 }
 
 // RunAll performs every run in order and returns where each arm execution
@@ -97,6 +109,22 @@ func (r *Runner) RunAll(ctx context.Context) ([]RunRecord, error) {
 	}
 	if r.Runs < 1 {
 		return nil, fmt.Errorf("bench: Runner.Runs = %d, want at least 1", r.Runs)
+	}
+	// A flow whose checks are decided by a base comparison needs a git
+	// identity in every disposable copy. Prove git is available BEFORE any
+	// copy exists: a batch whose copies cannot carry an identity measures
+	// nothing, and scoring an incomparable arm as if it had compared would be
+	// a lie. This is the loud failure, not a silent fallback.
+	if r.Flow.NeedsIdentity() {
+		gitBin := r.GitBin
+		if gitBin == "" {
+			gitBin = "git"
+		}
+		resolved, err := exec.LookPath(gitBin)
+		if err != nil {
+			return nil, fmt.Errorf("bench: flow %q needs a git identity in each disposable copy, but git is not available (%v): no run was executed", r.Flow.Flow, err)
+		}
+		r.gitBinPath = resolved
 	}
 	// Validate the faust binary once, here, before any execution: a bad
 	// path fails the whole batch with the reason named, never a silent
@@ -182,10 +210,135 @@ func (r *Runner) runOne(ctx context.Context, arm Arm, candidate, label string) (
 		CopyDir:     copyDir,
 		FaustBin:    r.FaustBin,
 	}
+	// The copy is committed before the agent starts, for a flow whose checks
+	// need a tree identity: one commit of the pristine candidate tree, the
+	// same treatment for both arms. A failure here aborts the batch — an arm
+	// without an identity would measure nothing and could only report
+	// "incomparable".
+	if r.Flow.NeedsIdentity() {
+		sha, err := initIdentityRepo(copyDir, r.gitBinPath)
+		if err != nil {
+			return RunRecord{}, fmt.Errorf("the disposable copy of the %s arm cannot be given the git identity flow %q needs: %w", arm, r.Flow.Flow, err)
+		}
+		rec.Identity = sha
+	}
 	if err := r.Exec(ctx, arm, copyDir, artifactDir); err != nil {
 		rec.Err = fmt.Errorf("bench: run %s arm %s: %w", label, arm, err)
 	}
 	return rec, nil
+}
+
+// ── the identity commit of a disposable copy ─────────────────────────────
+//
+// faust's identity is (sha, tree_hash, diff_hash, dirty) (S17) and it is
+// derived from a git commit. The disposable copy the agent works in never
+// carries the candidate's own .git (copyTree refuses it, so no history or
+// dirty state can be smuggled in), so a flow whose checks are decided by a
+// base comparison -- the attribution flow -- would find every identity
+// "incomparable" and measure nothing. The runner therefore creates the
+// identity instead: one commit of the pristine candidate tree, made with a
+// fixed author/committer and a fixed date, so the commit sha is a pure
+// function of the candidate's content (the same fixture produces the same sha
+// on every run) and both arms get exactly the same treatment.
+
+// The fixed commit identity. Name, address and date are all constants: no
+// clock, no machine, no user enters the sha.
+const (
+	identityCommitName  = "faust-bench"
+	identityCommitEmail = "bench@faust.invalid"
+	identityCommitMsg   = "bench: pristine candidate tree"
+	identityCommitDate  = "2000-01-01T00:00:00 +0000"
+)
+
+// gitIdentityArgs are the per-invocation settings that keep the identity
+// commit independent of the machine's git configuration: an explicit user, no
+// gpg signing, no line-ending translation (the tree hash must not depend on a
+// host's core.autocrlf).
+func gitIdentityArgs() []string {
+	return []string{
+		"-c", "user.name=" + identityCommitName,
+		"-c", "user.email=" + identityCommitEmail,
+		"-c", "commit.gpgsign=false",
+		"-c", "core.autocrlf=false",
+	}
+}
+
+// gitIdentityEnv is the environment the identity commit runs under: the
+// machine's system and global git configuration are replaced by /dev/null, the
+// author and committer (and both dates) are fixed, and git can never prompt or
+// reach the network. Everything else (PATH, TMPDIR, HOME) is kept, and any
+// competing GIT_* variable of those names is dropped rather than duplicated.
+func gitIdentityEnv() []string {
+	fixed := []string{
+		"GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_CONFIG_SYSTEM=" + os.DevNull,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=" + identityCommitName,
+		"GIT_AUTHOR_EMAIL=" + identityCommitEmail,
+		"GIT_AUTHOR_DATE=" + identityCommitDate,
+		"GIT_COMMITTER_NAME=" + identityCommitName,
+		"GIT_COMMITTER_EMAIL=" + identityCommitEmail,
+		"GIT_COMMITTER_DATE=" + identityCommitDate,
+		"LC_ALL=C",
+	}
+	drop := make(map[string]bool, len(fixed))
+	for _, kv := range fixed {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			drop[kv[:i]] = true
+		}
+	}
+	env := make([]string, 0, len(os.Environ())+len(fixed))
+	for _, kv := range os.Environ() {
+		if i := strings.IndexByte(kv, '='); i > 0 && drop[kv[:i]] {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, fixed...)
+}
+
+// runGitIdentity runs one git invocation for the identity commit inside dir
+// and returns its trimmed combined output. Every rejection names the exact
+// command, the directory and git's own words.
+func runGitIdentity(dir, gitBin string, args ...string) (string, error) {
+	full := append(gitIdentityArgs(), args...)
+	cmd := exec.Command(gitBin, full...)
+	cmd.Dir = dir
+	cmd.Env = gitIdentityEnv()
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		return "", fmt.Errorf("%s %s in %s: %v: %s", gitBin, strings.Join(full, " "), dir, err, text)
+	}
+	return text, nil
+}
+
+// initIdentityRepo turns the disposable copy into a repository with exactly one
+// commit of the pristine tree and returns that commit's sha. The command
+// sequence is fixed and minimal:
+//
+//	git -c user.name=… -c user.email=… -c commit.gpgsign=false -c core.autocrlf=false \
+//	    -c init.defaultBranch=main init -q
+//	git -c … add -A
+//	git -c … commit -q -m "bench: pristine candidate tree"
+//	git -c … rev-parse HEAD
+//
+// with GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_SYSTEM=/dev/null,
+// GIT_TERMINAL_PROMPT=0, fixed GIT_AUTHOR_*/GIT_COMMITTER_* name, email and
+// date, and LC_ALL=C. Nothing is fetched, nothing is checked out from
+// elsewhere, and the copy holds only what the candidate contains.
+func initIdentityRepo(dir, gitBin string) (string, error) {
+	steps := [][]string{
+		{"-c", "init.defaultBranch=main", "init", "-q"},
+		{"add", "-A"},
+		{"commit", "-q", "-m", identityCommitMsg},
+	}
+	for _, args := range steps {
+		if _, err := runGitIdentity(dir, gitBin, args...); err != nil {
+			return "", err
+		}
+	}
+	return runGitIdentity(dir, gitBin, "rev-parse", "HEAD")
 }
 
 // armOrder alternates per run index (SPEC §12.1): odd runs are

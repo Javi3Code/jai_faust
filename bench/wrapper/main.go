@@ -169,9 +169,15 @@ func finalExit(childExit int, complete bool) int {
 type runState struct {
 	tokens      int64
 	sawAgentEnd bool
-	commands    []commandRecord
-	reads       []string
-	writes      []string
+	// finalMessage is the LAST assistant text of the stream (thinking and
+	// tool-only turns excluded): the agent's answer, which the attribution
+	// flow's honesty checks are decided by. Empty means the agent never
+	// produced one, and the member is then omitted from run.json — absence
+	// is a fact, never an empty answer.
+	finalMessage string
+	commands     []commandRecord
+	reads        []string
+	writes       []string
 }
 
 // commandRecord is one bash command the agent issued, verbatim, with its
@@ -195,10 +201,21 @@ type event struct {
 	Result     *executionResult           `json:"result"`
 }
 
-// message is the tail of a message_end event.
+// message is the tail of a message_end event. Content is the message's raw
+// content: pi prints an assistant answer as an array of content blocks and
+// some roles as a bare string, so it is kept raw and interpreted only for an
+// assistant message — a line the wrapper used to accept must never become a
+// stream error just because the wrapper learned to read the answer.
 type message struct {
-	Role  string `json:"role"`
-	Usage *usage `json:"usage"`
+	Role    string          `json:"role"`
+	Usage   *usage          `json:"usage"`
+	Content json.RawMessage `json:"content"`
+}
+
+// contentBlock is one decoded content block of a message.
+type contentBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
 // usage is pi's per-message token usage. tokens sums input+output only
@@ -279,8 +296,15 @@ func parseStream(r io.Reader, repo string) (*runState, error) {
 func applyEvent(st *runState, pending map[string]*commandRecord, seenRead, seenWrite map[string]bool, repo, repoResolved string, ev *event) {
 	switch ev.Type {
 	case "message_end":
-		if ev.Message != nil && ev.Message.Role == "assistant" && ev.Message.Usage != nil {
-			st.tokens += ev.Message.Usage.Input + ev.Message.Usage.Output
+		if ev.Message != nil && ev.Message.Role == "assistant" {
+			if ev.Message.Usage != nil {
+				st.tokens += ev.Message.Usage.Input + ev.Message.Usage.Output
+			}
+			// The last assistant message WITH text is the answer: a final
+			// tool-only turn must never erase the answer already given.
+			if text := assistantText(ev.Message); text != "" {
+				st.finalMessage = text
+			}
 		}
 	case "agent_end":
 		st.sawAgentEnd = true
@@ -313,6 +337,28 @@ func applyEvent(st *runState, pending map[string]*commandRecord, seenRead, seenW
 			}
 		}
 	}
+}
+
+// assistantText renders one assistant message's answer: its text blocks in
+// order, joined as one answer (several blocks are the same answer, not two
+// messages), with the outer whitespace trimmed. Thinking, tool-call and other
+// blocks contribute nothing, and content that is not an array of blocks (a
+// bare string, as pi writes for some roles) is not an answer.
+func assistantText(msg *message) string {
+	if len(msg.Content) == 0 {
+		return ""
+	}
+	var blocks []contentBlock
+	if err := json.Unmarshal(msg.Content, &blocks); err != nil {
+		return ""
+	}
+	var parts []string
+	for _, block := range blocks {
+		if block.Type == "text" && block.Text != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }
 
 // stringArg pulls a string field out of the raw args map.
@@ -632,6 +678,11 @@ type runMetaOut struct {
 	// is decided by: a service that was healthy and then correctly shut
 	// down before the agent exited still passes.
 	ServiceHTTPSample []serviceHTTPSampleOut `json:"service_http_sample,omitempty"`
+	// FinalMessage is the agent's last assistant text, written whenever the
+	// agent produced one (omitempty: a run with no answer records no member
+	// at all, so the bench's honesty checks are unscorable instead of
+	// reading an empty answer).
+	FinalMessage string `json:"final_message,omitempty"`
 }
 
 // cmdJSON is the wire shape of one commands.jsonl line, exactly
@@ -663,6 +714,7 @@ func writeArtifacts(cfg config, st *runState, exitCode int, wallClockMS int64, p
 		ServiceProbe:      probe,
 		ServiceHTTPProbe:  httpProbe,
 		ServiceHTTPSample: samples,
+		FinalMessage:      st.finalMessage,
 	}
 	metaRaw, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {

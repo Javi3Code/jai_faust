@@ -32,10 +32,50 @@ manifest is `faust.yml` and the lockfile is `faust.lock`.
 improvement batch.** The Go module ships the full command surface: v1
 (`validate`, `ls`, `show`, `init`, `add`, `edit`, `rm`, `scan`, `schema`),
 v2 (`up`, `down`, `status`, `guard` incl. the `--hook git|ci` script
-generator), v3 (`suite plan|apply|check|lock`), v4 (`grant`, `mcp`). The S11
-batch adds the `setup:`/`verification:` manifest sections, `init --pack <lang>`,
+generator), v3 (`suite plan|apply|check|lock`), v4 (`grant`, `mcp`), and
+failure attribution (`baseline`, `delta`). The S11 batch adds the
+`setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`
 output-liveness gate. No release yet.
+
+## Is this failure mine?
+
+Two commands answer it over the checks `faust.yml` **already** declares
+(`verification.checks[]` and `commands.*`, with their `cwd`, `env` and
+timeouts). Nothing new is authored for them, and nothing new has to be kept up
+to date:
+
+- **`faust baseline`** records what each declared check returns at this tree —
+  its exit code and a digest of its output — keyed by the identity
+  `(commit, tree, uncommitted diff, dirty)`.
+- **`faust delta`** names, per declared check, what changed against that record:
+  `newly_failing`, `still_failing_same_output`, `still_failing_changed_output`,
+  `fixed`, or `not_measured` for anything that did not run. With no baseline
+  recorded for the current identity it registers one and exits 3 naming the
+  command to repeat, so the short path stays one invocation. `--only <substr>`
+  narrows the check set, `--ref <rev>` records against a concrete commit,
+  `--json` emits a single `faust/v1` document, and `--dry-run` prints every
+  check it would run and runs none.
+
+The record lives in the state dir (`baseline/<repo-key>.json`, the eight most
+recent identities), never in the repository, and deleting it loses attribution
+history and nothing else.
+
+Two limits, stated rather than hidden:
+
+- **A grant is required before anything executes.** The declared check set is a
+  capability of its own (`checks/declared`), fingerprinted over the resolved
+  commands, `cwd`, `env` and timeouts — so a cloned `faust.yml` cannot run
+  arbitrary shell on the strength of having been cloned. Without a matching
+  grant both commands exit 5 and nothing runs; the message names the command
+  that fixes it (`faust grant --all`). One byte changed in one declared check is
+  a different fingerprint: exit 5 again until a human grants again.
+- **A check that was never measured is never green.** Exit 0 requires every
+  declared check to have been measured *and* passed; a timeout, a spawn failure,
+  a `cwd` outside the repository or a check that simply did not run is
+  `not_measured`, which is exit 4 — and `newly_failing` is only reachable when
+  the base run actually passed. A green base plus a red head is an attribution;
+  a red base is not this session's failure.
 
 The committed A/B contract experiment lives under `e2e/` (see
 [`e2e/README.md`](e2e/README.md)); the end-to-end smoke over it is in

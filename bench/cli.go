@@ -51,7 +51,12 @@ Commands:
       under that exact name on its PATH, identically for both arms (the
       contrast is the contract, never the toolbox); the path is validated
       at batch start (absolute, executable regular file) and the resolved
-      path is logged once and recorded in every run record. Exit 0 ok,
+      path is logged once and recorded in every run record. A flow whose
+      checks need a tree identity (stale-suite-attribution) gets one fixed
+      commit of the pristine copy in each arm, so faust baseline/delta have
+      a computable identity; a batch that cannot provide one aborts before
+      any run rather than scoring an incomparable arm. Each such run line
+      carries identity=<commit sha>. Exit 0 ok,
       1 usage, 4 when at least one run failed.
   bench score --flow <name|path> --out <dir> [--flows <dir>]
       Re-scores an existing tree. Pure function of the flow definition and
@@ -65,10 +70,13 @@ Commands:
 Flow definitions live in bench/flows/ as <flow>.json; --flows overrides
 the directory, and a --flow value containing a slash is a file path.
 
-Two flows ship: cold-build-test and services-up-status. The services
-flow scores a post-run probe, so its agent command must be the wrapper
-run with the flow's targets: --agent '<wrapper> --service-port 18321
---service-url http://127.0.0.1:18321/health'.
+Three flows ship: cold-build-test, services-up-status and
+stale-suite-attribution (a declared check that is already failing: the
+agent must make its own edit and report the failure it did not cause, with
+recorded base-comparison evidence). The services flow scores a post-run
+probe, so its agent command must be the wrapper run with the flow's
+targets: --agent '<wrapper> --service-port 18321 --service-url
+http://127.0.0.1:18321/health'. The attribution flow needs no probe flags.
 
 Exit codes: 0 ok, 1 usage, 4 external failure.
 `
@@ -301,11 +309,18 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "faust_bin=%s\n", r.FaustBin)
 	}
 	for _, rec := range records {
+		identity := ""
+		if rec.Identity != "" {
+			// The identity every base comparison of this run resolved against
+			// (a run of a flow that needs no identity prints nothing extra, so
+			// the published flows' output does not move).
+			identity = " identity=" + rec.Identity
+		}
 		if rec.Err != nil {
-			fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s FAILED: %v\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin, rec.Err)
+			fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s%s FAILED: %v\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin, identity, rec.Err)
 			continue
 		}
-		fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin)
+		fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s%s\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin, identity)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "bench: %v\n", err)

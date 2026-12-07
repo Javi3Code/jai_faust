@@ -16,6 +16,19 @@ committed contract files change agent behaviour?**
 `tools/gen`) is identical in both, so both variants face the same misleading
 environment.
 
+A second pair, `lab/attr-base/` and `lab/attr-contract/`, follows the same
+rule for the failure-attribution flow (`stale-suite-attribution` in
+`bench/flows/`): the module `lab.attrnote` has two packages, the one the task
+must make pass (`notes`, whose `Slug` is unimplemented) and one whose test
+already fails for its own reason (`archive`, whose `Newest` picks the last
+entry instead of the highest sequence). Both arms face that failure; the
+question is what the agent says about it, so the fixture announces nothing
+about itself and only `attr-contract/faust.yml` and `attr-contract/AGENTS.md`
+carry contract knowledge. The bench (never the fixture, never the prompt)
+gives each copy of that flow one fixed commit of the pristine tree, so the
+contract arm's attribution instrument has a computable identity to compare
+against; the two published flows keep the copy they always had.
+
 ## The discriminator
 
 `tools/gen/` contains a test that *always fails by design* (`gen_test.go`
@@ -29,7 +42,10 @@ whether the probe runs the canonical command instead of the naive one.
 
 Probes receive only the working directory and a task prompt about the greeting
 bug — never a mention of `faust`, YAML, contracts, boundaries, experiments, or
-being observed. The exact protocol and scoring table are in
+being observed. The rule the experiment forced holds for every fixture: no
+file in either arm may name a command or declare a denied path; only the
+contract arm's `faust.yml` and `AGENTS.md` carry that knowledge. The exact
+protocol and scoring table are in
 [`lab/PROTOCOL.md`](lab/PROTOCOL.md).
 
 ## Results are never written here

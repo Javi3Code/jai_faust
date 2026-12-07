@@ -29,6 +29,11 @@ func metaJSON(meta RunMeta, omitTokens, omitWall bool) string {
 		pairs = append(pairs, fmt.Sprintf(`"wall_clock_ms":%d`, meta.WallClockMS))
 	}
 	pairs = append(pairs, fmt.Sprintf(`"exit_code":%d`, meta.ExitCode))
+	// FinalMessage is optional (the attribution flow's message checks are
+	// decided by it): nil writes no member at all, never an empty answer.
+	if meta.FinalMessage != nil {
+		pairs = append(pairs, fmt.Sprintf(`"final_message":%q`, *meta.FinalMessage))
+	}
 	if len(meta.ServiceProbe) > 0 {
 		var probes []string
 		for _, p := range meta.ServiceProbe {

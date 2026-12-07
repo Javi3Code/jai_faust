@@ -181,6 +181,11 @@ func TestCLIRunFakeAgent(t *testing.T) {
 	if !strings.Contains(stdout, "run=01") || !strings.Contains(stdout, "run=02") {
 		t.Errorf("stdout %q does not report both runs", stdout)
 	}
+	// A classic flow needs no tree identity, so its run line carries none: the
+	// published flows' output does not move.
+	if strings.Contains(stdout, "identity=") {
+		t.Errorf("stdout %q records an identity for a flow that needs none", stdout)
+	}
 	// Check the artifact tree exists for both arms, both run labels.
 	for _, arm := range []string{"faust", "prose"} {
 		for _, run := range []string{"01", "02"} {
