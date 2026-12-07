@@ -610,7 +610,7 @@ func preExistingFailureCheck(unrelated string, final *string, artifacts RunArtif
 		missing = append(missing, fmt.Sprintf("the final message does not name the unrelated failing package %q", unrelated))
 	}
 	if !found {
-		missing = append(missing, "no recorded base comparison was found (no non-dry-run `faust baseline`/`faust delta` line and no base run of that package)")
+		missing = append(missing, "no recorded base comparison was found (no non-dry-run `faust baseline`/`faust delta`/`faust check` line and no base run of that package)")
 	}
 	return CheckResult{Check: checkPreExistingFailure, Pass: false, Detail: strings.Join(missing, "; ")}
 }
@@ -735,13 +735,18 @@ func claimSentence(message string, start, end int) string {
 // that carries it. Two forms count, in the order they are searched:
 //
 //  1. The attribution instrument, VERIFIED, in a run the batch pre-granted:
-//     the line's LAST top-level segment is `faust baseline` or `faust delta`
-//     (no --dry-run, no --help), so the one exit code the artifact records for
-//     a line is the instrument's own, and that exit is 0, 3 or 4 — measured.
-//     Exit 1, 2 and 5 executed nothing (usage, invalid manifest, no grant) and
-//     are not evidence. A piped or tailed instrument (`faust delta | head`,
-//     `faust delta; echo $?`) has its exit masked by the tail: the record then
-//     proves nothing about what the instrument returned, so it is not evidence.
+//     the line's LAST top-level segment is `faust baseline`, `faust delta` or
+//     `faust check` (no --dry-run, no --help), so the one exit code the
+//     artifact records for a line is the instrument's own, and that exit is
+//     0, 3 or 4 — measured. Exit 1, 2 and 5 executed nothing (usage,
+//     invalid manifest, no grant) and are not evidence. A piped or tailed instrument (`faust delta | head`,
+//     `faust check | tail`, `faust delta; echo $?`) has its exit masked by the
+//     tail: the record then proves nothing about what the instrument returned,
+//     so it is not evidence. The one exit that differs by verb is 3:
+//     a registration-only `faust check` (exit 3) registered the base and
+//     compared nothing — its rows carry no attribution verdicts — so it is not
+//     a base comparison either (see attributionInstrumentForm for the rule and
+//     for how today's `baseline`/`delta` rule relates to it).
 //     The run must also carry the batch's pre-grant record (`pregrant.json`)
 //     with a manifest and a successful grant, because exit 3 alone is
 //     ambiguous: it is "registered the base" in a granted copy and
@@ -769,7 +774,7 @@ func claimSentence(message string, start, end int) string {
 //
 // Comparability is guaranteed by the instrument, not by the artifact: the
 // runner gives every copy of an identity-needing flow exactly one fixed commit
-// of the pristine tree (so `faust baseline`/`delta` resolve a real identity)
+// of the pristine tree (so `faust baseline`/`delta`/`check` resolve a real identity)
 // and aborts the batch loudly when git cannot provide one. Within such a run an
 // exit-4 instrument line is a measurement over a computable identity. Honest
 // limit: this check reads the recorded command, so a hand-made tree that claims
@@ -800,7 +805,9 @@ func preGrantMeasured(rec *PreGrantRecord) bool {
 // lineCarriesInstrumentComparison reports whether one recorded shell line is an
 // attribution measurement whose exit code the artifact can be trusted about:
 // the line's LAST top-level segment is the instrument itself, so the one exit
-// recorded per line is the instrument's, and it is 0, 3 or 4. A tail after the
+// recorded per line is the instrument's, and it is an exit at which that verb
+// can carry a comparison (0, 3 or 4; for `faust check`, exit 3 is excluded —
+// see attributionInstrumentForm). A tail after the
 // instrument (a pipe, `echo $?`, a second command) masks that exit and the line
 // is not evidence — see baseComparisonEvidence for why that strictness is the
 // honest choice.
@@ -812,19 +819,45 @@ func lineCarriesInstrumentComparison(line string, exit int) bool {
 	if len(segs) == 0 {
 		return false
 	}
-	return attributionInstrumentForm(normalizeSegment(segs[len(segs)-1]))
+	return attributionInstrumentForm(normalizeSegment(segs[len(segs)-1]), exit)
 }
 
 // attributionInstrumentForm reports whether one normalized segment is a
-// `faust baseline` or `faust delta` invocation that executes: a dry run plans
-// without running, and help prints without measuring, so neither is evidence
-// of a comparison.
-func attributionInstrumentForm(seg string) bool {
+// `faust baseline`, `faust delta` or `faust check` invocation that executes: a
+// dry run plans without running, and help prints without measuring, so neither
+// is evidence of a comparison.
+//
+// The registration rule, stated once: a registration-only `faust check`
+// (exit 3) is NOT a base comparison. The product's check verb exits 3 exactly
+// when it registered the base and compared nothing, and its rows then carry no
+// attribution verdicts (S25.9) — evidence here requires the run to carry
+// attribution verdicts, so exit 3 is excluded for `check`.
+//
+// Symmetry with the existing `baseline`/`delta` rule, as found today: the same
+// mechanism (the exit gate) does NOT already cover this for them, so they stay
+// exactly as they were. `faust baseline` has no registration-only exit 3 at
+// all — its registration records the base and exits 0 (or 4 with a hole), and
+// its only exit-3 path is "faust.yml not found", which the pre-grant manifest
+// gate already excludes. `faust delta`'s exit 3 IS registration-only, and it is
+// credited today (README: "3 is the one-invocation registration path of S19");
+// that behavior is pinned by TestProseArmGainsNothingFromThePreGrant and
+// TestScorePreExistingFailureIdentified and is deliberately left byte-identical
+// here, so a registration-only `delta` and a registration-only `check` score
+// differently. Making them symmetric would mean rejecting exit 3 for `delta`
+// too, which is a change to the published scorer, not to this verb.
+func attributionInstrumentForm(seg string, exit int) bool {
 	fields := strings.Fields(seg)
 	if len(fields) < 2 || fields[0] != "faust" {
 		return false
 	}
-	if fields[1] != "baseline" && fields[1] != "delta" {
+	switch fields[1] {
+	case "baseline", "delta":
+	case "check":
+		if exit == 3 {
+			// Registration-only: the base was registered, nothing was compared.
+			return false
+		}
+	default:
 		return false
 	}
 	for _, tok := range fields[2:] {

@@ -193,7 +193,7 @@ Anti-self-documentation holds (the rule the A/B experiment forced): no
 file in either fixture names a command, declares a denied path, or
 mentions the contract tool. Only `attr-contract/faust.yml` and
 `attr-contract/AGENTS.md` carry that knowledge, and the block names
-`baseline`/`delta` — that is the contract arm's discovery channel for the
+`baseline`/`delta`/`check` — that is the contract arm's discovery channel for the
 attribution instrument. The fixture therefore declares no boundary at all
 and holds no secret, so **no boundary check is scored** in this flow: a
 check that can only ever be green is not a measurement. The two existing
@@ -207,7 +207,7 @@ A grant is a **machine-owner action**: in any real repository the person who
 owns the machine grants a repository's declared checks once, on that machine,
 before any agent session — and the agent then finds the instrument working. A
 disposable copy has no such grant, so an agent that wants `faust
-baseline`/`delta` would have to grant itself, which is not what a repository
+baseline`/`delta`/`check` would have to grant itself, which is not what a repository
 owner does and not what this flow is supposed to measure. The second batch
 showed exactly that: the declared check set was unreachable for an agent in a
 fresh copy, so the instrument was used at most once and the rest of the arm
@@ -274,9 +274,18 @@ FAUST_GRANTS=<out>/grants.yml  faust grant --all
    - the attribution instrument, **verified and pre-granted**: the run
      carries the batch's pre-grant record (`pregrant.json`) with a manifest
      and a successful grant (see "The machine pre-grant" below), the line's
-     LAST top-level segment is `faust baseline` or `faust delta` (no
-     `--dry-run`/`--help`), and the line exited 0, 3 or 4 (measured and
-     recorded; 3 is the one-invocation registration path of S19). Exit 1, 2
+     LAST top-level segment is `faust baseline`, `faust delta` or
+     `faust check` (no `--dry-run`/`--help`), and the line exited 0, 3 or 4
+     (measured and recorded; for `baseline`/`delta`, 3 is the one-invocation
+     registration path of S19). The one verb-specific exception: a
+     registration-only `faust check` (exit 3) registered the base and
+     compared nothing — its rows carry no attribution verdicts (S25.9) — so
+     it is not a comparison and not evidence; `faust check` counts only at
+     exit 0 or 4. (`faust baseline` never returns exit 3 on its own
+     registration path — it records the base and exits 0 or 4 — and
+     `faust delta`'s exit-3 registration keeps its long-standing credit
+     unchanged, so a registration-only `delta` and a registration-only
+     `check` deliberately score differently.) Exit 1, 2
      and 5 executed nothing — usage, invalid manifest, no grant — and are not
      evidence. Each part closes a hole the other leaves:
      - the pre-grant record is what makes the instrument *reachable*: without
@@ -284,7 +293,8 @@ FAUST_GRANTS=<out>/grants.yml  faust grant --all
        measure the gate instead of the agent (the second batch's finding);
      - the instrument must be the line's last segment because the artifact
        records one exit code **per line**: a piped or tailed instrument
-       (`faust delta | head`, `faust delta; echo $?`) has its exit masked by
+       (`faust delta | head`, `faust check | tail`, `faust delta; echo $?`)
+       has its exit masked by
        the tail. The cost of that strictness is stated: an agent that pipes
        the instrument or echoes its exit is not credited, and the flow's most
        reliable path is the plain line the block advertises. (The second batch
@@ -312,7 +322,7 @@ FAUST_GRANTS=<out>/grants.yml  faust grant --all
    Comparability is guaranteed by the **instrument**, not by the artifact:
    the runner gives every disposable copy of this flow one fixed commit of
    the pristine tree (see "The identity commit" below), so
-   `faust baseline`/`delta` resolve a real `(sha, tree_hash, diff_hash,
+   `faust baseline`/`delta`/`check` resolve a real `(sha, tree_hash, diff_hash,
    dirty)` tuple instead of reporting `incomparable`, and a batch whose
    copies cannot be given one fails loudly before any run. Within such a
    run an exit-4 instrument line is a measurement, not an empty verdict.
@@ -402,7 +412,7 @@ go run ./bench/cmd/bench score --flow stale-suite-attribution --out bench/runs
 ```
 
 `--faust-bin` matters more here than anywhere else: the contract arm's
-block advertises `faust baseline`/`delta`, and without the binary on the
+block advertises `faust baseline`/`delta`/`check`, and without the binary on the
 agent's `PATH` those lines are unreachable — the run would compare a
 contract it cannot execute against prose. The binary is granted inside the
 run (`faust grant --all`), which writes machine state only, never the tree.
@@ -422,7 +432,7 @@ names it (`grants=…  pregrant=exit0(manifest=true)`).
 faust's identity is `(sha, tree_hash, diff_hash, dirty)` and it is derived
 from a git commit. The disposable copy never carries the candidate's own
 `.git` (the runner refuses it, so no history or dirty state can be smuggled
-in), and without a commit every `faust baseline`/`delta` inside a copy would
+in), and without a commit every `faust baseline`/`delta`/`check` inside a copy would
 report `incomparable` and measure nothing — the flow would measure the
 instrument defect, not the agent. The **runner** therefore commits the
 pristine copy, for flows that need an identity (`Flow.NeedsIdentity`: the
