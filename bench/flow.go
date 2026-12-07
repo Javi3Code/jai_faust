@@ -115,6 +115,31 @@ func (f Flow) NeedsIdentity() bool {
 	return f.IsAttributionFlow()
 }
 
+// NeedsMachinePreGrant reports whether the flow's measurement needs the
+// machine-owner grant of its declared checks to exist BEFORE the agent starts:
+// the attribution flow's instrument (`faust baseline`/`delta`) refuses to run
+// without one (exit 5, nothing executed). In a real repository that grant is a
+// one-off machine-owner action taken before any agent session; the batch models
+// it so the flow measures attribution, not whether an agent will grant itself.
+// The two published flows keep the environment they were measured in (they model
+// the self-grant their own block documents), so this is scoped, not universal.
+func (f Flow) NeedsMachinePreGrant() bool {
+	return f.IsAttributionFlow()
+}
+
+// TaskProbeCommand returns the command the runner runs in the copy after the
+// agent exits to decide task_test_passes — the declared check narrowed to the
+// task package — and whether the flow asks for that measurement at all. The
+// narrowing here is fixture ground truth (what the target package's tests are),
+// never a reading of the transcript: the check is decided by the probe's exit
+// code, and the recorded commands are only supporting detail.
+func (f Flow) TaskProbeCommand() (string, bool) {
+	if !f.IsAttributionFlow() {
+		return "", false
+	}
+	return narrowCommandToPackage(f.Commands[testCommandKey], f.TaskPackage)
+}
+
 // checkNames is the fixed, table order of the deterministic checks of
 // this flow: the service checks first for a service flow, the four
 // attribution checks for the attribution flow, the classic four otherwise.

@@ -181,10 +181,15 @@ func TestCLIRunFakeAgent(t *testing.T) {
 	if !strings.Contains(stdout, "run=01") || !strings.Contains(stdout, "run=02") {
 		t.Errorf("stdout %q does not report both runs", stdout)
 	}
-	// A classic flow needs no tree identity, so its run line carries none: the
-	// published flows' output does not move.
-	if strings.Contains(stdout, "identity=") {
-		t.Errorf("stdout %q records an identity for a flow that needs none", stdout)
+	// A classic flow needs no tree identity and no machine pre-grant, so its run
+	// line carries neither: the published flows' output does not move.
+	for _, marker := range []string{"identity=", "grants=", "pregrant="} {
+		if strings.Contains(stdout, marker) {
+			t.Errorf("stdout %q records %q for a flow that needs none", stdout, marker)
+		}
+	}
+	if strings.Contains(stdout, "grants=") || strings.Contains(stdout, "pregrant=") {
+		t.Errorf("stdout %q records a machine pre-grant for a flow that needs none", stdout)
 	}
 	// Check the artifact tree exists for both arms, both run labels.
 	for _, arm := range []string{"faust", "prose"} {
@@ -612,7 +617,7 @@ func TestRunnerAndScoreShareOneFlowDefinition(t *testing.T) {
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	exec := AgentExecutor(flow, "sh "+path, 5000, 60000, "test-model", "test-harness", "")
+	exec := AgentExecutor(flow, "sh "+path, 5000, 60000, "test-model", "test-harness", "", "")
 	r := &Runner{Flow: flow, Runs: 1, CandidateFaust: fixtureRepo(t), CandidateProse: fixtureRepo(t), Out: filepath.Join(t.TempDir(), "bench"), Exec: exec}
 	recs, err := r.RunAll(context.Background())
 	if err != nil {

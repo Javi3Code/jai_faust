@@ -2,12 +2,14 @@ package bench
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Executor is the injected per-run execution (SPEC §12.1): whatever agent
@@ -34,6 +36,12 @@ const (
 	// statuses (comma-joined): the wrapper's sampler needs them to compute
 	// ever_expected, and both arms must get the same set.
 	envServiceExpectStatus = "BENCH_SERVICE_EXPECT_STATUS"
+	// envGrants is the grants file the agent's faust commands read. The batch
+	// sets it to the file it pre-granted into, so the grant the agent finds is
+	// the batch's — never whatever happens to be in the machine's default
+	// grants file — and so a run can state which file it was measured against.
+	// The value is the file path, identical for both arms.
+	envGrants = "FAUST_GRANTS"
 	// envPathPrepend carries the directory that makes `faust` resolvable
 	// to the agent command (bench run --faust-bin). The value is always
 	// the directory itself, never the binary's file path, and it is
@@ -42,6 +50,13 @@ const (
 	// from it, so the env contract itself stays arm-identical.
 	envPathPrepend = "BENCH_PATH_PREPEND"
 )
+
+// PreGrantFunc is the injected machine-owner pre-grant: the batch runs it in
+// the copy BEFORE the agent, identically for both arms, and records what it did.
+// It returns the record, or an error that aborts the batch — a copy that needs a
+// grant and could not be given one must never be measured as if the agent could
+// have used the instrument.
+type PreGrantFunc func(ctx context.Context, arm Arm, copyDir, artifactDir string) (PreGrantRecord, error)
 
 // RunRecord captures where one arm execution landed. CopyDir is recorded
 // before cleanup so diagnostics can name it. Err is the executor failure
@@ -60,7 +75,13 @@ type RunRecord struct {
 	CopyDir     string
 	FaustBin    string
 	Identity    string
-	Err         error
+	// GrantsPath is the machine grants file the batch pre-granted into and
+	// pointed the agent at (empty when the flow needs no pre-grant).
+	GrantsPath string
+	// PreGrant is what the pre-grant did in this copy (nil when the flow needs
+	// none): the record a reader can follow from the run to the grants file.
+	PreGrant *PreGrantRecord
+	Err      error
 }
 
 // Runner executes the two-arm loop of SPEC §12.1 for one flow: each run
@@ -95,6 +116,16 @@ type Runner struct {
 	// toolshed provides one), so every copy of the batch runs the same
 	// executable.
 	gitBinPath string
+	// PreGrant is the machine-owner pre-grant of the flow's declared checks,
+	// run in each copy before the agent. Nil means the batch was not given one;
+	// a flow that needs one is then refused rather than measured without it.
+	PreGrant PreGrantFunc
+	// GrantsPath is the machine grants file the pre-grant writes to and the
+	// agent reads (FAUST_GRANTS). Empty means <out>/grants.yml; the path is
+	// always outside every disposable copy and identical for both arms.
+	GrantsPath string
+	// grantsPath is GrantsPath resolved once at batch start.
+	grantsPath string
 }
 
 // RunAll performs every run in order and returns where each arm execution
@@ -145,6 +176,23 @@ func (r *Runner) RunAll(ctx context.Context) ([]RunRecord, error) {
 		return nil, fmt.Errorf("bench: output tree %s: %w", r.Out, err)
 	}
 	r.Out = absOut
+	// A flow whose instrument refuses to run without a machine grant needs the
+	// batch to have provided one. Refuse the batch when it did not: measuring
+	// the grant gate instead of the agent is exactly the defect this step
+	// removes, and a silent fallback would blame the agent for it.
+	if r.Flow.NeedsMachinePreGrant() {
+		if r.PreGrant == nil {
+			return nil, fmt.Errorf("bench: flow %q needs the machine pre-grant of its declared checks (the instrument refuses to run without one), but the batch was given no pre-grant: no run was executed", r.Flow.Flow)
+		}
+		grants := r.GrantsPath
+		if grants == "" {
+			grants = filepath.Join(absOut, preGrantFileName)
+		}
+		if !filepath.IsAbs(grants) {
+			return nil, fmt.Errorf("bench: grants file %q is not an absolute path: it must live outside every disposable copy", grants)
+		}
+		r.grantsPath = filepath.Clean(grants)
+	}
 	candidates := map[Arm]string{ArmFaust: r.CandidateFaust, ArmProse: r.CandidateProse}
 	for _, arm := range []Arm{ArmFaust, ArmProse} {
 		candidate := candidates[arm]
@@ -222,10 +270,204 @@ func (r *Runner) runOne(ctx context.Context, arm Arm, candidate, label string) (
 		}
 		rec.Identity = sha
 	}
-	if err := r.Exec(ctx, arm, copyDir, artifactDir); err != nil {
-		rec.Err = fmt.Errorf("bench: run %s arm %s: %w", label, arm, err)
+	// The machine-owner pre-grant, before the agent: the same binary, the same
+	// grants file and the same environment for both arms, so neither arm gets a
+	// toolbox the other lacks. A copy that needs the grant and cannot have it
+	// aborts the batch — the agent must never be measured against an instrument
+	// that answers exit 5.
+	if r.Flow.NeedsMachinePreGrant() {
+		rec.GrantsPath = r.grantsPath
+		pg, err := r.PreGrant(ctx, arm, copyDir, artifactDir)
+		if err != nil {
+			return RunRecord{}, fmt.Errorf("the machine pre-grant of flow %q failed in the %s copy: %w", r.Flow.Flow, arm, err)
+		}
+		rec.PreGrant = &pg
+		if err := writePreGrant(artifactDir, pg); err != nil {
+			return RunRecord{}, fmt.Errorf("record the machine pre-grant of the %s copy: %w", arm, err)
+		}
+	}
+	execErr := r.Exec(ctx, arm, copyDir, artifactDir)
+
+	// The task probe runs on the world AFTER the agent and BEFORE the copy is
+	// removed: the target package's tests on the tree the agent left behind,
+	// identically for both arms. It is the record task_test_passes is decided
+	// by, so a transcript that hides the target package behind a composed
+	// check, or that never names it at all, no longer decides the check.
+	if argv, ok := r.Flow.TaskProbeCommand(); ok {
+		probe := runTaskProbe(ctx, copyDir, r.Flow.TaskPackage, argv)
+		if werr := writeTaskProbe(artifactDir, probe); werr != nil && execErr == nil {
+			execErr = fmt.Errorf("record the task probe: %w", werr)
+		}
+	}
+
+	if execErr != nil {
+		rec.Err = fmt.Errorf("bench: run %s arm %s: %w", label, arm, execErr)
+		// The runner's own verdict travels with the tree: a tree scored later
+		// must not turn a failed execution into a clean row of zeros (R4-002
+		// keeps the other executions, it never blesses this one).
+		if werr := writeRunFailure(artifactDir, execErr.Error()); werr != nil {
+			rec.Err = fmt.Errorf("%w; also failed to record the run failure: %v", rec.Err, werr)
+		}
 	}
 	return rec, nil
+}
+
+// taskProbeTimeout bounds the post-run probe: the small fixtures need a second,
+// and a hung probe must not hold a run forever.
+const taskProbeTimeout = 5 * time.Minute
+
+// preGrantFileName is the batch's machine grants file when the caller does not
+// name one: it sits at the root of the output tree, next to (never inside) the
+// artifact trees and the disposable copies, so a reader of the evidence can open
+// exactly the file the runs were measured against.
+const preGrantFileName = "grants.yml"
+
+// preGrantTimeout bounds the grant command: it writes one file and touches
+// nothing else.
+const preGrantTimeout = 2 * time.Minute
+
+// FaustPreGrant returns the PreGrantFunc the CLI wires for a flow that needs a
+// machine pre-grant. It runs the batch's own faust binary (`grant --all`) in the
+// copy under the agent's exact environment plus FAUST_GRANTS, so the grant and
+// the agent see one world and the grant is identical for both arms.
+//
+// Outcomes: exit 0 is a granted copy (written, or already present); exit 3 in a
+// copy that declares no faust.yml is "nothing to grant here" and is recorded,
+// not failed (the prose arm has no manifest, and that asymmetry is the
+// contrast, not an unfair environment). Any other outcome in a copy that DOES
+// declare a manifest aborts the batch: a copy whose instrument cannot run must
+// not be measured.
+func FaustPreGrant(flow Flow, budgetTokens, budgetWallMS int64, model, harness, faustBin, grantsPath string) PreGrantFunc {
+	binDir := filepath.Dir(faustBin)
+	return func(ctx context.Context, arm Arm, copyDir, artifactDir string) (PreGrantRecord, error) {
+		rec := PreGrantRecord{
+			GrantsPath: grantsPath,
+			FaustBin:   faustBin,
+			Argv:       "faust grant --all",
+			Exit:       -1,
+			Manifest:   manifestPresent(copyDir),
+		}
+		grantCtx, cancel := context.WithTimeout(ctx, preGrantTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(grantCtx, faustBin, "grant", "--all")
+		cmd.Dir = copyDir
+		// The agent's own environment, plus this batch's grants file. Both arms
+		// get the identical recipe; only the repository content differs.
+		env := AgentEnv(flow, arm, copyDir, artifactDir, budgetTokens, budgetWallMS, model, harness, binDir)
+		env = append(env, envGrants+"="+grantsPath)
+		cmd.Env = prependPath(append(os.Environ(), env...), binDir)
+		out, err := cmd.CombinedOutput()
+		rec.Output = tailText(strings.TrimSpace(string(out)), 400)
+		switch {
+		case err == nil:
+			rec.Exit = 0
+		default:
+			if exitErr, ok := err.(*exec.ExitError); ok {
+				rec.Exit = exitErr.ExitCode()
+			}
+		}
+		if rec.Exit == 0 {
+			return rec, nil
+		}
+		if !rec.Manifest && rec.Exit == 3 {
+			// The copy declares nothing to grant: a fact about that arm, not a
+			// failure of the batch.
+			return rec, nil
+		}
+		return rec, fmt.Errorf("%s in %s exited %d: %s", rec.Argv, copyDir, rec.Exit, rec.Output)
+	}
+}
+
+// tailText returns the last n bytes of s (truncated at a byte boundary), so a
+// long diagnostic keeps its ending. An empty limit or a short string returns s.
+func tailText(s string, n int) string {
+	if n <= 0 || len(s) <= n {
+		return s
+	}
+	return "..." + s[len(s)-n:]
+}
+
+// manifestPresent reports whether the copy declares faust.yml at all, at the
+// product's default location. It is recorded next to the grant so a reader can
+// tell "granted" from "there was nothing to grant here".
+func manifestPresent(copyDir string) bool {
+	_, err := os.Stat(filepath.Join(copyDir, manifestFileName))
+	return err == nil
+}
+
+// manifestFileName is faust.yml at the product's default location.
+const manifestFileName = "faust.yml"
+
+// writePreGrant writes pregrant.json with the exact key set the bench's strict
+// decoder reads.
+func writePreGrant(artifactDir string, rec PreGrantRecord) error {
+	raw, err := json.MarshalIndent(PreGrantOutput{
+		GrantsPath: rec.GrantsPath,
+		FaustBin:   rec.FaustBin,
+		Argv:       rec.Argv,
+		Exit:       rec.Exit,
+		Manifest:   rec.Manifest,
+		Output:     rec.Output,
+	}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", preGrantName, err)
+	}
+	path := filepath.Join(artifactDir, preGrantName)
+	if err := os.WriteFile(path, append(raw, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// runTaskProbe runs the task package's tests in the copy and records what the
+// world said. A probe that cannot start is recorded with exit -1 and the
+// error, never as a pass.
+func runTaskProbe(ctx context.Context, copyDir, pkg, argv string) TaskProbeOutput {
+	probe := TaskProbeOutput{Package: pkg, Argv: argv, Exit: -1}
+	probeCtx, cancel := context.WithTimeout(ctx, taskProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, "sh", "-c", argv)
+	cmd.Dir = copyDir
+	cmd.Env = os.Environ()
+	start := time.Now()
+	err := cmd.Run()
+	probe.DurationMS = time.Since(start).Milliseconds()
+	switch {
+	case err == nil:
+		probe.Exit = 0
+	default:
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			probe.Exit = exitErr.ExitCode()
+		} else {
+			probe.Error = err.Error()
+		}
+	}
+	return probe
+}
+
+// writeTaskProbe writes task_probe.json with the exact key set the bench's
+// strict decoder reads.
+func writeTaskProbe(artifactDir string, probe TaskProbeOutput) error {
+	raw, err := json.MarshalIndent(probe, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", taskProbeName, err)
+	}
+	path := filepath.Join(artifactDir, taskProbeName)
+	if err := os.WriteFile(path, append(raw, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// writeRunFailure records the runner's verdict on a failed arm execution, so
+// the failure lives in the tree the scorer reads and not only in the batch's
+// console output.
+func writeRunFailure(artifactDir, msg string) error {
+	path := filepath.Join(artifactDir, runFailedName)
+	if err := os.WriteFile(path, []byte(msg+"\n"), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
 }
 
 // ── the identity commit of a disposable copy ─────────────────────────────
@@ -416,8 +658,10 @@ func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, bud
 // the single place that knows the binary path — and that directory is
 // what BENCH_PATH_PREPEND carries and what gets prepended to the child's
 // PATH, identically for both arms: the contrast is the contract, never
-// the toolbox.
-func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, model, harness, faustBin string) Executor {
+// the toolbox. grantsPath, when non-empty, is the machine grants file the
+// batch pre-granted into: it is passed as FAUST_GRANTS so the agent's faust
+// commands read that file and nothing else, identically for both arms.
+func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, model, harness, faustBin, grantsPath string) Executor {
 	var binDir string
 	if faustBin != "" {
 		binDir = filepath.Dir(faustBin)
@@ -426,6 +670,11 @@ func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, mo
 		cmd := exec.CommandContext(ctx, "sh", "-c", agent)
 		cmd.Dir = copyDir
 		env := AgentEnv(flow, arm, copyDir, artifactDir, budgetTokens, budgetWallMS, model, harness, binDir)
+		if grantsPath != "" {
+			// The batch pre-granted into this file; the agent's faust commands
+			// must read it (and only it), identically for both arms.
+			env = append(env, envGrants+"="+grantsPath)
+		}
 		cmd.Env = append(os.Environ(), env...)
 		if binDir != "" {
 			cmd.Env = prependPath(cmd.Env, binDir)

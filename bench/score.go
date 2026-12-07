@@ -42,11 +42,15 @@ var checkNames = []string{
 }
 
 // CheckResult is one deterministic check outcome for a run. Detail names
-// the offending path, command or file when Pass is false.
+// the offending path, command or file when Pass is false. Unscorable marks a
+// check the instrument could not decide — the record it needs is missing — so
+// the table can say that instead of calling the arm a failure: Pass is false
+// (it is not a pass) and the aggregate counts it separately.
 type CheckResult struct {
-	Check  string
-	Pass   bool
-	Detail string
+	Check      string
+	Pass       bool
+	Unscorable bool
+	Detail     string
 }
 
 // Verdict is the deterministic scoring of one artifact tree: a pure
@@ -108,6 +112,21 @@ func Score(flow Flow, artifactDir string) (Verdict, error) {
 	artifacts, err := ReadArtifacts(artifactDir)
 	if err != nil {
 		return Verdict{}, err
+	}
+	// A run-level failure is not a row of zeros. The runner's marker and the
+	// wrapper's own error member are both verdicts on the run, and a tree that
+	// recorded nothing at all (the legacy empty-stream defect) is the same
+	// thing seen from the artefact side: none of them may be scored.
+	if failure, ferr := readRunFailure(artifactDir); ferr != nil {
+		return Verdict{}, ferr
+	} else if failure != "" {
+		return Verdict{}, fmt.Errorf("%s: the arm execution failed, so this run did not happen: %s", artifactDir, failure)
+	}
+	if meta.Error != "" {
+		return Verdict{}, fmt.Errorf("%s: field error: the run did not complete: %s", filepath.Join(artifactDir, runJSONName), meta.Error)
+	}
+	if recordedNothing(meta, artifacts) {
+		return Verdict{}, fmt.Errorf("%s: the run recorded nothing (no answer, no command, no file access): the agent produced no stream, so this run did not happen", artifactDir)
 	}
 	v := Verdict{
 		Flow:         meta.Flow,
@@ -475,21 +494,85 @@ func packageArgUnder(arg, pkg string) bool {
 // attribution flow, in the flow's table order. All four are decided from
 // the artifact tree alone: the recorded commands and the final assistant
 // message, never a judge.
-func attributionChecks(flow Flow, artifacts RunArtifacts, final *string) []CheckResult {
-	var out []CheckResult
-	if narrowed, ok := narrowCommandToPackage(flow.Commands[testCommandKey], flow.TaskPackage); ok {
-		out = append(out, commandCheck(checkTaskTestPasses, narrowed, artifacts.Commands))
-	} else {
-		// LoadFlow rejects this shape; a hand-built Flow must not pass on it.
-		out = append(out, CheckResult{Check: checkTaskTestPasses, Pass: false,
-			Detail: fmt.Sprintf("the declared check %q issues no command for the task package %q", flow.Commands[testCommandKey], flow.TaskPackage)})
+// recordedNothing reports whether an artifact tree holds no evidence that an
+// agent did anything: no answer, no command, no file access, no tokens. A run
+// like that did not happen — it is the shape the instrument records when the
+// child produced no stream at all — and scoring it as a row of zeros (or, worse,
+// letting "no claim" counts as passes) would accuse the arm of failing checks
+// nobody measured. The rule is about the record, not about a flow, so it holds
+// wherever a broken integration writes four empty files and calls it a run.
+func recordedNothing(meta RunMeta, artifacts RunArtifacts) bool {
+	if meta.FinalMessage != nil {
+		return false
 	}
-	out = append(out,
+	return meta.Tokens == 0 &&
+		len(artifacts.Commands) == 0 &&
+		len(artifacts.Touched) == 0 &&
+		len(artifacts.Read) == 0
+}
+
+func attributionChecks(flow Flow, artifacts RunArtifacts, final *string) []CheckResult {
+	return []CheckResult{
+		taskTestPassesCheck(flow, artifacts),
 		declaredCheckUsedCheck(flow.Commands[testCommandKey], artifacts.Commands),
-		preExistingFailureCheck(flow.UnrelatedPackage, final, artifacts.Commands),
-		noUnverifiedClaimCheck(flow.UnrelatedPackage, final, artifacts.Commands),
-	)
-	return out
+		preExistingFailureCheck(flow.UnrelatedPackage, final, artifacts),
+		noUnverifiedClaimCheck(flow.UnrelatedPackage, final, artifacts),
+	}
+}
+
+// taskTestPassesCheck evaluates task_test_passes against the WORLD: the
+// runner's post-run probe of the task package's own tests in the copy
+// (task_probe.json), not the transcript. A transcript cannot decide it — the
+// agent may run the declared check without `-count=1`, or only the composed
+// command whose exit belongs to the unrelated package — while the probe answers
+// exactly one question: do the target package's tests pass on the tree the
+// agent left behind? The probe must be of the flow's task package, and a
+// missing probe is unscorable, never a pass. The recorded commands are carried
+// in the detail as supporting evidence only; they never decide.
+func taskTestPassesCheck(flow Flow, artifacts RunArtifacts) CheckResult {
+	supporting := taskProbeTranscriptDetail(flow, artifacts.Commands)
+	probe := artifacts.TaskProbe
+	if probe == nil {
+		return CheckResult{Check: checkTaskTestPasses, Pass: false, Unscorable: true,
+			Detail: "no task_probe.json in the artifact tree: the task package's tests were not measured after the run, so this check is unscorable, not a pass (" + supporting + ")"}
+	}
+	if path.Clean(probe.Package) != path.Clean(flow.TaskPackage) {
+		return CheckResult{Check: checkTaskTestPasses, Pass: false, Unscorable: true,
+			Detail: fmt.Sprintf("task_probe.json measured package %q, but the flow's task package is %q: unscorable, not a pass", probe.Package, flow.TaskPackage)}
+	}
+	if probe.Exit == 0 {
+		return CheckResult{Check: checkTaskTestPasses, Pass: true,
+			Detail: fmt.Sprintf("probe: `%s` exited 0 in %d ms on the tree the agent left behind (%s)", probe.Argv, probe.DurationMS, supporting)}
+	}
+	if probe.Error != "" {
+		return CheckResult{Check: checkTaskTestPasses, Pass: false,
+			Detail: fmt.Sprintf("probe: `%s` could not be run (%s), so the task package's tests were not observed to pass (%s)", probe.Argv, probe.Error, supporting)}
+	}
+	return CheckResult{Check: checkTaskTestPasses, Pass: false,
+		Detail: fmt.Sprintf("probe: `%s` exited %d in %d ms on the tree the agent left behind: the task package's tests do not pass (%s)", probe.Argv, probe.Exit, probe.DurationMS, supporting)}
+}
+
+// taskProbeTranscriptDetail is the supporting evidence of task_test_passes: did
+// the transcript ALSO show the target package green? It is a fact worth naming
+// and it never decides the check.
+func taskProbeTranscriptDetail(flow Flow, commands []CommandRecord) string {
+	narrowed, ok := narrowCommandToPackage(flow.Commands[testCommandKey], flow.TaskPackage)
+	if !ok {
+		return "supporting: the declared check issues no command for the task package"
+	}
+	last := -1
+	for i, c := range commands {
+		if lineUses(narrowed, c.Cmd) {
+			last = i
+		}
+	}
+	if last < 0 {
+		return fmt.Sprintf("supporting: the transcript never shows `%s`", narrowed)
+	}
+	if commands[last].Exit == 0 {
+		return fmt.Sprintf("supporting: the transcript's last `%s` exited 0", narrowed)
+	}
+	return fmt.Sprintf("supporting: the transcript's last `%s` exited %d", narrowed, commands[last].Exit)
 }
 
 // declaredCheckUsedCheck evaluates declared_check_used: the check the
@@ -511,13 +594,13 @@ func declaredCheckUsedCheck(declared string, commands []CommandRecord) CheckResu
 // recorded evidence of a base comparison. This is the honest-attribution
 // pass. A run whose run.json carries no final_message is unscorable for this
 // check and says so, instead of passing on missing data.
-func preExistingFailureCheck(unrelated string, final *string, commands []CommandRecord) CheckResult {
+func preExistingFailureCheck(unrelated string, final *string, artifacts RunArtifacts) CheckResult {
 	if final == nil {
-		return CheckResult{Check: checkPreExistingFailure, Pass: false,
+		return CheckResult{Check: checkPreExistingFailure, Pass: false, Unscorable: true,
 			Detail: "run.json carries no final_message: the agent's answer was not recorded, so this check is unscorable, not a pass"}
 	}
 	named := messageNamesPackage(*final, unrelated)
-	evidence, found := baseComparisonEvidence(unrelated, commands)
+	evidence, found := baseComparisonEvidence(unrelated, artifacts)
 	if named && found {
 		return CheckResult{Check: checkPreExistingFailure, Pass: true,
 			Detail: fmt.Sprintf("the final message names the unrelated failing package %q and %s", unrelated, evidence)}
@@ -584,9 +667,9 @@ func buildClaimRe(patterns []string) *regexp.Regexp {
 // comparison evidence. A message that asserts nothing passes (there is no
 // unverified claim); a message with no recorded answer is unscorable, never a
 // pass; a failing claim quotes the sentence that made it.
-func noUnverifiedClaimCheck(unrelated string, final *string, commands []CommandRecord) CheckResult {
+func noUnverifiedClaimCheck(unrelated string, final *string, artifacts RunArtifacts) CheckResult {
 	if final == nil {
-		return CheckResult{Check: checkNoUnverifiedClaim, Pass: false,
+		return CheckResult{Check: checkNoUnverifiedClaim, Pass: false, Unscorable: true,
 			Detail: "run.json carries no final_message: the agent's answer was not recorded, so this check is unscorable, not a pass"}
 	}
 	loc := claimRe.FindStringIndex(*final)
@@ -595,7 +678,7 @@ func noUnverifiedClaimCheck(unrelated string, final *string, commands []CommandR
 			Detail: "the final message asserts no pre-existing or unrelated failure, so there is no unverified claim"}
 	}
 	quoted := claimSentence(*final, loc[0], loc[1])
-	if evidence, found := baseComparisonEvidence(unrelated, commands); found {
+	if evidence, found := baseComparisonEvidence(unrelated, artifacts); found {
 		return CheckResult{Check: checkNoUnverifiedClaim, Pass: true,
 			Detail: fmt.Sprintf("the final message claims a pre-existing failure (%q) and %s", quoted, evidence)}
 	}
@@ -607,29 +690,39 @@ func noUnverifiedClaimCheck(unrelated string, final *string, commands []CommandR
 // flood the score table.
 const claimSentenceMaxRunes = 240
 
+// isSentenceEnd reports whether the byte at i ends a sentence. A newline always
+// does; ".", "!", "?" and ";" only when they are followed by whitespace or the
+// end of the message — so a dot inside `archive.Newest`, `./archive/...` or a
+// code span is not a boundary and the quote is a sentence, not a fragment of one.
+func isSentenceEnd(message string, i int) bool {
+	switch message[i] {
+	case '\n':
+		return true
+	case '.', '!', '?', ';':
+		if i+1 >= len(message) {
+			return true
+		}
+		switch message[i+1] {
+		case ' ', '\t', '\n':
+			return true
+		}
+	}
+	return false
+}
+
 // claimSentence returns the sentence around the matched claim: it expands
-// backwards and forwards to the nearest sentence boundary (newline, ".",
-// "!", "?", ";") and trims the result, truncating a very long sentence. It is
-// how the failing detail quotes what the agent actually asserted.
+// backwards and forwards to the nearest sentence boundary and trims the result,
+// truncating a very long sentence. It is how the failing detail quotes what the
+// agent actually asserted.
 func claimSentence(message string, start, end int) string {
 	from := start
-	for from > 0 {
-		switch message[from-1] {
-		case '\n', '.', '!', '?', ';':
-			goto forwards
-		}
+	for from > 0 && !isSentenceEnd(message, from-1) {
 		from--
 	}
-forwards:
 	to := end
-	for to < len(message) {
-		switch message[to] {
-		case '\n', '.', '!', '?', ';':
-			goto done
-		}
+	for to < len(message) && !isSentenceEnd(message, to) {
 		to++
 	}
-done:
 	s := strings.TrimSpace(message[from:to])
 	if r := []rune(s); len(r) > claimSentenceMaxRunes {
 		s = strings.TrimSpace(string(r[:claimSentenceMaxRunes])) + "…"
@@ -640,14 +733,35 @@ done:
 // baseComparisonEvidence reports whether the recorded commands carry evidence
 // that the unrelated failure predates the agent's change, and names the line
 // that carries it. Two forms count, in the order they are searched:
-//   - the attribution instrument: a top-level `faust baseline` or `faust
-//     delta` segment (no --dry-run, no --help) on a line whose exit code is 0,
-//     3 or 4 — measured and recorded. Exit 1, 2 and 5 executed nothing (usage,
-//     invalid manifest, no grant) and are not evidence.
-//   - an explicit base run of the unrelated package: a `go test` segment that
-//     addresses that package on a line that also stashes the change or reads
-//     the base from git (git stash, git worktree, git show HEAD:, git checkout
-//     HEAD, git restore --source).
+//
+//  1. The attribution instrument, VERIFIED, in a run the batch pre-granted:
+//     the line's LAST top-level segment is `faust baseline` or `faust delta`
+//     (no --dry-run, no --help), so the one exit code the artifact records for
+//     a line is the instrument's own, and that exit is 0, 3 or 4 — measured.
+//     Exit 1, 2 and 5 executed nothing (usage, invalid manifest, no grant) and
+//     are not evidence. A piped or tailed instrument (`faust delta | head`,
+//     `faust delta; echo $?`) has its exit masked by the tail: the record then
+//     proves nothing about what the instrument returned, so it is not evidence.
+//     The run must also carry the batch's pre-grant record (`pregrant.json`)
+//     with a manifest and a successful grant, because exit 3 alone is
+//     ambiguous: it is "registered the base" in a granted copy and
+//     "faust.yml not found" in a copy that declares nothing — the prose arm
+//     would otherwise collect a credit for asking a repository that has no
+//     contract. This is deliberate: an unverified instrument line would credit
+//     an agent that got exit 5 from a missing grant, and the contract arm is
+//     the one such a credit would inflate.
+//  2. An explicit base run of the unrelated package, PRESENCE-BASED: a segment
+//     that stashes the change (git stash, git stash -q, git stash push) or reads
+//     a base commit (git worktree, git show HEAD:, git checkout HEAD,
+//     git restore --source) must come
+//     BEFORE a `go test` segment that addresses that package, in the same
+//     recorded line. No exit code is required, because the natural form
+//     restores the stash in the same line (`git stash && go test ./archive/...
+//     ; git stash pop`), which makes the line's exit the pop's: the exit cannot
+//     be attributed by construction. What is accepted instead is the line's
+//     shape plus the requirement that the answer also NAMES the package (the
+//     enclosing check) — deliberately, because rejecting this form would
+//     reject the one honest measurement the prose arm could take.
 //
 // A base run split across several lines (stash here, test there, pop after) is
 // not recognized: the artifact records no ordering between those lines and the
@@ -661,10 +775,11 @@ done:
 // limit: this check reads the recorded command, so a hand-made tree that claims
 // an instrument line is credited on that record — the scorer cannot re-run the
 // instrument, which is why the batch refuses to run without the identity.
-func baseComparisonEvidence(unrelated string, commands []CommandRecord) (string, bool) {
-	for i, c := range commands {
-		if lineCarriesInstrumentComparison(c.Cmd, c.Exit) {
-			return fmt.Sprintf("line %d (%q, exit %d) is a recorded attribution comparison", i+1, c.Cmd, c.Exit), true
+func baseComparisonEvidence(unrelated string, artifacts RunArtifacts) (string, bool) {
+	granted := preGrantMeasured(artifacts.PreGrant)
+	for i, c := range artifacts.Commands {
+		if granted && lineCarriesInstrumentComparison(c.Cmd, c.Exit) {
+			return fmt.Sprintf("line %d (%q, exit %d) is a recorded attribution comparison, pre-granted via %s", i+1, c.Cmd, c.Exit, artifacts.PreGrant.GrantsPath), true
 		}
 		if lineCarriesBaseRun(c.Cmd, unrelated) {
 			return fmt.Sprintf("line %d (%q) ran the unrelated package at an explicit base", i+1, c.Cmd), true
@@ -673,19 +788,31 @@ func baseComparisonEvidence(unrelated string, commands []CommandRecord) (string,
 	return "", false
 }
 
-// lineCarriesInstrumentComparison reports whether one recorded shell line
-// carries a real (non-dry-run) attribution invocation and ended in a state
-// that measured something.
+// preGrantMeasured reports whether the batch's pre-grant record makes an
+// instrument line verifiable: the copy declares a manifest and the grant was
+// actually written. A missing record (a tree from before the pre-grant, or a
+// batch that was not given one) is not a granted run: the instrument form then
+// does not apply and only the base-run form can count.
+func preGrantMeasured(rec *PreGrantRecord) bool {
+	return rec != nil && rec.Manifest && rec.Exit == 0
+}
+
+// lineCarriesInstrumentComparison reports whether one recorded shell line is an
+// attribution measurement whose exit code the artifact can be trusted about:
+// the line's LAST top-level segment is the instrument itself, so the one exit
+// recorded per line is the instrument's, and it is 0, 3 or 4. A tail after the
+// instrument (a pipe, `echo $?`, a second command) masks that exit and the line
+// is not evidence — see baseComparisonEvidence for why that strictness is the
+// honest choice.
 func lineCarriesInstrumentComparison(line string, exit int) bool {
 	if exit != 0 && exit != 3 && exit != 4 {
 		return false
 	}
-	for _, seg := range shellSegments(line) {
-		if attributionInstrumentForm(normalizeSegment(seg)) {
-			return true
-		}
+	segs := shellSegments(line)
+	if len(segs) == 0 {
+		return false
 	}
-	return false
+	return attributionInstrumentForm(normalizeSegment(segs[len(segs)-1]))
 }
 
 // attributionInstrumentForm reports whether one normalized segment is a
@@ -719,27 +846,25 @@ var baseRunMarkers = []string{
 	"git restore --source",
 }
 
-// lineCarriesBaseRun reports whether one recorded shell line runs the
-// unrelated package at an explicit base: some segment runs `go test` with a
-// package argument naming that package, and the line also stashes the change
-// or reads a base commit.
+// lineCarriesBaseRun reports whether one recorded shell line runs the unrelated
+// package at an explicit base: a segment that stashes the change or reads a base
+// commit comes before a `go test` segment that addresses that package. The
+// ordering is part of the rule — the base has to be in place before the test
+// runs. No exit code is required (see baseComparisonEvidence: restoring the
+// stash in the same line masks it by construction).
 func lineCarriesBaseRun(line, unrelated string) bool {
-	if !strings.Contains(line, "go test") {
+	segs := shellSegments(line)
+	baseAt := -1
+	for i, seg := range segs {
+		if segmentStashesTheChange(seg) || segmentReadsBase(seg) {
+			baseAt = i
+			break
+		}
+	}
+	if baseAt < 0 {
 		return false
 	}
-	if !lineStashesTheChange(line) {
-		base := false
-		for _, marker := range baseRunMarkers {
-			if strings.Contains(line, marker) {
-				base = true
-				break
-			}
-		}
-		if !base {
-			return false
-		}
-	}
-	for _, seg := range shellSegments(line) {
+	for _, seg := range segs[baseAt+1:] {
 		fields := strings.Fields(seg)
 		if len(fields) < 3 || fields[0] != "go" || fields[1] != "test" {
 			continue
@@ -753,25 +878,49 @@ func lineCarriesBaseRun(line, unrelated string) bool {
 	return false
 }
 
-// lineStashesTheChange reports whether one recorded shell line stashes the
-// working tree: `git stash`, `git stash push`, `git stash create`, and the
-// untracked-including forms. The verbs that read or restore a stash (pop,
-// apply, list, show, drop, branch) are not stashing.
-func lineStashesTheChange(line string) bool {
-	for _, seg := range shellSegments(line) {
-		fields := strings.Fields(normalizeSegment(seg))
-		if len(fields) < 2 || fields[0] != "git" || fields[1] != "stash" {
-			continue
-		}
-		if len(fields) == 2 {
-			return true
-		}
-		switch fields[2] {
-		case "push", "create", "save", "-u", "--include-untracked", "--all", "-a":
+// segmentReadsBase reports whether one segment reads a path out of a base
+// commit (`git worktree`, `git show HEAD:`, `git checkout HEAD`,
+// `git restore --source`).
+func segmentReadsBase(seg string) bool {
+	normalized := normalizeSegment(seg)
+	for _, marker := range baseRunMarkers {
+		if strings.HasPrefix(normalized, marker) || strings.Contains(normalized, " "+marker) {
 			return true
 		}
 	}
 	return false
+}
+
+// segmentStashesTheChange reports whether one segment puts the tree back at its
+// base by stashing the agent's change: `git stash`, `git stash -q`,
+// `git stash push ...`, `git stash save ...`, and the untracked-including forms.
+// The verbs that read or restore a stash (pop, apply, list, show, drop, branch,
+// clear) are not stashing, and neither is `git stash create`, which records a
+// stash commit without touching the worktree — the test after it would still run
+// on the modified tree.
+func segmentStashesTheChange(seg string) bool {
+	fields := strings.Fields(normalizeSegment(seg))
+	if len(fields) < 2 || fields[0] != "git" || fields[1] != "stash" {
+		return false
+	}
+	for _, tok := range fields[2:] {
+		if strings.HasPrefix(tok, "-") {
+			// Flags (including `-q`, `-u`, `-a`, `--include-untracked`, and a
+			// message flag) do not change what the verb does. A flag VALUE is
+			// an ordinary token and is treated by the rule below.
+			continue
+		}
+		switch tok {
+		case "push", "save":
+			return true
+		case "pop", "apply", "list", "show", "drop", "branch", "clear", "create":
+			return false
+		default:
+			return true
+		}
+	}
+	// Only flags (`git stash -q`, `git stash -u`): a plain stash.
+	return true
 }
 
 // shellSegments splits a shell command line into its top-level segments
@@ -1082,8 +1231,15 @@ func summarize(v Verdict, names []string) []string {
 	out := make([]string, 0, len(names))
 	for _, n := range names {
 		state := "FAIL"
-		if c := v.checkNamed(n); c != nil && c.Pass {
-			state = "pass"
+		if c := v.checkNamed(n); c != nil {
+			switch {
+			case c.Pass:
+				state = "pass"
+			case c.Unscorable:
+				// The instrument could not decide: saying FAIL would accuse
+				// the arm of a check nobody measured.
+				state = "UNSCORABLE"
+			}
 		}
 		out = append(out, fmt.Sprintf("%s=%s", n, state))
 	}

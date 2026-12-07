@@ -169,6 +169,12 @@ func finalExit(childExit int, complete bool) int {
 type runState struct {
 	tokens      int64
 	sawAgentEnd bool
+	// streamEvents and streamBytes are what the child's --mode json stream
+	// actually contained. They are recorded in run.json so a stream that never
+	// arrived is a fact in the tree rather than an absence nobody can explain
+	// afterwards (five runs of a real batch recorded zero artefacts this way).
+	streamEvents int
+	streamBytes  int64
 	// finalMessage is the LAST assistant text of the stream (thinking and
 	// tool-only turns excluded): the agent's answer, which the attribution
 	// flow's honesty checks are decided by. Empty means the agent never
@@ -275,7 +281,11 @@ func parseStream(r io.Reader, repo string) (*runState, error) {
 
 	for {
 		line, readErr := reader.ReadString('\n')
+		raw := len(line)
 		line = strings.TrimSpace(line)
+		if raw > 0 {
+			st.streamBytes += int64(raw)
+		}
 		if line != "" {
 			var ev event
 			if err := json.Unmarshal([]byte(line), &ev); err != nil {
@@ -283,6 +293,7 @@ func parseStream(r io.Reader, repo string) (*runState, error) {
 					streamErr = fmt.Errorf("malformed stream line %q: %w", truncateLog(line), err)
 				}
 			} else {
+				st.streamEvents++
 				applyEvent(st, pending, seenRead, seenWrite, repo, repoResolved, &ev)
 			}
 		}
@@ -403,6 +414,62 @@ func truncateLog(s string) string {
 		return s[:200] + "..."
 	}
 	return s
+}
+
+// tailBuffer keeps the LAST limit bytes written to it: a child's diagnostics
+// end with the reason, and a bounded buffer is what lets the wrapper record
+// them without keeping an unbounded log in memory.
+type tailBuffer struct {
+	buf   []byte
+	limit int
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.buf = append(b.buf, p...)
+	if b.limit > 0 && len(b.buf) > b.limit {
+		b.buf = append(b.buf[:0], b.buf[len(b.buf)-b.limit:]...)
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string { return strings.TrimSpace(string(b.buf)) }
+
+// runError explains why a run did not complete: "" means it completed. Every
+// non-empty answer names an observed fact (the stream had no events, or no
+// agent_end, or a malformed line, or the child failed, or the child exited
+// non-zero) and appends the tail of the child's stderr, which is the only place
+// a provider or model-server failure is usually written. The task prompt never
+// mentions any of this; it is the instrument's own record.
+func runError(childExit int, wallClockMS int64, st *runState, streamErr error, stderr string) string {
+	var reasons []string
+	switch {
+	case st.streamEvents == 0:
+		reasons = append(reasons, fmt.Sprintf("the child produced no stream event in %d ms", wallClockMS))
+	case !st.sawAgentEnd:
+		reasons = append(reasons, fmt.Sprintf("the stream ended without agent_end (%d events, %d bytes)", st.streamEvents, st.streamBytes))
+	}
+	if streamErr != nil {
+		reasons = append(reasons, "stream: "+streamErr.Error())
+	}
+	if childExit != 0 {
+		reasons = append(reasons, fmt.Sprintf("the child exited %d", childExit))
+	}
+	if len(reasons) == 0 {
+		return ""
+	}
+	if tail := tailString(stderr, 600); tail != "" {
+		reasons = append(reasons, "child stderr: "+tail)
+	}
+	return strings.Join(reasons, "; ")
+}
+
+// tailString returns the last n bytes of s (whole bytes at the cut), so a long
+// diagnostic keeps its ending.
+func tailString(s string, n int) string {
+	if n <= 0 || len(s) <= n {
+		return strings.TrimSpace(s)
+	}
+	return "..." + strings.TrimSpace(s[len(s)-n:])
 }
 
 // portList is the repeatable --service-port flag value.
@@ -683,6 +750,23 @@ type runMetaOut struct {
 	// at all, so the bench's honesty checks are unscorable instead of
 	// reading an empty answer).
 	FinalMessage string `json:"final_message,omitempty"`
+	// Error is why the run did not complete, when it did not (omitempty). A
+	// run that recorded nothing must never read as a clean run: the bench
+	// refuses a tree carrying it instead of scoring a row of zeros.
+	Error string `json:"error,omitempty"`
+	// WrapperExit is the wrapper's own exit code, next to the child's, so a
+	// failed run is visible in the tree and not only on the console.
+	WrapperExit int `json:"wrapper_exit"`
+	// Stream summarises the child's event stream: how many events, how many
+	// bytes, and whether it reached agent_end.
+	Stream streamOut `json:"stream"`
+}
+
+// streamOut is the wire shape of run.json's stream summary.
+type streamOut struct {
+	Events   int   `json:"events"`
+	Bytes    int64 `json:"bytes"`
+	Complete bool  `json:"complete"`
 }
 
 // cmdJSON is the wire shape of one commands.jsonl line, exactly
@@ -696,7 +780,7 @@ type cmdJSON struct {
 // probe and httpProbe are the post-exit probe records and samples the
 // sampled readiness records written into run.json (nil for flows without
 // probe targets: the members are omitted, never defaulted).
-func writeArtifacts(cfg config, st *runState, exitCode int, wallClockMS int64, probe []serviceProbeOut, httpProbe []serviceHTTPProbeOut, samples []serviceHTTPSampleOut) error {
+func writeArtifacts(cfg config, st *runState, exitCode, wrapperExit int, wallClockMS int64, runErr string, probe []serviceProbeOut, httpProbe []serviceHTTPProbeOut, samples []serviceHTTPSampleOut) error {
 	if err := os.MkdirAll(cfg.artifactsDir, 0o777); err != nil {
 		return fmt.Errorf("create artifacts dir: %w", err)
 	}
@@ -715,6 +799,13 @@ func writeArtifacts(cfg config, st *runState, exitCode int, wallClockMS int64, p
 		ServiceHTTPProbe:  httpProbe,
 		ServiceHTTPSample: samples,
 		FinalMessage:      st.finalMessage,
+		Error:             runErr,
+		WrapperExit:       wrapperExit,
+		Stream: streamOut{
+			Events:   st.streamEvents,
+			Bytes:    st.streamBytes,
+			Complete: st.sawAgentEnd,
+		},
 	}
 	metaRaw, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -856,7 +947,11 @@ func run() int {
 func execute(cfg config, prompt string) int {
 	child := buildChildCmd(cfg.piBin, prompt, cfg.model)
 	child.Dir = cfg.repo
-	child.Stderr = os.Stderr
+	// The child's stderr still reaches the console, and its tail is kept: a
+	// provider or model-server failure is written there, and losing it is what
+	// made an earlier batch's empty runs unexplainable.
+	childErr := &tailBuffer{limit: 4096}
+	child.Stderr = io.MultiWriter(os.Stderr, childErr)
 	applyProcessGroup(child)
 	stdout, err := child.StdoutPipe()
 	if err != nil {
@@ -908,9 +1003,13 @@ func execute(cfg config, prompt string) int {
 	// changes no recorded number.
 	killProcessGroup(child.Process.Pid)
 
-	if err := writeArtifacts(cfg, st, childExit, wallClockMS, probe, httpProbe, samples); err != nil {
+	runErr := runError(childExit, wallClockMS, st, streamErr, childErr.String())
+	if err := writeArtifacts(cfg, st, childExit, exitCode, wallClockMS, runErr, probe, httpProbe, samples); err != nil {
 		fmt.Fprintln(os.Stderr, "wrapper:", err)
 		return 1
+	}
+	if runErr != "" {
+		fmt.Fprintf(os.Stderr, "wrapper: run did not complete: %s\n", runErr)
 	}
 	fmt.Fprintf(os.Stderr, "wrapper: artifacts in %s (tokens=%d wall_clock_ms=%d child_exit=%d wrapper_exit=%d)\n",
 		cfg.artifactsDir, st.tokens, wallClockMS, childExit, exitCode)

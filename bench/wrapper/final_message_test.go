@@ -91,7 +91,7 @@ func TestWriteArtifactsRecordsFinalMessage(t *testing.T) {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := writeArtifacts(cfg, st, 0, 1, nil, nil, nil); err != nil {
+			if err := writeArtifacts(cfg, st, 0, 0, 1, "", nil, nil, nil); err != nil {
 				t.Fatalf("writeArtifacts: %v", err)
 			}
 			raw, err := os.ReadFile(filepath.Join(dir, "run.json"))
@@ -126,6 +126,13 @@ func TestWriteArtifactsRecordsFinalMessage(t *testing.T) {
 				WallClockMS  int64   `json:"wall_clock_ms"`
 				ExitCode     int     `json:"exit_code"`
 				FinalMessage *string `json:"final_message"`
+				Error        *string `json:"error"`
+				WrapperExit  *int    `json:"wrapper_exit"`
+				Stream       *struct {
+					Events   int   `json:"events"`
+					Bytes    int64 `json:"bytes"`
+					Complete bool  `json:"complete"`
+				} `json:"stream"`
 			}
 			if err := dec.Decode(&shape); err != nil {
 				t.Fatalf("run.json does not decode with the contract shape: %v", err)

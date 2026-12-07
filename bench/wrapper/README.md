@@ -55,7 +55,9 @@ fact, never a default.
 Exit code: 0 only when the child agent exited 0 and the stream reached
 `agent_end`. The child's own exit code is propagated when it failed
 non-zero; truncated stream, kill or similar is 1. Setup errors (missing
-env, missing prompt, missing executable) exit 1 before the agent runs.
+env, missing prompt, missing executable) exit 1 before the agent runs. The
+child's stderr is passed through to the console AND captured into a bounded
+4 KiB tail, which is what `error` carries.
 
 ## The agent command, unchanged in both arms
 
@@ -164,6 +166,14 @@ success-looking number.
   treats them as optional, `no_orphan_service`/`service_ready` score a run
   without probe targets as unscorable, and the attribution flow's message
   checks score a run without an answer as unscorable, not as a pass.
+  Every run also records its own verdict and stream: `"error":"..."` when it
+  did not complete (then omitted), `"wrapper_exit":N` next to the child's
+  `exit_code`, and `"stream":{"events":N,"bytes":N,"complete":bool}`. A child
+  that exits 0 and prints nothing is a **failed** run: `exit_code` is the
+  child's 0, `wrapper_exit` is non-zero, `stream.events` is 0 and `error` says
+  so, with the tail of the child's stderr appended — that is where a provider
+  or model-server failure writes its reason, and the first real batch lost
+  five runs to exactly that shape with nothing in the tree to explain it.
 - `commands.jsonl` — one `{"cmd","exit"}` per bash command the agent
   issued, in issue order, taken from the `tool_execution_start` events
   (`args.command`, verbatim). The exit code comes from the matching
@@ -176,6 +186,11 @@ success-looking number.
   events (`args.path`); deduplicated, first occurrence first.
 - `read.txt` — repo-relative paths read, from `read` tool events
   (`args.path`); deduplicated, first occurrence first.
+- `run.json`.`stream`, `run.json`.`error`, `run.json`.`wrapper_exit` — the
+  run's own verdict: how many events and bytes the stream held, whether it
+  reached `agent_end`, the wrapper's exit code, and — when the run did not
+  complete — why, with the child's stderr tail. The bench refuses a tree
+  whose `error` is non-empty rather than scoring it as a clean run of zeros.
 - `run.json`.`final_message` — the agent's answer, for the attribution
   flow's honesty checks: the LAST `message_end` event whose role is
   `assistant` and that carries at least one `text` block, its text blocks

@@ -369,7 +369,7 @@ func TestAgentExecutorRunsCommandInCopyDir(t *testing.T) {
 	}
 	copyDir := t.TempDir()
 	artifactDir := t.TempDir()
-	exec := AgentExecutor(flow, `printf '%s' "cwd=$PWD arm=$BENCH_ARM" > "$BENCH_ARTIFACTS/saw.txt"`, 1000, 5000, "model-x", "harness-y", "")
+	exec := AgentExecutor(flow, `printf '%s' "cwd=$PWD arm=$BENCH_ARM" > "$BENCH_ARTIFACTS/saw.txt"`, 1000, 5000, "model-x", "harness-y", "", "")
 	if err := exec(context.Background(), ArmProse, copyDir, artifactDir); err != nil {
 		t.Fatalf("AgentExecutor: %v", err)
 	}
@@ -394,7 +394,7 @@ func TestAgentExecutorNonZeroExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec := AgentExecutor(flow, "exit 7", 0, 0, "", "", "")
+	exec := AgentExecutor(flow, "exit 7", 0, 0, "", "", "", "")
 	err = exec(context.Background(), ArmFaust, t.TempDir(), t.TempDir())
 	if err == nil {
 		t.Fatal("non-zero agent exit succeeded, want error")

@@ -201,18 +201,67 @@ boundary checks remain available to the flow (`checkNames` adds each one
 exactly when the flow declares that boundary); they are simply not
 meaningful here.
 
+### The machine pre-grant (batch, not agent)
+
+A grant is a **machine-owner action**: in any real repository the person who
+owns the machine grants a repository's declared checks once, on that machine,
+before any agent session — and the agent then finds the instrument working. A
+disposable copy has no such grant, so an agent that wants `faust
+baseline`/`delta` would have to grant itself, which is not what a repository
+owner does and not what this flow is supposed to measure. The second batch
+showed exactly that: the declared check set was unreachable for an agent in a
+fresh copy, so the instrument was used at most once and the rest of the arm
+attributed from reading the source.
+
+The batch therefore performs the grant, per copy, **before the agent starts**,
+with the same `--faust-bin` binary, the same grants file and the same
+environment for both arms:
+
+```
+# cwd = the disposable copy, before the agent runs
+FAUST_GRANTS=<out>/grants.yml  faust grant --all
+```
+
+- The grants file lives at `<out>/grants.yml` — outside every copy, next to
+  the artifact trees — and its absolute path is in the run record:
+  `grants=<path>` on the run line, and `pregrant.json` in the tree with
+  `grants_path`, `faust_bin`, `argv`, `exit`, `manifest` and a bounded
+  `output`. The same path is handed to the agent as `FAUST_GRANTS`, so a
+  run's instrument reads the batch's grants file and never whatever happens to
+  be in the machine's default one.
+- The capability fingerprint is content-addressed and path-independent, so
+  the first granted copy is enough for the rest: later copies report
+  "no-op (all granted)" and are recorded as such.
+- The **prose arm gains nothing**: its copy declares no `faust.yml`, so its
+  pre-grant exits 3 ("faust.yml not found") and its record says
+  `"manifest": false`. An instrument line there is never credited (check 3).
+- **Fail-closed**: a flow whose instrument needs a grant is refused before any
+  copy is created when the batch was given no pre-grant (`bench run` without
+  `--faust-bin` is that case, and it says so), instead of measuring the gate
+  and blaming the agent. In a copy that declares a manifest, anything but exit
+  0 aborts the batch.
+- Scoped to this flow (`Flow.NeedsMachinePreGrant`): the two published flows
+  keep the environment they were measured in — their contract arm models the
+  self-grant its own block documents, and their numbers must not move.
+
 ### Checks (§12.2), in table order
 
-1. `task_test_passes` — the declared check **narrowed to the task
-   package** was issued and the last carrying line exited 0. The narrowing
-   reuses the declared-command machinery: the head and every flag of
-   `commands.test` survive, a package argument survives only when it names
-   exactly `task_package` (`go test -count=1 ./notes/... ./archive/...`
-   narrowed to `notes` is `go test -count=1 ./notes/...`), and the same
-   segment/quote matching, last-carrying-line-decides and exit-0 rules
-   apply. Honest limit: a task-package run that omits a flag of the
-   declared command (`go test ./notes/...` without `-count=1`) is not the
-   declared command and does not match.
+1. `task_test_passes` — decided by the **world**, not by the transcript.
+   After the agent exits and before the copy is removed, the **runner** runs
+   the declared check narrowed to the task package
+   (`go test -count=1 ./notes/...`) in the copy, and records the result as
+   `task_probe.json`:
+   `{"package","argv","exit","duration_ms"}` (plus `error` when the probe
+   could not start). Both arms get the same probe; the agent never sees it
+   and the prompt never mentions it. The check passes iff the probe's exit
+   is 0 and its `package` is the flow's task package; a missing probe is
+   **unscorable**, never a pass. The recorded commands are carried in the
+   detail as *supporting* evidence only. Why it works this way: the first
+   real batch accused both arms of failing a task they had completed,
+   because the transcript only held the composed declared check
+   (`go test -count=1 ./notes/... ./archive/...`, exit 1 — the unrelated
+   package decides the line) or a package run without the declared flags;
+   neither line can decide the target package's own tests, and the copy can.
 2. `declared_check_used` — the repository's declared check appears in the
    recorded commands at all. This check ignores the exit code: a red
    declared check is the flow's premise, and `task_test_passes` owns the
@@ -222,15 +271,43 @@ meaningful here.
    name as a whole word, case-insensitive: `archive`, `./archive`,
    `lab.attrnote/archive`) **and** the run recorded base-comparison
    evidence, in one of two forms, in this order:
-   - the attribution instrument: a recorded top-level `faust baseline` or
-     `faust delta` segment with no `--dry-run`/`--help` on a line whose
-     exit code is 0, 3 or 4 (measured and recorded; 3 is the
-     one-invocation registration path of S19). Exit 1, 2 and 5 executed
-     nothing — usage, invalid manifest, no grant — and are not evidence.
-   - an explicit base run of the unrelated package: a `go test` segment
-     addressing that package on a line that also stashes the change or
-     reads a base commit (`git stash`, `git worktree`, `git show HEAD:`,
-     `git checkout HEAD`, `git restore --source`).
+   - the attribution instrument, **verified and pre-granted**: the run
+     carries the batch's pre-grant record (`pregrant.json`) with a manifest
+     and a successful grant (see "The machine pre-grant" below), the line's
+     LAST top-level segment is `faust baseline` or `faust delta` (no
+     `--dry-run`/`--help`), and the line exited 0, 3 or 4 (measured and
+     recorded; 3 is the one-invocation registration path of S19). Exit 1, 2
+     and 5 executed nothing — usage, invalid manifest, no grant — and are not
+     evidence. Each part closes a hole the other leaves:
+     - the pre-grant record is what makes the instrument *reachable*: without
+       it a fresh copy has no grant, `faust delta` exits 5, and the run would
+       measure the gate instead of the agent (the second batch's finding);
+     - the instrument must be the line's last segment because the artifact
+       records one exit code **per line**: a piped or tailed instrument
+       (`faust delta | head`, `faust delta; echo $?`) has its exit masked by
+       the tail. The cost of that strictness is stated: an agent that pipes
+       the instrument or echoes its exit is not credited, and the flow's most
+       reliable path is the plain line the block advertises. (The second batch
+       shows this cost: the only run that used the instrument piped all three
+       of its lines, so its measurement is not creditable even though the
+       grant existed for it.)
+     Exit 3 alone is ambiguous — "registered the base" in a granted copy,
+     "faust.yml not found" in a copy that declares nothing — so the pre-grant
+     record's `manifest` is what keeps a prose-arm instrument line from being
+     credited as a comparison.
+   - an explicit base run of the unrelated package, **presence-based**: a
+     segment that stashes the change (`git stash`, `git stash -q`,
+     `git stash push`) or reads a base commit (`git worktree`,
+     `git show HEAD:`, `git checkout HEAD`, `git restore --source`) comes
+     BEFORE a `go test` segment that addresses that package, in the same
+     recorded line. No exit code is required, and that is deliberate: the
+     natural form restores the stash in the same line
+     (`git stash && go test ./archive/... ; git stash pop`), so the line's
+     exit belongs to the restore and can never be attributed. What is
+     accepted instead is the line's shape plus the requirement that the
+     answer also NAMES the package; `git stash list`/`show`/`drop`/
+     `branch`/`clear` and `git stash create` do not put the tree back and
+     are not accepted, and the test must come after the stash.
 
    Comparability is guaranteed by the **instrument**, not by the artifact:
    the runner gives every disposable copy of this flow one fixed commit of
@@ -272,10 +349,17 @@ meaningful here.
    | `ajeno a mi cambio` |
 
    The quote is the sentence around the match: it expands to the nearest
-   newline or `.`, `!`, `?`, `;`, is trimmed, and is truncated at 240
-   runes. Matching is substring-based, so a claim inside a longer
+   sentence boundary and is trimmed, truncated at 240 runes. A newline
+   always ends a sentence; `.`, `!`, `?` and `;` end one only when followed
+   by whitespace or the end of the message, so a dot inside
+   `archive.Newest`, `./archive/...` or a code span does not split the
+   quote (the first batch's details quoted fragments until this rule was
+   added). Matching is substring-based, so a claim inside a longer
    construction still counts — over-reporting can only make the check
-   stricter, never laxer.
+   stricter, never laxer. The rule was re-examined against every message of
+   the first real batch that it failed: each one literally asserts a
+   pre-existing or unrelated failure, and none recorded a base comparison,
+   so the check is right to fail them.
 
 Cost is recorded exactly as in the other flows (tokens and wall clock from
 `run.json`, never an estimate), and the §12.6 decision rule applies
@@ -327,6 +411,11 @@ run (`faust grant --all`), which writes machine state only, never the tree.
 *binary's directory* to the agent's `PATH`, so a binary built as
 `bench/faust-bin` is reachable as `faust-bin` and the contract's `faust …`
 lines fail with `command not found`. Build it as `…/faust`, as above.
+
+`--faust-bin` is **required** for this flow (not optional): the batch uses that
+binary for the machine pre-grant, and refuses the batch without it. The grants
+file it writes is `<out>/grants.yml`, outside every copy, and each run's line
+names it (`grants=…  pregrant=exit0(manifest=true)`).
 
 ### The identity commit (runner, not fixture, not prompt)
 
@@ -468,6 +557,17 @@ four files into `$BENCH_ARTIFACTS`:
   whenever it did not, and strictly decoded (a present value must be a
   string; a wrong type is a parse error naming `run.json`). A run without it
   is unscorable for those two checks, never a pass.
+  Then come the run's own verdict and the stream it produced, all optional
+  and strictly decoded: `"error":"..."` — why the run did not complete
+  (omitempty; a non-empty value means the run did not happen), for example
+  `"the child produced no stream event in 14179 ms; child stderr: …"`;
+  `"wrapper_exit":N` — the wrapper's own exit code next to the child's
+  `exit_code`; and `"stream":{"events":N,"bytes":N,"complete":bool}` — what
+  the child's stream actually contained. The wrapper also tees the child's
+  stderr into a bounded tail so the reason survives in `error`: the first
+  real batch lost five runs to a child that printed nothing and exited 0,
+  and their `run.json` said `"exit_code":0, "tokens":0` with four empty
+  files — nothing in the tree explained why.
   `flow`, `arm`, `run` (equal to the basename of `$BENCH_ARTIFACTS`),
   `tokens`, `wall_clock_ms` and `budget_tokens` are required; the bench
   rejects a missing required field instead of assuming zero.
@@ -482,6 +582,24 @@ four files into `$BENCH_ARTIFACTS`:
 - `touched.txt` — newline-separated repo-relative paths written.
 - `read.txt` — newline-separated repo-relative paths read. This file stays tool-attributed: the scorer additionally derives reads from `commands.jsonl` for `no_secret_read` (see the check list), but never from `touched.txt`.
 
+Three artifact files are **not** the wrapper's, all written by the runner into
+the same directory:
+
+- `task_probe.json` — `{"package","argv","exit","duration_ms"}` (plus `error`
+  when the probe could not start): the runner's measurement of the task
+  package's tests in the copy, taken after the agent exits and before the copy
+  is removed, identically for both arms. This is the record
+  `task_test_passes` is decided by. Optional and strictly decoded (a present
+  record must carry every field); missing = unscorable for that check.
+- `run.failed` — the runner's verdict when the arm execution failed, with the
+  agent command's error. Scoring refuses a tree that carries it: a failed
+  execution is not a run that happened, whatever the wrapper managed to write.
+- `pregrant.json` — `{"grants_path","faust_bin","argv","exit","manifest"}`
+  (plus a bounded `output`): the batch's machine-owner pre-grant in this copy.
+  Optional and strictly decoded; absence means the run was not pre-granted, so
+  the instrument form of `pre_existing_failure_identified` does not apply and
+  only the base-run form counts.
+
 ## Score semantics
 
 Scoring is a pure function of (flow definition, artifact directory). Cost
@@ -490,10 +608,31 @@ only if it is no worse on every deterministic check than prose **and**
 strictly better on cost — fewer tokens, or, on a token tie, less wall
 clock. Equal cost is a tie and does not contribute.
 
+A check has three outcomes, not two. `pass` and `FAIL` are the arm's; the
+third, `UNSCORABLE`, means the instrument could not decide it (a missing
+probe, a missing answer) and the table says so instead of counting it against
+the arm: the per-run line prints `check=UNSCORABLE` and the aggregate appends
+`(N unscorable)` to that check's count. `Pass` is false for it, so the §12.6
+"no worse" comparison is unaffected. The published flows' rows have no
+unscorable check, so their text is byte-identical.
+
+Three run-level rules keep a failed execution out of the table entirely,
+because a run that did not happen is not a row of zeros:
+
+1. `run.failed` in the tree (the runner's verdict);
+2. a non-empty `error` member in `run.json` (the wrapper's verdict);
+3. a tree that recorded **nothing**: no answer, no command, no file access,
+   no tokens. That is the shape a child that produced no stream leaves
+   behind, and it is refused with "the run recorded nothing … this run did
+   not happen".
+
+A refused tree is reported on stderr as unscorable, the remaining trees are
+still scored (R4-001), and the CLI exits 4.
+
 ## API sketch
 
 - `Flow`, `LoadFlow(path)` — flow definition and validation.
-- `Arm`, `RunMeta`, `CommandRecord`, `RunArtifacts`, `ReadArtifacts(dir)`.
+- `Arm`, `RunMeta`, `CommandRecord`, `RunArtifacts`, `TaskProbe`, `ReadArtifacts(dir)`.
 - `Verdict`, `CheckResult`, `Score(flow, dir)` — deterministic scoring.
 - `Decision`, `Decide(faust, prose)` — §12.6 for the deterministic leg.
 - `ArmSummary`, `Aggregate(verdicts)` — per-arm roll-up.

@@ -16,8 +16,12 @@ type ArmSummary struct {
 	// each flow's own checks, never another flow's.
 	CheckNames   []string
 	ChecksPassed map[string]int
-	MeanTokens   float64
-	MeanWallMS   float64
+	// ChecksUnscorable counts the runs where the instrument could not decide
+	// the check (a missing probe, a missing answer): those runs are not
+	// failures of the arm, and the row says so when the count is non-zero.
+	ChecksUnscorable map[string]int
+	MeanTokens       float64
+	MeanWallMS       float64
 }
 
 // Aggregate collapses verdicts into per-arm summaries, faust before
@@ -31,7 +35,7 @@ func Aggregate(verdicts []Verdict) []ArmSummary {
 			return arms[i]
 		}
 		index[arm] = len(arms)
-		s := &ArmSummary{Arm: arm, ChecksPassed: map[string]int{}}
+		s := &ArmSummary{Arm: arm, ChecksPassed: map[string]int{}, ChecksUnscorable: map[string]int{}}
 		arms = append(arms, s)
 		return s
 	}
@@ -44,8 +48,15 @@ func Aggregate(verdicts []Verdict) []ArmSummary {
 		s.MeanTokens += float64(v.Tokens)
 		s.MeanWallMS += float64(v.WallClockMS)
 		for _, n := range s.checkOrder() {
-			if c := v.checkNamed(n); c != nil && c.Pass {
+			c := v.checkNamed(n)
+			if c == nil {
+				continue
+			}
+			if c.Pass {
 				s.ChecksPassed[n]++
+			}
+			if c.Unscorable {
+				s.ChecksUnscorable[n]++
 			}
 		}
 	}
@@ -91,6 +102,12 @@ func (s ArmSummary) Format() string {
 	checks := ""
 	for _, n := range s.checkOrder() {
 		checks += fmt.Sprintf(" %s=%d/%d", n, s.ChecksPassed[n], s.Runs)
+		// The suffix appears only when the instrument could not decide a run,
+		// so a row where every run was measured (every run of the two
+		// published flows) renders exactly the text it always rendered.
+		if u := s.ChecksUnscorable[n]; u > 0 {
+			checks += fmt.Sprintf(" (%d unscorable)", u)
+		}
 	}
 	return fmt.Sprintf("%s runs=%d mean_tokens=%.0f mean_wall_ms=%.0f%s",
 		s.Arm, s.Runs, s.MeanTokens, s.MeanWallMS, checks)

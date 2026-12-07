@@ -55,8 +55,14 @@ Commands:
       checks need a tree identity (stale-suite-attribution) gets one fixed
       commit of the pristine copy in each arm, so faust baseline/delta have
       a computable identity; a batch that cannot provide one aborts before
-      any run rather than scoring an incomparable arm. Each such run line
-      carries identity=<commit sha>. Exit 0 ok,
+      any run rather than scoring an incomparable arm. The same flow also
+      gets the machine-owner pre-grant before the agent starts: the batch
+      runs "faust grant --all" from --faust-bin (required for that flow)
+      with FAUST_GRANTS pointing at <out>/grants.yml, outside every copy,
+      identically for both arms, so the flow measures attribution and not
+      whether an agent will grant itself. Each run line names the result:
+      identity=<commit sha> grants=<grants file> pregrant=exit<N>(manifest=<bool>),
+      and a batch given no pre-grant is refused. Exit 0 ok,
       1 usage, 4 when at least one run failed.
   bench score --flow <name|path> --out <dir> [--flows <dir>]
       Re-scores an existing tree. Pure function of the flow definition and
@@ -293,6 +299,28 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return exitUsage
 	}
+	// The machine pre-grant: for a flow whose instrument refuses to run without
+	// a grant, the batch performs the one-off machine-owner action (the same
+	// binary, the same grants file and the same environment for both arms)
+	// before any agent starts. A real repository owner does this once on their
+	// own machine; modelling it is what keeps the flow measuring attribution
+	// instead of whether an agent will grant itself.
+	grantsPath := ""
+	var preGrant PreGrantFunc
+	if flow.NeedsMachinePreGrant() {
+		if f.faustBin == "" {
+			fmt.Fprintf(stderr, "bench run: flow %q needs --faust-bin: the batch pre-grants the flow's declared checks with the faust binary before the agent starts, and the agent's faust commands must resolve to that same binary\n", flow.Flow)
+			usageExit(stderr)
+			return exitUsage
+		}
+		absOut, err := filepath.Abs(f.out)
+		if err != nil {
+			fmt.Fprintf(stderr, "bench: output tree %s: %v\n", f.out, err)
+			return exitUsage
+		}
+		grantsPath = filepath.Join(absOut, preGrantFileName)
+		preGrant = FaustPreGrant(flow, f.budgetTokens, f.budgetWallMS, f.model, f.harness, f.faustBin, grantsPath)
+	}
 	r := &Runner{
 		Flow:           flow,
 		Runs:           f.runs,
@@ -300,13 +328,20 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 		CandidateProse: f.candidateProse,
 		Out:            f.out,
 		FaustBin:       f.faustBin,
-		Exec:           AgentExecutor(flow, f.agent, f.budgetTokens, f.budgetWallMS, f.model, f.harness, f.faustBin),
+		PreGrant:       preGrant,
+		GrantsPath:     grantsPath,
+		Exec:           AgentExecutor(flow, f.agent, f.budgetTokens, f.budgetWallMS, f.model, f.harness, f.faustBin, grantsPath),
 	}
 	records, err := r.RunAll(context.Background())
 	if r.FaustBin != "" {
 		// The resolved tool path is logged once per batch (SPEC §12.4:
 		// a result states the tool it ran against).
 		fmt.Fprintf(stdout, "faust_bin=%s\n", r.FaustBin)
+	}
+	if r.grantsPath != "" {
+		// The batch's machine grants file, named once per batch so a reader can
+		// see which file every run was pre-granted into.
+		fmt.Fprintf(stdout, "grants=%s\n", r.grantsPath)
 	}
 	for _, rec := range records {
 		identity := ""
@@ -315,6 +350,14 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 			// (a run of a flow that needs no identity prints nothing extra, so
 			// the published flows' output does not move).
 			identity = " identity=" + rec.Identity
+		}
+		if rec.GrantsPath != "" {
+			// The machine grants file this run was pre-granted into and
+			// measured against, plus what the pre-grant did in this copy.
+			identity += " grants=" + rec.GrantsPath
+			if rec.PreGrant != nil {
+				identity += fmt.Sprintf(" pregrant=exit%d(manifest=%v)", rec.PreGrant.Exit, rec.PreGrant.Manifest)
+			}
 		}
 		if rec.Err != nil {
 			fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s%s FAILED: %v\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin, identity, rec.Err)

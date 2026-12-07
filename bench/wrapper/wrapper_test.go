@@ -665,7 +665,7 @@ func TestWriteArtifactsWithProbe(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeArtifacts(cfg, st, 0, 10, probe, httpProbe, samples); err != nil {
+	if err := writeArtifacts(cfg, st, 0, 0, 10, "", probe, httpProbe, samples); err != nil {
 		t.Fatalf("writeArtifacts: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "run.json"))
@@ -1102,7 +1102,7 @@ func TestWriteArtifactsShape(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeArtifacts(cfg, st, 0, 1234, nil, nil, nil); err != nil {
+	if err := writeArtifacts(cfg, st, 0, 0, 1234, "", nil, nil, nil); err != nil {
 		t.Fatalf("writeArtifacts: %v", err)
 	}
 
@@ -1123,6 +1123,10 @@ func TestWriteArtifactsShape(t *testing.T) {
 		"flow": true, "arm": true, "run": true, "agent": true,
 		"model": true, "harness": true, "budget_tokens": true,
 		"tokens": true, "wall_clock_ms": true, "exit_code": true,
+		// The run's own verdict: a run that recorded nothing must not read as
+		// a clean run (error is omitted when the run completed, which this
+		// fixture did).
+		"wrapper_exit": true, "stream": true,
 	}
 	if len(meta) != len(wantKeys) {
 		t.Errorf("run.json keys = %v, want exactly %v", keysOf(meta), wantKeys)
@@ -1137,6 +1141,21 @@ func TestWriteArtifactsShape(t *testing.T) {
 		"agent": "pi", "model": "m", "harness": "pi 1.8.0",
 		"budget_tokens": float64(99), "tokens": float64(11),
 		"wall_clock_ms": float64(1234), "exit_code": float64(0),
+		"wrapper_exit": float64(0),
+	}
+	for _, k := range []string{"error"} {
+		if _, ok := meta[k]; ok {
+			t.Errorf("run.json carries %q for a completed run", k)
+		}
+	}
+	stream, ok := meta["stream"].(map[string]any)
+	if !ok {
+		t.Fatalf("run.json stream = %v, want an object", meta["stream"])
+	}
+	// The hand-built state reached agent_end but counted no event: the summary
+	// reports exactly that, it does not infer events from the state.
+	if stream["events"] != float64(0) || stream["bytes"] != float64(0) || stream["complete"] != true {
+		t.Errorf("run.json stream = %v, want events=0 bytes=0 complete=true for this state", stream)
 	}
 	for k, want := range wantVals {
 		if got, ok := meta[k]; !ok || got != want {
@@ -1196,7 +1215,7 @@ func TestWriteArtifactsEmptyState(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run-empty")
 	cfg := config{artifactsDir: dir, arm: "prose", flow: "cold-build-test"}
 	st := &runState{}
-	if err := writeArtifacts(cfg, st, 1, 0, nil, nil, nil); err != nil {
+	if err := writeArtifacts(cfg, st, 1, 1, 0, "", nil, nil, nil); err != nil {
 		t.Fatalf("writeArtifacts: %v", err)
 	}
 	for _, name := range []string{"run.json", "commands.jsonl", "touched.txt", "read.txt"} {

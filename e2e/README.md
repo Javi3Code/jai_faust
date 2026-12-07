@@ -27,7 +27,11 @@ about itself and only `attr-contract/faust.yml` and `attr-contract/AGENTS.md`
 carry contract knowledge. The bench (never the fixture, never the prompt)
 gives each copy of that flow one fixed commit of the pristine tree, so the
 contract arm's attribution instrument has a computable identity to compare
-against; the two published flows keep the copy they always had.
+against, pre-grants the declared check set in each copy before the agent starts
+(a machine-owner action, modelled rather than left to the agent), and runs the
+task package's own tests in the copy after the agent exits (`task_probe.json`),
+so whether the task got done is decided by the repository and not by the
+transcript; the two published flows keep the copy they always had.
 
 ## The discriminator
 

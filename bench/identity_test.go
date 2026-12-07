@@ -155,6 +155,7 @@ func TestRunnerGivesEachCopyAComputableIdentity(t *testing.T) {
 			CandidateFaust: filepath.Join("..", "e2e", "lab", "attr-contract"),
 			CandidateProse: filepath.Join("..", "e2e", "lab", "attr-base"),
 			Out:            t.TempDir(),
+			PreGrant:       stubPreGrant,
 			Exec:           exec,
 		}
 		recs, err := r.RunAll(context.Background())

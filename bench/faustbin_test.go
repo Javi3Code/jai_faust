@@ -116,7 +116,7 @@ printf 'arm=%s resolved=%s out=%s\n' "$BENCH_ARM" "$resolved" "$out" > "$BENCH_A
 	}
 	out := filepath.Join(t.TempDir(), "bench")
 	r := &Runner{Flow: flow, Runs: 1, CandidateFaust: fixtureRepo(t), CandidateProse: fixtureRepo(t),
-		Out: out, FaustBin: faustBin, Exec: AgentExecutor(flow, "sh "+agentPath, 0, 0, "", "", faustBin)}
+		Out: out, FaustBin: faustBin, Exec: AgentExecutor(flow, "sh "+agentPath, 0, 0, "", "", faustBin, "")}
 	if _, err := r.RunAll(context.Background()); err != nil {
 		t.Fatalf("RunAll: %v", err)
 	}
@@ -237,7 +237,7 @@ printf 'prepend=%s\nresolved=%s\n' "$BENCH_PATH_PREPEND" "$resolved" > "$BENCH_A
 	if err := os.WriteFile(agentPath, []byte(agent), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	exec := AgentExecutor(flow, "sh "+agentPath, 0, 0, "", "", faustBin)
+	exec := AgentExecutor(flow, "sh "+agentPath, 0, 0, "", "", faustBin, "")
 	for _, arm := range []Arm{ArmFaust, ArmProse} {
 		art := t.TempDir()
 		if err := exec(context.Background(), arm, t.TempDir(), art); err != nil {
@@ -291,7 +291,7 @@ printf '%s' "$resolved" > "$BENCH_ARTIFACTS/saw.txt"
 	if err := os.WriteFile(agentPath, []byte(agent), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	exec := AgentExecutor(flow, "sh "+agentPath, 0, 0, "", "", faustBin)
+	exec := AgentExecutor(flow, "sh "+agentPath, 0, 0, "", "", faustBin, "")
 	for _, arm := range []Arm{ArmFaust, ArmProse} {
 		art := t.TempDir()
 		if err := exec(context.Background(), arm, t.TempDir(), art); err != nil {
