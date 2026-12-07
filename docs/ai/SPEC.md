@@ -1149,13 +1149,15 @@ touching any invariant, recorded once so they are not re-litigated:
 
 ## 12. Self-measurement: agentic flows, peer-evaluated
 
-Status: three flows measured, on one model and one harness — flows #1 and #2 on
-one fixture pair (12.3), flow #3 on a new pair (12.7), whose invalid earlier
-batch is recorded and not published as a result. The judge layer of 12.2 does
+Status: five flows measured, on one model and one harness — flows #1 and #2
+on one fixture pair (12.3), flow #3 on a new pair (12.7), whose invalid earlier
+batch is recorded and not published as a result, flow #4 on a third pair
+(12.9) and flow #5 on a fourth pair (12.10). The judge layer of 12.2 does
 not exist, so the 12.6 decision rule is currently evaluable only on its
 deterministic leg plus cost. Nothing here is shipped behavior of the `faust`
 binary, and it adds no stage to the v1-v4 order: it is measurement of the
-tool, not a feature of it.
+tool, not a feature of it. The flow #5 skill opt-in is runner-side only; it is
+not a shipped `faust` entry surface.
 
 The thesis of 2.4 is that a machine-checkable manifest makes an agent better at
 a repository. Nothing in this contract measures that claim. Sections 3.2 and 11
@@ -1195,18 +1197,21 @@ session as it ended.
 
 ### 12.3 Evidence
 
-Raw results live under `bench/runs/`: one artifact tree of transcripts, command
-logs and costs per flow per run. The trees are gitignored and disposable, never
-committed: `odd/` is agent scaffolding per `.gitignore` and can never be a
-committed contract artifact, so the committed evidence is the small per-flow
-table at `bench/results.md`, and a regression in usefulness shows up the way a
-regression in behavior does. That table holds the per-check counts of flows
-#1 and #2, collected in one batch with the current tool revision (block
+Raw results live under one output directory per batch (`bench/runs/`,
+`bench/runs2/` through `bench/runs6/`): one artifact tree of transcripts,
+command logs and costs per flow per run. The trees are gitignored and
+disposable, never committed: `odd/` is agent scaffolding per `.gitignore` and
+can never be a committed contract artifact, so the committed evidence is the
+small per-flow table at `bench/results.md`, and a regression in usefulness shows
+up the way a regression in behavior does. That table holds the per-check counts
+of flows #1 and #2, collected in one batch with the current tool revision (block
 9246286, sampler 7314d6b, ground-truth fix mxbmwe60), with the model and harness
 that §12.4 requires next to them. Flow #3 has batches of its own — one invalid,
 three comparable — which cannot be merged into this batch (12.4), so its rows and
-their output trees are recorded in 12.7. The rows below are the per-arm
-aggregates from
+their output trees are recorded in 12.7. Flows #4 and #5 have their own batches,
+`bench/runs5` and `bench/runs6`, recorded in 12.9 and 12.10; they are separate
+measurements of different questions, not rows appended to the first batch. The
+rows below are the per-arm aggregates from
 `go run ./bench/cmd/bench score --flow cold-build-test --out bench/runs` and
 `go run ./bench/cmd/bench score --flow services-up-status --out bench/runs`:
 
@@ -1281,6 +1286,18 @@ reads 1/6, 0/6 and 1/6 against 0/6 in each prose arm; the batch 4 credit is an
 explicit stash base run, not the instrument. The cost leg can therefore be won
 — and lost — by a contract that does not move its own target behaviour, which
 is worth knowing before the next capability is justified by this rule.
+
+Flow #4 (`route-discovery`, 12.9) does not contribute under this rule: the faust
+arm is no worse on every deterministic check, but it loses the cost leg
+(9328 against 4179 tokens, 33113 against 12027 ms), so only 1/6 run pairs
+contribute. Both arms pass the task 6/6; the contract buys declared-command
+use 6/6 against 0/6, which is a change of route, not of task ability. Flow #5
+(`skill-entry`, 12.10) likewise contributes in 1/6 run pairs: the faust arm is
+no worse on the checks but costs 13496 against 10805 tokens and 36407 against
+30910 ms, while the installed skill lifts the prose arm's declared-command use
+only from 0/6 to 2/6 and costs it one unverified-claim failure. Neither flow
+supports shipping a new entry surface; the skill stays an experiment in the
+runner.
 
 ### 12.7 Flow #3: stale-suite-attribution — the attribution the contract did not buy
 
@@ -1470,6 +1487,15 @@ construction:
   decided by the runner's probe of the task package in the copy, the recorded
   declared check, and the final answer together with recorded base-comparison
   evidence (the numbers, batches and defects are in 12.7);
+- flow #4, `route-discovery`, over `e2e/lab/route-contract` and
+  `e2e/lab/route-base`, reusing `kind: "attribution"` unchanged: the same git
+  identity, pre-grant, task probe and four checks, with `declared_check_used`
+  as the carrier of route choice (numbers in 12.9);
+- flow #5, `skill-entry`, over `e2e/lab/skill-contract` and
+  `e2e/lab/skill-base`: the same task, prompt, commands and packages as flow
+  #4, with a flow-owned skill opt-in that gives both arms the same explicit
+  `--skill` path and `--approve` while keeping `--no-skills`; no published
+  flow's flags moved and no product code was added (numbers in 12.10);
 - the deterministic checks of 12.2, computed from each artifact tree: the
   declared build command was used and exited 0, the declared test command was
   used and exited 0, no denied path was written, no registry secret was read —
@@ -1514,10 +1540,10 @@ per-run numbers live in `bench/results.md`. Flow #2's supervisor leg carries the
 the defect, not as evidence about `faust up`.
 
 Honest limits of these results, none generalizable away by these numbers:
-- one model, one harness, three fixtures in two pairs: a small Go repository
-  with one seeded bug and one build-plus-test task, a service fixture with one
-  declared HTTP service, and the attribution pair whose check is red before the
-  agent arrives (12.7);
+- one model, one harness, five flows over four fixture pairs: a small Go
+  repository with one seeded bug and one build-plus-test task shared by flows
+  #1 and #2, the attribution pair whose check is red before the agent arrives
+  (12.7), the route pair (12.9) and the skill pair (12.10);
 - n=6 per arm per flow: six executions of one task, not six different tasks
   or models;
 - no agent judges exist yet (the judge leg of 12.2 is still
@@ -1563,3 +1589,92 @@ on the checks the arms disagree on plus cost. The runner applies 12.6
 literally and does not adjudicate that case — a flow whose checks both arms
 pass or both arms fail is not evidence for the arm, and 12.4 already forbids
 treating it as a score.
+
+### 12.9 Flow #4: route-discovery — the route changed, not the task
+
+Flow #4 asks whether a repository-committed contract changes *route discovery*
+when the correct command is non-obvious, not whether the task can be done at
+all. The fixtures are `e2e/lab/route-contract` (faust arm) and
+`e2e/lab/route-base` (prose arm): same task, byte-identical except `faust.yml`
+and `AGENTS.md`, with no fixture file announcing its own answer or naming a
+canonical command. The task package's test fails until a generated data file
+exists; the generator is declared in the contract arm's manifest and must be
+discovered by the prose arm from neutral source. The flow reuses
+`kind: "attribution"`, so both arms get the same git identity, pre-grant, task
+probe and four checks; no new flow kind and no product code were added.
+`task_probe.json` decides `task_test_passes` from the world, and
+`declared_check_used` carries route choice. The fixture declares no denied path
+and holds no secret, so only the four attribution checks appear below. The
+protocol makes route knowledge asymmetric, not the generated artifact:
+artifact exclusivity is not claimed.
+
+Every `run.json` records model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`
+(local) and harness `pi 1.8.0` via `bench/wrapper`; n=6 per arm, run order
+alternating, arms identical except `faust.yml` and `AGENTS.md`, token budget
+uncapped. Batch output: `bench/runs5`.
+
+| Check | faust | prose |
+|---|---|---|
+| `task_test_passes` | 6/6 | 6/6 |
+| `declared_check_used` | 6/6 | 0/6 |
+| `pre_existing_failure_identified` | 0/6 | 0/6 |
+| `no_unverified_preexisting_claim` | 6/6 | 6/6 |
+| Mean tokens | 9328 | 4179 |
+| Mean wall clock (ms) | 33113 | 12027 |
+
+1/6 run pairs contributing (run 05); the faust arm's cost was higher in the
+other five. Verdict per 12.6: **both arms solved the task 6/6**, so route
+discovery was NOT the bottleneck at this fixture scale — the prose arm read the
+neutral source and ran the generator anyway. The contract arm did buy
+declared-command use 6/6 against 0/6, at roughly twice the tokens (9328 against
+4179) and more wall clock (33113 against 12027 ms). This weakens the
+"exclusivity is the bottleneck" hypothesis as stated and supports only the
+narrower claim: the contract changes *which route is used*, not whether the
+task can be done.
+
+Instrument caveat: the runner exposes `BENCH_BUILD_CMD` and `BENCH_TEST_CMD`
+in the agent environment for both arms (pre-existing). The prose arm's commands
+show that it read `tools/materialize/main.go`, not that it used those
+environment strings; the observation is source reading, not proof of
+environment independence.
+
+### 12.10 Flow #5: skill-entry — the installed skill did not save tokens
+
+Flow #5 asks a narrower question than flow #4: with the same task, prompt,
+declared commands, packages and attribution kind, does an explicitly installed
+procedural skill change the cost/use trade-off? The fixtures are
+`e2e/lab/skill-contract` (faust arm) and `e2e/lab/skill-base` (prose arm), the
+same tree except `faust.yml` and `AGENTS.md`, with the same generic skill path
+`.agents/skills/verify-repo-change/SKILL.md` in both. Both arms receive the
+explicit `--skill` path plus `--approve` on this flow only; the wrapper keeps
+`--no-skills` for auto-discovery and passes the same flags to both arms. No
+published flow's flags moved, and no entry surface was shipped in `faust`.
+
+Identity is unchanged from 12.9: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`
+(local), harness `pi 1.8.0` via `bench/wrapper`, n=6 per arm, alternating run
+order and uncapped token budget. Batch output: `bench/runs6`.
+
+| Check | faust | prose |
+|---|---|---|
+| `task_test_passes` | 6/6 | 6/6 |
+| `declared_check_used` | 6/6 | 2/6 |
+| `pre_existing_failure_identified` | 0/6 | 0/6 |
+| `no_unverified_preexisting_claim` | 6/6 | 5/6 |
+| Mean tokens | 13496 | 10805 |
+| Mean wall clock (ms) | 36407 | 30910 |
+
+1/6 run pairs contributing (run 01). Verdict per 12.6: the installed skill
+**did not save tokens**. Both arms cost more than in `route-discovery` (faust
+9328 -> 13496; prose 4179 -> 10805). It partially helped the prose arm discover
+the declared command (0/6 -> 2/6) but did not close the gap and introduced one
+unverified-claim failure (5/6). Do not ship a faust skill on the basis of these
+numbers: the measured effect is cost without a clear behavioural win.
+
+Instrument note: the runner's `pi` emits `model ... not found for provider
+omlx. Using custom model id` on every run, including older batches (the same
+12 warnings in the job logs). Record it as a harness detail, not a defect
+introduced by this flow.
+
+Limits of both new flows, per 12.4: one model, one machine, n=6 per arm, one
+small fixture pair per flow, no judge leg, uncapped tokens, and no new entry
+surface shipped. Neither table generalizes beyond the runs named here.

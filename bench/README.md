@@ -462,8 +462,7 @@ skills while an explicit `--skill <path>` still loads. The wrapper keeps
 `--no-skills` for every flow, and when a flow opts in it adds one `--skill`
 per path plus `--approve` for **both** arms, so a trust-gated project path
 cannot make the arms differ. A published flow carries no `skills` field,
-passes no skill environment, and keeps its exact argv. This unit adds the
-instrument only: no agent run, no score change, no published tree moves.
+passes no skill environment, and keeps its exact argv. The instrument was added in `d3e4eb9`; the n=6 measurement is published in SPEC §12.10 and `bench/results.md` from `bench/runs6`.
 
 ## How to run
 

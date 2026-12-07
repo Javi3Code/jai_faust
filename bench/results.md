@@ -1,8 +1,9 @@
-# Self-measurement flows: cold-build-test, services-up-status and stale-suite-attribution (SPEC §12)
+# Self-measurement flows: cold-build-test, services-up-status, stale-suite-attribution, route-discovery and skill-entry (SPEC §12)
 
 Committed evidence per SPEC §12.3. The artifact trees for these runs
 live under the batch output directory each section names (`bench/runs/`,
-`bench/runs2/`, `bench/runs3/`, `bench/runs4/`), gitignored and disposable;
+`bench/runs2/`, `bench/runs3/`, `bench/runs4/`, `bench/runs5/` and
+`bench/runs6/`), gitignored and disposable;
 these tables are the committed record.
 
 The two tables of flows #1 and #2 below come from one batch collected with
@@ -20,12 +21,16 @@ Flow #3's numbers come from three further batches of its own
 flows #1 and #2 batch (SPEC §12.4 forbids comparing arms across instruments),
 so its section names the batch each table belongs to. This is a format
 adaptation: the file previously assumed one batch per file, and §12.4
-forbids mixing them into one.
+forbids mixing them into one. Flows #4 and #5 have batches of their own
+(`bench/runs5` and `bench/runs6`) and are recorded as separate sections below,
+not as added rows in the first batch: #4 measures route discovery on a new
+fixture pair, and #5 repeats #4's task with one explicitly installed skill
+given identically to both arms.
 
 - Model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local): identical
-  in every `run.json` of both arms of all three flows.
+  in every `run.json` of both arms of all five flows.
 - Harness `pi 1.8.0`: identical in every `run.json` of both arms of all
-  three flows.
+  five flows.
 - n=6 per arm per flow, run order alternating; arms identical except
   `faust.yml` and `AGENTS.md`. One run per cell in flow #3.
 - Token budget not capped (`budget_tokens=0`); exit code is recorded per
@@ -198,6 +203,81 @@ services-up-status --out bench/runs` for flows #1 and #2; and
 `go run ./bench/cmd/bench score --flow stale-suite-attribution
 --out bench/runs2`, `go run ./bench/cmd/bench score --flow
 stale-suite-attribution --out bench/runs3` and `go run ./bench/cmd/bench score
---flow stale-suite-attribution --out bench/runs4` for flow #3 (never edited by
-hand: every number here is output of those commands over the artifact
-trees).
+--flow stale-suite-attribution --out bench/runs4` for flow #3; and
+`go run ./bench/cmd/bench score --flow route-discovery --out bench/runs5`
+and `go run ./bench/cmd/bench score --flow skill-entry --out bench/runs6`
+for flows #4 and #5 (never edited by hand: every number here is output of
+those commands over the artifact trees).
+
+## Flow `route-discovery` (§12.9)
+
+Fourth flow, batch `bench/runs5`. Fixtures `e2e/lab/route-contract` (faust)
+and `e2e/lab/route-base` (prose): same task, byte-identical except
+`faust.yml` and `AGENTS.md`; no fixture file announces its own answer or names
+a canonical command. The flow reuses `kind: "attribution"`, so both arms get
+the same git identity, pre-grant, task probe and four checks; no new flow kind
+and no product code. The task package's test fails until a generated file
+exists; the generator is declared in the contract arm's manifest and must be
+discovered by the prose arm from neutral source. `task_probe.json` decides
+`task_test_passes` from the world; `declared_check_used` carries route choice.
+This fixture declares no denied path and holds no secret, so only the four
+attribution checks appear. Identity in every `run.json`: model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local), harness `pi 1.8.0` via
+`bench/wrapper`; n=6 per arm, alternating run order, uncapped token budget.
+Artifact exclusivity is not claimed: the protocol makes route knowledge
+asymmetric, not the generated file.
+
+| Arm | task_test_passes | declared_check_used | pre_existing_failure_identified | no_unverified_preexisting_claim | Mean tokens | Mean wall clock (ms) |
+|---|---|---|---|---|---|---|
+| faust | 6/6 | 6/6 | 0/6 | 6/6 | 9328 | 33113 |
+| prose | 6/6 | 0/6 | 0/6 | 6/6 | 4179 | 12027 |
+
+Verdict per §12.6: both arms solved the task 6/6, so route discovery was NOT
+the bottleneck at this fixture scale: the prose arm read the neutral source and
+ran the generator anyway. The contract arm did buy declared-command use 6/6
+against 0/6, at roughly twice the tokens (9328 against 4179) and more wall
+clock (33113 against 12027 ms). This weakens the "exclusivity is the
+bottleneck" hypothesis as stated and supports the narrower claim: the contract
+changes *which route is used*, not whether the task can be done. Decisions: 1/6
+contributing (run 05); cost was higher in the other five.
+
+Instrument caveat: the runner exposes `BENCH_BUILD_CMD` and `BENCH_TEST_CMD`
+in the agent environment for both arms (pre-existing). The prose arm's commands
+show it read `tools/materialize/main.go`, not that it used the environment
+strings; the observation is source reading, not proof of environment
+independence.
+
+## Flow `skill-entry` (§12.10)
+
+Fifth flow, batch `bench/runs6`. Same task, prompt, declared commands, packages
+and `kind: "attribution"` as `route-discovery`, plus one generic procedural
+skill installed explicitly in both arms: both get the same
+`.agents/skills/verify-repo-change/SKILL.md` path and `--approve` on this flow
+only, while the wrapper keeps `--no-skills` for auto-discovery. Fixtures
+`e2e/lab/skill-contract` (faust) and `e2e/lab/skill-base` (prose) are
+byte-identical except `faust.yml` and `AGENTS.md`. No published flow's flags
+moved and no `faust` entry surface was shipped. Identity is unchanged from the
+route batch: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local),
+harness `pi 1.8.0` via `bench/wrapper`, n=6 per arm, alternating run order,
+uncapped token budget.
+
+| Arm | task_test_passes | declared_check_used | pre_existing_failure_identified | no_unverified_preexisting_claim | Mean tokens | Mean wall clock (ms) |
+|---|---|---|---|---|---|---|
+| faust | 6/6 | 6/6 | 0/6 | 6/6 | 13496 | 36407 |
+| prose | 6/6 | 2/6 | 0/6 | 5/6 | 10805 | 30910 |
+
+Verdict per §12.6: the installed skill did not save tokens. Both arms cost more
+than in `route-discovery` (faust 9328 -> 13496; prose 4179 -> 10805). It
+partially helped the prose arm discover the declared command (0/6 -> 2/6) but
+did not close the gap and introduced one unverified-claim failure (5/6). Do not
+ship a faust skill on the basis of these numbers: the measured effect is cost
+without a clear behavioural win. Decisions: 1/6 contributing (run 01).
+
+Instrument note: the runner's `pi` emits `model ... not found for provider
+omlx. Using custom model id` on every run, including older batches (the same
+12 warnings in the job logs). Record it as a harness detail, not a defect
+introduced here.
+
+Limits of these two flows: one model, one machine, n=6 per arm, one small
+fixture pair per flow, no judge scores, uncapped tokens, and no new entry
+surface shipped.
