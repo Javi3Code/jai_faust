@@ -230,7 +230,7 @@ verification:
 func TestEnumerateDeclaredChecks(t *testing.T) {
 	repo := t.TempDir()
 	m := parseManifest(t, enumerateManifest)
-	checks := Enumerate(m, repo)
+	checks := Enumerate(m, repo, nil)
 	if len(checks) != 3 {
 		t.Fatalf("enumerated %d checks, want 3: %+v", len(checks), checks)
 	}
@@ -277,7 +277,7 @@ func TestEnumerateDeclaredChecks(t *testing.T) {
 
 func TestEnumerateNoChecks(t *testing.T) {
 	m := parseManifest(t, "version: 1\nname: demo\nshort: demo\npurpose: No checks here.\npath: \".\"\n")
-	if checks := Enumerate(m, t.TempDir()); len(checks) != 0 {
+	if checks := Enumerate(m, t.TempDir(), nil); len(checks) != 0 {
 		t.Fatalf("want no checks, got %+v", checks)
 	}
 }
@@ -293,7 +293,7 @@ commands:
     cmd: echo hi
     cwd: ../outside
 `)
-	checks := Enumerate(m, t.TempDir())
+	checks := Enumerate(m, t.TempDir(), nil)
 	if len(checks) != 1 {
 		t.Fatalf("want 1 check, got %+v", checks)
 	}
@@ -311,7 +311,7 @@ commands:
 
 func TestFilterBySubstring(t *testing.T) {
 	m := parseManifest(t, enumerateManifest)
-	checks := Enumerate(m, t.TempDir())
+	checks := Enumerate(m, t.TempDir(), nil)
 
 	if got := Filter(checks, ""); len(got) != 3 {
 		t.Fatalf("empty --only filtered to %d checks, want 3", len(got))
@@ -546,7 +546,7 @@ func TestStoreRetentionKeepsEightMostRecent(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
-		changed, perr := st.Put(entryOf(ident(i), rec("c", "cmd", StatusPassed, "sha256:1", 0)))
+		changed, perr := st.Put(entryOf(ident(i), rec("c", "cmd", StatusPassed, "sha256:1", 0)), nil)
 		if perr != nil {
 			t.Fatalf("Put %d: %v", i, perr)
 		}
@@ -589,37 +589,37 @@ func TestStoreRetentionKeepsEightMostRecent(t *testing.T) {
 	}
 }
 
-func TestStoreSameIdentityRecordedOnce(t *testing.T) {
+func TestStoreSecondObservationKeptBesideTheFirst(t *testing.T) {
+	// S28.2: an entry that can serve as a base is immutable. Observing the same
+	// identity twice keeps both observations, because the first one is what a
+	// comparison resolves to and a flake must not be able to delete it.
 	state := t.TempDir()
 	st, _, err := Open(state, "/repo/root", "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := ident(1)
-	if _, err := st.Put(entryOf(id, rec("c", "cmd", StatusPassed, "sha256:1", 0))); err != nil {
+	if _, err := st.Put(entryOf(id, rec("c", "cmd", StatusPassed, "sha256:1", 0)), nil); err != nil {
 		t.Fatal(err)
 	}
-	first, err := os.ReadFile(st.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	info1, err := os.Stat(st.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A second record of the same identity replaces it in place.
-	if _, err := st.Put(entryOf(id, rec("c", "cmd", StatusPassed, "sha256:1", 0))); err != nil {
+	if _, err := st.Put(entryOf(id, rec("c", "cmd", StatusFailed, "sha256:2", 1)), nil); err != nil {
 		t.Fatal(err)
 	}
 	reopened, _, err := Open(state, "/repo/root", "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(reopened.Entries()); got != 1 {
-		t.Fatalf("same identity recorded %d times, want 1", got)
+	entries := reopened.Entries()
+	if len(entries) != 2 {
+		t.Fatalf("same identity recorded %d times, want 2 (kept beside each other)", len(entries))
 	}
-	_ = first
-	_ = info1
+	if entries[0].Checks[0].Status != StatusPassed || entries[1].Checks[0].Status != StatusFailed {
+		t.Fatalf("observations stored as %q then %q, want the pass first",
+			entries[0].Checks[0].Status, entries[1].Checks[0].Status)
+	}
+	if found := reopened.Find(id); found == nil || found.Checks[0].Status != StatusPassed {
+		t.Fatalf("Find returned %+v, want the first observation (the one a comparison resolves to)", found)
+	}
 
 	// Reading never writes: replay must not touch the file (S20).
 	before, err := os.Stat(st.Path())
@@ -667,7 +667,7 @@ func TestStoreResolveBasePrefersTheCleanMeasurement(t *testing.T) {
 	dirtyA := ident(1)
 	dirtyB := ident(2)
 	for _, id := range []Identity{clean, dirtyA, dirtyB} {
-		if _, err := st.Put(entryOf(id)); err != nil {
+		if _, err := st.Put(entryOf(id), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -683,7 +683,7 @@ func TestStoreResolveBasePrefersTheCleanMeasurement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := onlyDirty.Put(entryOf(dirtyA)); err != nil {
+	if _, err := onlyDirty.Put(entryOf(dirtyA), nil); err != nil {
 		t.Fatal(err)
 	}
 	base = onlyDirty.ResolveBase(dirtyB, nil)
@@ -729,7 +729,7 @@ func TestResolveBaseNeverUsesAPartialEntry(t *testing.T) {
 	clean := ident(0)
 	clean.DiffHash = ""
 	clean.Dirty = false
-	if _, err := st.Put(entryOf(clean, rec("a", "c", StatusPassed, "sha256:1", 0))); err != nil {
+	if _, err := st.Put(entryOf(clean, rec("a", "c", StatusPassed, "sha256:1", 0)), nil); err != nil {
 		t.Fatal(err)
 	}
 	declared := []Check{{Name: "a"}, {Name: "b"}}
@@ -739,7 +739,7 @@ func TestResolveBaseNeverUsesAPartialEntry(t *testing.T) {
 	full := entryOf(clean,
 		rec("a", "c", StatusPassed, "sha256:1", 0),
 		rec("b", "c", StatusPassed, "sha256:1", 0))
-	if _, err := st.Put(full); err != nil {
+	if _, err := st.Put(full, nil); err != nil {
 		t.Fatal(err)
 	}
 	base := st.ResolveBase(ident(1), declared)

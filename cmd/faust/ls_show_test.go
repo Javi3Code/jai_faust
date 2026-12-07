@@ -430,7 +430,7 @@ tooling:
       args: -y pg-server
   skills:
     - skills/demo/SKILL.md
-` + "declared checks: not granted on this machine (checks/declared); `faust grant --all` grants them\n"
+` + "declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them\n"
 
 func TestShowOKText(t *testing.T) {
 	bin := faustBin(t)
@@ -583,8 +583,6 @@ func TestShowIdempotent(t *testing.T) {
 const wantAgentsMD = `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
-
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./... -race`" + `
@@ -592,11 +590,12 @@ Commands:
 Attribution:
 - baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
 - delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
+- check: ` + "`faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
 
 Denied paths:
 - ` + "`secrets/**`" + `
 <!-- faust:end -->
-` + "declared checks: not granted on this machine (checks/declared); `faust grant --all` grants them\n"
+` + "declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them\n"
 
 // wantAgentsMDWithServices is the block for lsShowManifest, which declares
 // the db service (port readiness): the services section plus the faust
@@ -604,8 +603,6 @@ Denied paths:
 const wantAgentsMDWithServices = `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
-
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./... -race`" + `
@@ -613,16 +610,17 @@ Commands:
 Attribution:
 - baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
 - delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
+- check: ` + "`faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
 
 Services:
 - db: port 5432
 
-` + "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`)." + `
+` + "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant; without one `faust up` exits 5 (`capability_not_granted`)." + `
 
 Denied paths:
 - ` + "`secrets/**`" + `
 <!-- faust:end -->
-` + "declared checks: not granted on this machine (checks/declared); `faust grant --all` grants them\n"
+` + "declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them\n"
 
 func TestShowAgentsMD(t *testing.T) {
 	bin := faustBin(t)

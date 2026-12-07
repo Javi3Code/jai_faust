@@ -3,7 +3,7 @@ package baseline
 // The record (S20). One JSON document per repository at
 // <state dir>/baseline/<repo-key>.json, written through the existing atomic
 // path (internal/atomicfs: temp + fsync + validate + rename), holding at most
-// MaxEntries identities per repository, most recent last.
+// MaxEntries entries per repository, most recent last.
 //
 // It is state, not truth: deleting it loses attribution history and nothing
 // else. A corrupt or unreadable record therefore starts a fresh history with a
@@ -15,6 +15,19 @@ package baseline
 // byte-identical. Only a record that covers the checks declared now reproduces
 // (S25.5): a partial `--only` record is skipped, so the missing checks are
 // measured instead of reported as unknown.
+//
+// An entry is immutable once it can serve as a base (S28.2). Measuring one
+// identity twice therefore keeps two entries: the second observation is kept
+// beside the first instead of overwriting it, because the first one is the
+// evidence a comparison is made against and a flake must not be able to destroy
+// it. Two observations of one identity that disagree are classified `unstable`
+// (classify.go), a fact about the measurement rather than a cause.
+//
+// Retention stays bounded at MaxEntries entries — not MaxEntries identities,
+// because observations of one identity now occupy more than one slot. When the
+// bound is reached the oldest entry is dropped, which can drop the base of a
+// commit that was measured long ago: nothing is lost but history, and the next
+// comparison finds no base and registers a fresh one (S20, invariant 10).
 
 import (
 	"crypto/sha256"
@@ -32,8 +45,9 @@ import (
 const (
 	// Version is the record format version.
 	Version = 1
-	// MaxEntries bounds the retention per repository (S20: the 8 most recent
-	// identities).
+	// MaxEntries bounds the retention per repository: the 8 most recent
+	// entries (observations), not the 8 most recent identities — an identity
+	// measured twice occupies two slots (S20/S28.2).
 	MaxEntries = 8
 	// DirName is the directory inside the state dir.
 	DirName = "baseline"
@@ -122,8 +136,11 @@ func (s *Store) Path() string { return s.path }
 // Entries returns the recorded identities, oldest first.
 func (s *Store) Entries() []Entry { return s.file.Entries }
 
-// Find returns the entry recorded for exactly this identity, or nil. Identity
-// equality includes dirty and the diff digest (S17).
+// Find returns the first entry recorded for exactly this identity, or nil.
+// Identity equality includes dirty and the diff digest (S17). When an identity
+// was measured more than once (S28.2) the first observation answers: it is the
+// one a comparison resolves to, and the later ones are reported beside it as
+// `unstable` when they disagree.
 func (s *Store) Find(id Identity) *Entry {
 	for i := range s.file.Entries {
 		if s.file.Entries[i].Identity.Equal(id) {
@@ -132,6 +149,26 @@ func (s *Store) Find(id Identity) *Entry {
 		}
 	}
 	return nil
+}
+
+// Observations counts how many recorded observations of this identity measured
+// the named check. It is what `samples` reports (S28.2): one for a check
+// measured once, two or more when the same identity was measured again with
+// `--remeasure` and both observations were kept.
+func (s *Store) Observations(id Identity, name string) int {
+	count := 0
+	for _, e := range s.file.Entries {
+		if !e.Identity.Equal(id) {
+			continue
+		}
+		for _, r := range e.Checks {
+			if r.Name == name {
+				count++
+				break
+			}
+		}
+	}
+	return count
 }
 
 // Covers reports whether the entry measured every check the manifest declares
@@ -166,6 +203,11 @@ func (e Entry) Covers(checks []Check) bool {
 // it never measured as if their state were known. It never crosses commits:
 // attributing an edit against another commit's tree would report failures
 // nobody in this session introduced.
+//
+// For an identity measured more than once (S28.2) the first observation is the
+// base, so re-measuring a tree compares it against itself and a disagreement
+// is reported `unstable` instead of blaming an edit that never happened
+// (S28.3).
 func (s *Store) ResolveBase(current Identity, declared []Check) *Entry {
 	if entry := s.Find(current.Clean()); entry != nil && entry.Covers(declared) {
 		return entry
@@ -183,16 +225,20 @@ func (s *Store) ResolveBase(current Identity, declared []Check) *Entry {
 	return nil
 }
 
-// Put records one measurement: an entry with the same identity is replaced
-// (never duplicated), the newest entry stays last, and retention keeps at most
-// MaxEntries identities. It reports whether the file content changed.
-func (s *Store) Put(entry Entry) (bool, error) {
+// Put records one measurement. An existing entry with the same identity is
+// replaced only when it was never eligible as a base — a partial `--only`
+// record does not cover the declared set, so keeping it would leave an identity
+// that can never reproduce (S25.5) — and is kept untouched when it does cover
+// it, with the new observation appended beside it (S28.2). The newest entry
+// stays last and retention keeps at most MaxEntries entries. It reports whether
+// the file content changed.
+func (s *Store) Put(entry Entry, declared []Check) (bool, error) {
 	if entry.Checks == nil {
 		entry.Checks = []CheckRecord{}
 	}
 	kept := make([]Entry, 0, len(s.file.Entries)+1)
 	for _, e := range s.file.Entries {
-		if !e.Identity.Equal(entry.Identity) {
+		if !e.Identity.Equal(entry.Identity) || e.Covers(declared) {
 			kept = append(kept, e)
 		}
 	}

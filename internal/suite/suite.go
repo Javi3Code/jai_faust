@@ -162,8 +162,12 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 // declared checks, so the fingerprint covers each check's name, command, cwd,
 // env, timeout, output cap and stdin mode; `grant`, `suite` and the attribution
 // commands all read the identity from here instead of recomputing it.
+//
+// The `${VAR}` table is deliberately nil (S28.7): the document carries the
+// declared forms of cwd and env, never the resolved ones, because the
+// fingerprint is committed to faust.lock and must be identical on every machine.
 func CheckSet(m *manifest.Manifest, repoRoot string) *Capability {
-	checks := baseline.Enumerate(m, repoRoot)
+	checks := baseline.Enumerate(m, repoRoot, nil)
 	if len(checks) == 0 {
 		return nil
 	}

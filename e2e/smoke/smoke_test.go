@@ -266,8 +266,16 @@ func TestSmokeShowAgentsMDOnFixtureCopy(t *testing.T) {
 			t.Fatalf("agents-md output missing marker %q: %q", marker, r.stdout)
 		}
 	}
-	if !strings.Contains(r.stdout, "faust.yml") {
-		t.Fatalf("agents-md output does not point at faust.yml: %q", r.stdout)
+	// S28.8: the block carries behaviour, not a provenance sentence. Its first
+	// content is the command a reader can run, and every attribution command is
+	// named in one factual line each.
+	if strings.Contains(r.stdout, "this block is its summary") {
+		t.Fatalf("agents-md output still carries the overview sentence, which states no behaviour: %q", r.stdout)
+	}
+	for _, want := range []string{"Commands:\n- build: `", "\nAttribution:\n", "`faust baseline`", "`faust delta`", "`faust check`"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Fatalf("agents-md output is missing %q: %q", want, r.stdout)
+		}
 	}
 }
 
@@ -932,14 +940,19 @@ func TestSmokeT63AgentsMDNamesAttributionCommands(t *testing.T) {
 		t.Fatalf("show --agents-md exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
 	for _, want := range []string{
-		"Attribution:\n- baseline: `faust baseline` records what each declared check returned at this tree.\n- delta: `faust delta` names the declared checks that newly fail against that record.\n",
+		"Attribution:\n- baseline: `faust baseline` records what each declared check returned at this tree.\n- delta: `faust delta` names the declared checks that newly fail against that record.\n- check: `faust check` measures the declared checks and attributes them against that record in one invocation.\n",
 	} {
 		if !strings.Contains(r.stdout, want) {
-			t.Fatalf("agents-md block does not name attribution as S23 requires:\n%s", r.stdout)
+			t.Fatalf("agents-md block does not name attribution as S23/S28.8 require:\n%s", r.stdout)
 		}
 	}
+	// S28.8: the block carries behaviour, not a provenance sentence.
+	if strings.Contains(r.stdout, "this block is its summary") {
+		t.Fatalf("the block still carries its overview sentence, which states no behaviour:\n%s", r.stdout)
+	}
 	// Factual, not imperative: the block never tells the reader to run anything.
-	if strings.Contains(r.stdout, "run `faust baseline`") || strings.Contains(r.stdout, "run `faust delta`") {
+	if strings.Contains(r.stdout, "run `faust baseline`") || strings.Contains(r.stdout, "run `faust delta`") ||
+		strings.Contains(r.stdout, "run `faust check`") {
 		t.Fatalf("attribution lines must state what the commands answer, not issue an imperative:\n%s", r.stdout)
 	}
 }
@@ -956,8 +969,8 @@ func TestSmokeT63GrantGateAndDrift(t *testing.T) {
 	if r.exit != 5 {
 		t.Fatalf("baseline without a grant exit = %d, want 5 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "capability_not_granted") || !strings.Contains(r.stdout, "faust grant --all") {
-		t.Fatalf("exit-5 message must name the granting command: %q", r.stdout)
+	if !strings.Contains(r.stdout, "capability_not_granted") || !strings.Contains(r.stdout, "faust grant --allow checks/declared") {
+		t.Fatalf("exit-5 message must name the narrow granting command: %q", r.stdout)
 	}
 	if n := f.runs(t); n != 0 {
 		t.Fatalf("a check ran without a grant: marker has %d run(s)", n)
@@ -1027,8 +1040,8 @@ func TestSmokeT63GrantGateAndDrift(t *testing.T) {
 	if dr.exit != 5 {
 		t.Fatalf("delta after one-byte drift exit = %d, want 5 (stdout: %q)", dr.exit, dr.stdout)
 	}
-	if !strings.Contains(dr.stdout, "capability_not_granted") || !strings.Contains(dr.stdout, "faust grant --all") {
-		t.Fatalf("drift message must name the granting command: %q", dr.stdout)
+	if !strings.Contains(dr.stdout, "capability_not_granted") || !strings.Contains(dr.stdout, "faust grant --allow checks/declared") {
+		t.Fatalf("drift message must name the narrow granting command: %q", dr.stdout)
 	}
 	if n := f.runs(t); n != 1 {
 		t.Fatalf("a drifted check ran: marker runs = %d, want 1", n)
@@ -1149,7 +1162,7 @@ func TestSmokeT63NotMeasuredIsNeverGreen(t *testing.T) {
 // t67GrantLine is the one factual line S27.2 adds to `show`: when the manifest
 // declares at least one check and this machine has not granted checks/declared,
 // the reader is told so and told which command grants it.
-const t67GrantLine = "declared checks: not granted on this machine (checks/declared); `faust grant --all` grants them"
+const t67GrantLine = "declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them"
 
 // t67NoChecksManifest declares no check at all — no verification.checks[] and
 // no commands.* — so the S27.2 line must never appear and the delivery block
@@ -1572,8 +1585,8 @@ func TestSmokeT67RefusalNamesCapabilityNotFingerprint(t *testing.T) {
 		if strings.Contains(r.stdout, "sha256:") {
 			t.Fatalf("%s exit-5 text must not carry the fingerprint: %q", cmd, r.stdout)
 		}
-		if !strings.Contains(r.stdout, "faust grant --all") {
-			t.Fatalf("%s exit-5 text must name the granting command: %q", cmd, r.stdout)
+		if !strings.Contains(r.stdout, "faust grant --allow checks/declared") {
+			t.Fatalf("%s exit-5 text must name the narrow granting command: %q", cmd, r.stdout)
 		}
 	}
 
@@ -1600,4 +1613,168 @@ func TestSmokeT67RefusalNamesCapabilityNotFingerprint(t *testing.T) {
 	if after.exit != 3 {
 		t.Fatalf("granted check exit = %d, want 3 (registered the base) (stdout: %q)", after.exit, after.stdout)
 	}
+}
+
+// ---- T68: the instrument says what it measured, and no more ----------------
+//
+// S28, end to end: a refusal that names the narrow capability and hands the
+// agent no runnable grant, a flake that is reported as instability instead of
+// blame, and a delivery block that carries behaviour. Every assertion is
+// observable from outside the process: the exit code, the stdout document and
+// the marker file only an executed check writes.
+
+// namesGrantAll reports whether s names the blanket grant command. It is not a
+// plain substring test: `faust grant --allow <capability>` starts with the same
+// bytes and is exactly the narrow command S28.1 requires.
+func namesGrantAll(s string) bool {
+	const blanket = "faust grant --all"
+	for i := 0; ; {
+		j := strings.Index(s[i:], blanket)
+		if j < 0 {
+			return false
+		}
+		j += i
+		if !strings.HasPrefix(s[j+len(blanket):], "ow") {
+			return true
+		}
+		i = j + 1
+	}
+}
+
+// TestSmokeT68RefusalOffersNoRunnableGrant: S28.1. The refusal names the narrow
+// capability a human has to grant, and its JSON `next[]` is an ask-the-human
+// entry with no command: granting on the human's behalf must not be one exec
+// away from an agent that was just told no.
+func TestSmokeT68RefusalOffersNoRunnableGrant(t *testing.T) {
+	f := t63FixtureRepo(t, t63Manifest)
+	bin := faustBin(t)
+
+	text := f.run(t, bin, "check")
+	if text.exit != 5 {
+		t.Fatalf("check without a grant exit = %d, want 5 (stdout: %q stderr: %q)", text.exit, text.stdout, text.stderr)
+	}
+	if !strings.Contains(text.stdout, "`faust grant --allow checks/declared`") {
+		t.Fatalf("the refusal must name the narrow command: %q", text.stdout)
+	}
+	if namesGrantAll(text.stdout) {
+		t.Fatalf("the refusal names `faust grant --all`, which grants every capability the repository resolves: %q", text.stdout)
+	}
+
+	doc := decodeEnvelope(t, f.run(t, bin, "check", "--json"))
+	if namesGrantAll(f.run(t, bin, "check", "--json").stdout) {
+		t.Fatal("the refusal document names `faust grant --all`")
+	}
+	next, _ := doc["next"].([]any)
+	if len(next) != 1 {
+		t.Fatalf("next = %v, want exactly one ask-the-human entry", doc["next"])
+	}
+	entry, _ := next[0].(map[string]any)
+	if entry["by"] != "user" {
+		t.Fatalf("next[].by = %v, want user", entry["by"])
+	}
+	if entry["command"] != nil {
+		t.Fatalf("next[].command = %v, want null: a refusal must not carry a runnable grant", entry["command"])
+	}
+	if desc, _ := entry["description"].(string); !strings.Contains(desc, "checks/declared") {
+		t.Fatalf("next[].description = %q, want the capability named", desc)
+	}
+
+	// Nothing ran, and the agent is not holding a door: no grants file was
+	// written either.
+	if n := f.runs(t); n != 0 {
+		t.Fatalf("the ungranted check executed something: marker runs = %d", n)
+	}
+}
+
+// TestSmokeT68FlakeIsUnstableNotACause: S28.2/S28.3. A check that flaps with no
+// edit is measured twice through `check --remeasure`: the verdict is
+// `unstable`, the row says `samples: 2`, and both observations stay in the
+// store instead of the second destroying the first.
+func TestSmokeT68FlakeIsUnstableNotACause(t *testing.T) {
+	bin := faustBin(t)
+	flakyFixture := func(t *testing.T) (*t63Fixture, string) {
+		t.Helper()
+		state := t.TempDir()
+		counter := filepath.Join(state, "counter")
+		// The counter lives outside the tree, so the identity never moves: the
+		// check fails on an odd observation and passes on an even one.
+		f := t63FixtureRepo(t, func(string) string {
+			return `version: 1
+name: lab.attribution
+short: attr
+purpose: >
+  Disposable copy of the lab contract, measuring a check that flaps.
+path: "."
+
+commands:
+  x-flaky: n=$(cat ` + counter + ` 2>/dev/null || printf 0); n=$((n+1)); printf %s $n > ` + counter + `; [ $((n % 2)) -eq 0 ]
+`
+		})
+		if g := f.run(t, bin, "grant", "--all"); g.exit != 0 {
+			t.Fatalf("grant --all exit = %d (stdout: %q)", g.exit, g.stdout)
+		}
+		return f, state
+	}
+
+	// JSON: the two observations of one identity disagree, and the row says so.
+	f, _ := flakyFixture(t)
+	first := f.run(t, bin, "check", "--json")
+	if first.exit != 3 {
+		t.Fatalf("first check exit = %d, want 3 (recorded the base) (stdout: %q)", first.exit, first.stdout)
+	}
+	second := f.run(t, bin, "check", "--remeasure", "--json")
+	if second.exit != 4 {
+		t.Fatalf("check --remeasure exit = %d, want 4: one identity measured twice, disagreeing (stdout: %q)", second.exit, second.stdout)
+	}
+	data := t67Data(t, decodeEnvelope(t, second))
+	row, ok := t67Rows(t, data)["commands.x-flaky"]
+	if !ok {
+		t.Fatalf("row for the flapping check missing: %v", data["checks"])
+	}
+	if row["attribution"] != "unstable" {
+		t.Fatalf("attribution = %v, want unstable: the tree did not move, so no edit can be blamed", row["attribution"])
+	}
+	if got, _ := row["samples"].(float64); int(got) != 2 {
+		t.Fatalf("samples = %v, want 2", row["samples"])
+	}
+	if row["base_status"] != "failed" {
+		t.Fatalf("base_status = %v, want the original observation", row["base_status"])
+	}
+	if entries := t68RecordEntries(t, f); len(entries) != 2 {
+		t.Fatalf("the record holds %d observations, want both that were taken", len(entries))
+	}
+
+	// Text: one line per check, the count when it is greater than one, and the
+	// verdict named as a fact.
+	textFixture, _ := flakyFixture(t)
+	if r := textFixture.run(t, bin, "check"); r.exit != 3 {
+		t.Fatalf("first text check exit = %d, want 3 (stdout: %q)", r.exit, r.stdout)
+	}
+	text := textFixture.run(t, bin, "check", "--remeasure")
+	if text.exit != 4 {
+		t.Fatalf("text check --remeasure exit = %d, want 4 (stdout: %q)", text.exit, text.stdout)
+	}
+	if !strings.Contains(text.stdout, "commands.x-flaky: unstable (2 samples of one identity disagree: base failed, head exit 0)") {
+		t.Fatalf("text must report the instability with its sample count: %q", text.stdout)
+	}
+}
+
+// t68RecordEntries returns the entries of the fixture's single state record.
+func t68RecordEntries(t *testing.T, f *t63Fixture) []map[string]any {
+	t.Helper()
+	records, err := filepath.Glob(filepath.Join(f.env["FAUST_STATE_DIR"], "baseline", "*.json"))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("state records = %v (err %v), want exactly one", records, err)
+	}
+	raw, rerr := os.ReadFile(records[0])
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	var doc struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if jerr := json.Unmarshal(raw, &doc); jerr != nil {
+		t.Fatalf("state record is not readable JSON: %v", jerr)
+	}
+	return doc.Entries
 }

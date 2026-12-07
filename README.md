@@ -62,7 +62,8 @@ to date:
   run is a hole, not a base, and exits 4.
 - **`faust delta`** names, per declared check, what changed against that record:
   `newly_failing`, `still_failing_same_output`, `still_failing_changed_output`,
-  `still_failing_output_truncated`, `fixed`, or `not_measured` for anything that
+  `still_failing_output_truncated`, `fixed`, `unstable`, or `not_measured` for
+  anything that
   did not run. With no baseline recorded for the current identity it registers
   one and exits 3 naming the command to repeat, so the short path stays one
   invocation. `--only <substr>` narrows it, and the declared checks it did not
@@ -73,9 +74,14 @@ to date:
   single `faust/v1` document, and `--dry-run` prints every check it would run
   and runs none (it comes before the replay).
 
-The record lives in the state dir (`baseline/<repo-key>.json`, the eight most
-recent identities), never in the repository, and deleting it loses attribution
-history and nothing else.
+The record lives in the state dir (`baseline/<repo-key>.json`, at most eight
+entries), never in the repository, and deleting it loses attribution history and
+nothing else. An entry that serves as a base is never overwritten: measuring one
+tree twice keeps both observations beside each other, and when they disagree the
+verdict is `unstable` — two samples of one identity, a fact about the measurement
+rather than a cause, because no edit happened between them. Every row says how
+many observations it stands for (`samples` in `--json`, the count in the text
+when it is greater than one).
 
 Two limits, stated rather than hidden:
 
@@ -84,13 +90,18 @@ Two limits, stated rather than hidden:
   commands, `cwd`, `env` and timeouts — so a cloned `faust.yml` cannot run
   arbitrary shell on the strength of having been cloned. Without a matching
   grant all three commands exit 5 and nothing runs; the message names the
-  capability (`checks/declared`) and the command that fixes it
-  (`faust grant --all`), and the fingerprint travels only in
-  `error.details.fingerprint`. One byte changed in one declared check is
+  capability (`checks/declared`) and the narrow command that fixes it,
+  `faust grant --allow checks/declared` — never `faust grant --all`, which
+  grants every capability the repository resolves, MCP servers included; a
+  refusal must not hand an obedient agent that door. The fingerprint travels
+  only in `error.details.fingerprint`, and the JSON `next[]` carries no runnable
+  grant at all: it asks a human and names the capability. One byte changed in
+  one declared check is
   a different fingerprint: exit 5 again until a human grants again. That one
   capability is all the gate asks for: measuring the checks never requires
   granting a service or an MCP server the repository also declares. `faust show`
-  says the same fact before it hurts: one line, naming the granting command,
+  says the same fact before it hurts: one line, naming the narrow granting
+  command,
   whenever the manifest declares checks this machine has not granted — and
   nothing at all once it has.
 - **A check that was never measured is never green.** `faust check` and
@@ -102,7 +113,10 @@ Two limits, stated rather than hidden:
   is an attribution; a red base is not this session's failure. Output beyond the
   cap (`max_output_bytes`, 4 MiB per stream by default) is reported in
   `warnings`, and a truncated run is `still_failing_output_truncated`, never
-  "the same output".
+  "the same output". The exit-4 summary separates the checks that failed from
+  the ones that were never measured, naming both counts, and `retryable` follows
+  the same reading: false on a measured failure, true on the "I registered the
+  base, run me again" exit 3.
 
 The committed A/B contract experiment lives under `e2e/` (see
 [`e2e/README.md`](e2e/README.md)); the end-to-end smoke over it is in

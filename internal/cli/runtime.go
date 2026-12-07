@@ -668,15 +668,26 @@ func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []
 
 	if len(ungranted) > 0 {
 		msg := fmt.Sprintf("ungranted service(s): %s", strings.Join(ungranted, ", "))
+		// S28.1: the refusal names the narrow command that grants exactly the
+		// capability it refused, never `faust grant --all`, which would grant
+		// every capability the repository resolves on the strength of one `up`.
+		next := make([]NextEntry, 0, len(ungranted))
+		for _, id := range ungranted {
+			next = append(next, NextEntry{By: "user", Command: strPtr("faust grant --allow " + id),
+				Description: "grant " + id + " and nothing else, then re-run `faust up`"})
+		}
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "up", OK: false,
 				Error: &EnvelopeError{Code: "capability_not_granted", Message: msg, Retryable: false},
 				Meta:  Meta{ExitCode: 5},
-				Next: []NextEntry{{By: "user", Command: strPtr("faust grant --all"), Description: "grant all capabilities"}},
+				Next:  next,
 			})
 		} else {
-			fmt.Fprintf(stdout, "up: %s\nrun 'faust grant --all' to grant\n", msg)
+			fmt.Fprintf(stdout, "up: %s\n", msg)
+			for _, id := range ungranted {
+				fmt.Fprintf(stdout, "run 'faust grant --allow %s' to grant it\n", id)
+			}
 		}
 		return 5
 	}

@@ -109,7 +109,7 @@ func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []strin
 				Name: c.Name, Cmd: c.Cmd, Cwd: c.Cwd, EnvKeys: nonNilKeys(c.EnvKeys),
 				Attribution: baselineStatusPlanned,
 				Measured:    false, BaseExitCode: -1, HeadExitCode: -1,
-				Detail: c.CwdError,
+				Detail: c.DeclError(),
 			})
 		}
 		return writeCheckResult(f, data, ctx.warnings, 0, "", stdout)
@@ -159,11 +159,11 @@ func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []strin
 			RecordedAt: time.Now().UTC().Format(time.RFC3339),
 			Checks:     records,
 		}
-		if _, err := ctx.store.Put(recorded); err != nil {
+		if _, err := ctx.store.Put(recorded, ctx.all); err != nil {
 			return attributionStateFailure(f, "check", err, stdout)
 		}
 		data.Base = checkBaseRecordedNow
-		data.Checks = checkRowsRegistered(ctx.all, ctx.checks, records, ctx.only)
+		data.Checks = checkRowsRegistered(ctx.all, ctx.checks, records, ctx.only, samplesOf(ctx.store, ctx.identity, ctx.all))
 		msg := fmt.Sprintf("no baseline recorded for this identity (%s); registered it now with %d check(s). Re-run `faust check` to attribute against it",
 			ctx.identity.Short(), len(records))
 		code := 3
@@ -194,7 +194,7 @@ func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []strin
 		RecordedAt: time.Now().UTC().Format(time.RFC3339),
 		Checks:     records,
 	}
-	if _, err := ctx.store.Put(entry); err != nil {
+	if _, err := ctx.store.Put(entry, ctx.all); err != nil {
 		return attributionStateFailure(f, "check", err, stdout)
 	}
 	data.Base = checkBaseCompared
@@ -220,9 +220,10 @@ func classifyCheck(f flags, ctx *attributionCtx, data checkData, base *baseline.
 	ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.all, base.Checks, true)...)
 
 	verdicts := baseline.Classify(ctx.all, *base, head)
-	unclean := 0
+	samples := samplesOf(ctx.store, head.Identity, ctx.all)
+	counts := attributionCounts{}
 	for _, v := range verdicts {
-		row := checkRow(v)
+		row := checkRow(v, samples[v.Name])
 		if _, ok := selected[v.Name]; !ok {
 			// S25.1: --only narrowed what this run measured. The declared check
 			// is reported, never green, and the reason is the filter.
@@ -230,17 +231,14 @@ func classifyCheck(f flags, ctx *attributionCtx, data checkData, base *baseline.
 		}
 		data.Checks = append(data.Checks, row)
 		data.Counts[v.Attribution]++
-		if !baseline.Clean(v.Attribution) {
-			unclean++
-		}
+		counts.add(v.Attribution)
 	}
 
 	code := 0
 	msg := ""
-	if unclean > 0 {
+	if counts.unclean() > 0 {
 		code = 4
-		msg = fmt.Sprintf("%d of %d declared check(s) were not measured now and passing against the recorded base",
-			unclean, len(verdicts))
+		msg = uncleanSentence(counts, len(verdicts), "the recorded base")
 	}
 	if replayed {
 		code = 4
@@ -252,10 +250,11 @@ func classifyCheck(f flags, ctx *attributionCtx, data checkData, base *baseline.
 
 // checkRow maps one S18 verdict to its JSON row: the attribution vocabulary
 // plus the truncation markers, which are the discriminator S27.1 requires.
-func checkRow(v baseline.Verdict) deltaCheckData {
+// samples is how many observations of this identity measured the check (S28.2).
+func checkRow(v baseline.Verdict, samples int) deltaCheckData {
 	row := deltaCheckData{
 		Name: v.Name, Cmd: v.Cmd,
-		Attribution: v.Attribution, Measured: v.Measured,
+		Attribution: v.Attribution, Measured: v.Measured, Samples: samples,
 		BaseExitCode: -1, HeadExitCode: -1, Detail: v.Detail,
 	}
 	if v.Base != nil {
@@ -277,7 +276,7 @@ func checkRow(v baseline.Verdict) deltaCheckData {
 // compared, so no row carries an attribution (S25.9), and a check that could
 // not be measured keeps its own cause, because the hole is what the reader has
 // to act on (S27.1).
-func checkRowsRegistered(declared, measured []baseline.Check, records []baseline.CheckRecord, only string) []deltaCheckData {
+func checkRowsRegistered(declared, measured []baseline.Check, records []baseline.CheckRecord, only string, samples map[string]int) []deltaCheckData {
 	byName := make(map[string]baseline.CheckRecord, len(records))
 	for _, r := range records {
 		byName[r.Name] = r
@@ -289,7 +288,7 @@ func checkRowsRegistered(declared, measured []baseline.Check, records []baseline
 	out := make([]deltaCheckData, 0, len(declared))
 	for _, c := range declared {
 		row := deltaCheckData{
-			Name: c.Name, Cmd: c.Cmd,
+			Name: c.Name, Cmd: c.Cmd, Samples: samples[c.Name],
 			Measured: false, BaseExitCode: -1, HeadExitCode: -1,
 			Detail: "nothing was compared: this run registered the base",
 		}
@@ -343,9 +342,14 @@ func writeCheckResult(f flags, data checkData, warnings []string, code int, msg 
 		var envErr *EnvelopeError
 		switch code {
 		case 3:
-			envErr = &EnvelopeError{Code: "not_found", Message: msg, Retryable: false}
+			// S28.6: repeating the same command is the documented next action
+			// after a registration, so the envelope is retryable — with the same
+			// error.code (not_found) and the same exit code (3).
+			envErr = &EnvelopeError{Code: "not_found", Message: msg, Retryable: true}
 		case 4:
-			envErr = &EnvelopeError{Code: "external_failure", Message: msg, Retryable: true}
+			// S28.5: a check that was measured and failed is not retryable.
+			envErr = &EnvelopeError{Code: "external_failure", Message: msg,
+				Retryable: retryableAfter(code, data.Base == checkBaseReplayed, data.Checks)}
 		}
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "check", OK: code == 0,

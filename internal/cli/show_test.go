@@ -53,8 +53,6 @@ func TestAgentsMDBlockServicesSection(t *testing.T) {
 	want := `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
-
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./...`" + `
@@ -62,12 +60,13 @@ Commands:
 Attribution:
 - baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
 - delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
+- check: ` + "`faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
 
 Services:
 - greeterd: http://127.0.0.1:18321/health
 - db: port 5432
 
-` + "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`)." + `
+` + "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant; without one `faust up` exits 5 (`capability_not_granted`)." + `
 
 Denied paths:
 - ` + "`secret/**`" + `
@@ -86,8 +85,6 @@ func TestAgentsMDBlockNoServicesPinned(t *testing.T) {
 	want := `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
-
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./...`" + `
@@ -95,6 +92,7 @@ Commands:
 Attribution:
 - baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
 - delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
+- check: ` + "`faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
 
 Denied paths:
 - ` + "`secret/**`" + `
@@ -196,8 +194,6 @@ func TestAgentsMDBlockAttributionLines(t *testing.T) {
 	want := `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
-
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./...`" + `
@@ -205,6 +201,7 @@ Commands:
 Attribution:
 - baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
 - delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
+- check: ` + "`faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
 
 Denied paths:
 - ` + "`secret/**`" + `
@@ -233,8 +230,6 @@ func TestAgentsMDBlockNoChecksPinned(t *testing.T) {
 	}
 	want := `<!-- faust:begin -->
 ## faust
-
-` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
 
 Denied paths:
 - ` + "`secret/**`" + `

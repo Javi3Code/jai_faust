@@ -450,17 +450,28 @@ func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
 
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
-		// Missing grants file or wrong mode: report exit 5.
+		// Missing grants file or wrong mode: report exit 5. S28.1: the refusal
+		// names the narrow command per capability, never `faust grant --all`,
+		// which would grant every capability the repository resolves.
 		msg := fmt.Sprintf("no grants found; %d capabilities require grants", len(caps))
+		next := make([]NextEntry, 0, len(caps))
+		for _, cap := range caps {
+			next = append(next, NextEntry{By: "user", Command: strPtr("faust grant --allow " + cap.ID),
+				Description: "grant " + cap.ID + " and nothing else"})
+		}
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "suite check", OK: false,
-				Error: &EnvelopeError{Code: "capability_not_granted", Message: msg, Hint: "run faust grant --all", Retryable: false},
+				Error: &EnvelopeError{Code: "capability_not_granted", Message: msg,
+					Hint: "run faust grant --allow <capability> for the capability you mean to enable", Retryable: false},
 				Meta:  Meta{ExitCode: 5},
-				Next: []NextEntry{{By: "user", Command: strPtr("faust grant --all"), Description: "grant all capabilities"}},
+				Next: next,
 			})
 		} else {
 			fmt.Fprintf(stdout, "suite check: %s\n", msg)
+			for _, cap := range caps {
+				fmt.Fprintf(stdout, "run `faust grant --allow %s` to grant it\n", cap.ID)
+			}
 		}
 		return 5
 	}
@@ -475,6 +486,11 @@ func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
 
 	if len(missing) > 0 {
 		msg := fmt.Sprintf("ungranted capability(s): %s", strings.Join(missing, ", "))
+		next := make([]NextEntry, 0, len(missing))
+		for _, id := range missing {
+			next = append(next, NextEntry{By: "user", Command: strPtr("faust grant --allow " + id),
+				Description: "grant " + id + " and nothing else"})
+		}
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "suite check", OK: false,
@@ -484,7 +500,7 @@ func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
 					Code: "capability_not_granted", Message: msg, Retryable: false,
 				},
 				Meta: Meta{ExitCode: 5},
-				Next: []NextEntry{{By: "user", Command: strPtr("faust grant --all"), Description: "grant all capabilities"}},
+				Next: next,
 			})
 		} else {
 			fmt.Fprintf(stdout, "suite check: ungranted: %s\n", msg)

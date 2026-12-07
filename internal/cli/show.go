@@ -196,7 +196,7 @@ func checksGrantNote(m *manifest.Manifest, repoRoot string) string {
 	if err := store.Load(); err == nil && store.IsGranted(checkSet.Fingerprint) {
 		return ""
 	}
-	return fmt.Sprintf("declared checks: not granted on this machine (%s); `faust grant --all` grants them", capabilityRef(checkSet))
+	return fmt.Sprintf("declared checks: not granted on this machine (%s); `faust grant --allow %s` grants them", capabilityRef(checkSet), baseline.CheckSetID)
 }
 
 func buildShowData(res *validate.Result) showData {
@@ -514,8 +514,9 @@ func agentsMDBlock(m *manifest.Manifest) string {
 func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 	fmt.Fprintln(w, agentsBeginMarker)
 	fmt.Fprintln(w, "## faust")
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it.")
+	// S28.8: the block opens with behaviour, not with a provenance sentence.
+	// Every section below brings its own leading blank line, so the header is
+	// separated from the first one and no section is doubled.
 	build, hasBuild := m.Commands["build"]
 	test, hasTest := m.Commands["test"]
 	buildStr := ""
@@ -541,6 +542,7 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 		fmt.Fprintln(w, "Attribution:")
 		fmt.Fprintln(w, "- baseline: `faust baseline` records what each declared check returned at this tree.")
 		fmt.Fprintln(w, "- delta: `faust delta` names the declared checks that newly fail against that record.")
+		fmt.Fprintln(w, "- check: `faust check` measures the declared checks and attributes them against that record in one invocation.")
 	}
 	if len(m.Services) > 0 {
 		fmt.Fprintln(w)
@@ -556,7 +558,7 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 			}
 		}
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant (`faust grant --all`); without one `faust up` exits 5 (`capability_not_granted`).")
+		fmt.Fprintln(w, "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant; without one `faust up` exits 5 (`capability_not_granted`).")
 	}
 	if m.Boundaries != nil && len(m.Boundaries.DenyPaths) > 0 {
 		fmt.Fprintln(w)
@@ -579,7 +581,7 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 // decides nothing but each check's resolved cwd, so the empty root is not a
 // placeholder that could skew the answer.
 func declaresChecks(m *manifest.Manifest) bool {
-	return len(baseline.Enumerate(m, "")) > 0
+	return len(baseline.Enumerate(m, "", nil)) > 0
 }
 
 // agentsLineSafe flattens newlines and neutralizes the block markers so a

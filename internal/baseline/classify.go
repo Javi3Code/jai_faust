@@ -1,6 +1,6 @@
 package baseline
 
-// Classification (S18, S25.6). Exactly this vocabulary, and no other:
+// Classification (S18, S25.6, S28.2). Exactly this vocabulary, and no other:
 //
 //	newly_failing                  the base run passed and the head run fails
 //	still_failing_same_output      both failed, same output digest
@@ -9,17 +9,22 @@ package baseline
 //	fixed                          the base run failed and the head run passes
 //	not_measured                   not executed, timed out or never started
 //	incomparable                   the two runs cannot be compared at all
+//	unstable                       the same identity measured twice, disagreeing
 //
 // Plus "passed" for the green case, which the S18 list does not name because
 // it classifies failures and non-measurements; a green check still needs a
 // word of its own and inventing a fancier one would be vocabulary drift.
 //
-// Two invariants are structural, not conventions:
+// Three invariants are structural, not conventions:
 //   - newly_failing is only reachable when the base run's status is passed;
 //   - a check that was not measured in head comes out not_measured, never
-//     newly_failing and never green.
+//     newly_failing and never green;
+//   - an identity measured twice is compared with itself, and a disagreement
+//     is `unstable` — a fact about the measurement, never a cause: the tree did
+//     not move between the two observations, so neither newly_failing nor fixed
+//     nor still_failing_changed_output can be true of it (S28.2/S28.3).
 //
-// Truncation is a third (S25.6): the digest covers only the bytes that were
+// Truncation is a fourth (S25.6): the digest covers only the bytes that were
 // kept, so two failed runs whose digests match cannot be called
 // still_failing_same_output when either side was truncated. That case is
 // still_failing_output_truncated, which is not clean either: equal digests over
@@ -48,12 +53,18 @@ const (
 	// Incomparable: the two runs cannot be compared (different command, no
 	// identity).
 	Incomparable = "incomparable"
+	// Unstable: the same identity was measured twice and the two observations
+	// disagree. It is a fact about the measurement, not a cause: nothing in the
+	// tree changed between them, so no edit can be blamed (S28.2/S28.3). Never
+	// clean.
+	Unstable = "unstable"
 )
 
 // Clean reports whether an attribution is a head pass measured in this run: the
 // only thing a delta may exit 0 on (S25.1). `passed` and `fixed` qualify;
-// everything else — a failure, an unmeasured check, an incomparable pair, or
-// equal digests over truncated output — does not.
+// everything else — a failure, an unmeasured check, an incomparable pair, equal
+// digests over truncated output, or two disagreeing observations of one
+// identity (S28.2) — does not.
 func Clean(attribution string) bool {
 	return attribution == Passed || attribution == Fixed
 }
@@ -107,6 +118,24 @@ func Classify(checks []Check, base, head Entry) []Verdict {
 		case !h.Measured():
 			v.Attribution = NotMeasured
 			v.Detail = "not measured in head" + detailSuffix(h.Detail)
+		case base.Identity.Equal(head.Identity):
+			// S28.2/S28.3: the two observations are of the same identity, so the
+			// tree did not move between them. Agreement is still a verdict;
+			// disagreement is instability, and no edit can be blamed for it.
+			switch {
+			case b.Status == StatusPassed && h.Status == StatusPassed:
+				v.Attribution = Passed
+			case b.Truncated || h.Truncated:
+				v.Attribution = StillFailingOutputTruncated
+				v.Detail = "the captured output was truncated on " + truncatedSide(b.Truncated, h.Truncated) +
+					", so equal output digests cannot prove the output is unchanged"
+			case b.Status == h.Status && b.OutputDigest == h.OutputDigest:
+				v.Attribution = StillFailingSameOutput
+			default:
+				v.Attribution = Unstable
+				v.Detail = fmt.Sprintf("two observations of the same identity disagree (base %s, head %s); nothing in the tree changed between them, so this is instability, not a cause",
+					b.Status, h.Status)
+			}
 		case b.Status == StatusPassed && h.Status == StatusPassed:
 			v.Attribution = Passed
 		case b.Status == StatusPassed && h.Status == StatusFailed:

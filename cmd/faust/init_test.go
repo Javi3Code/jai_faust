@@ -40,8 +40,6 @@ commands:
 const wantAgentsBlockGo = `<!-- faust:begin -->
 ## faust
 
-` + "`faust.yml` at the repository root is the contract; this block is its summary, and the manifest carries detail beyond it." + `
-
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./...`" + `
@@ -49,6 +47,7 @@ Commands:
 Attribution:
 - baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
 - delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
+- check: ` + "`faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
 <!-- faust:end -->
 `
 
@@ -582,7 +581,7 @@ func TestInitAgentsMDCreateAndIdempotent(t *testing.T) {
 	if rs.exit != 0 {
 		t.Fatalf("show --agents-md exit = %d (stderr: %q)", rs.exit, rs.stderr)
 	}
-	const checksNotGranted = "declared checks: not granted on this machine (checks/declared); `faust grant --all` grants them\n"
+	const checksNotGranted = "declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them\n"
 	if want := agents + checksNotGranted; rs.stdout != want {
 		t.Fatalf("installed block plus the machine-state line diverges from show --agents-md:\n%q\n%q", want, rs.stdout)
 	}

@@ -51,8 +51,14 @@ package cli
 // an MCP server. A repository that declares checks and no other capability
 // still needs that one grant, because a cloned faust.yml that runs arbitrary
 // shell with no consent is exactly what this product refuses. No new grant
-// file, no new key and no new ceremony: the message names `faust grant --all`,
-// which is the existing command that grants the fingerprint.
+// file, no new key and no new ceremony: the human-facing text names the narrow
+// command that grants that one capability (`faust grant --allow
+// checks/declared`, S28.1), and `faust grant --all` is never named — it grants
+// every capability the repository resolves, including `mcp/*` and services, so
+// one refused check plus one obedient agent would be a granted MCP server. The
+// JSON `next[]` goes further and carries no runnable grant command at all: it
+// asks a human, naming the capability, because granting on the human's behalf
+// must not be one `exec` away from an agent that was just told no.
 
 import (
 	"errors"
@@ -88,9 +94,13 @@ type baselineCheckData struct {
 	OutputDigest string   `json:"output_digest,omitempty"`
 	// OutputTruncated reports that the captured output was cut at the cap, so
 	// the digest covers only the bytes that were kept (S25.6).
-	OutputTruncated bool   `json:"output_truncated,omitempty"`
-	DurationMS      int64  `json:"duration_ms"`
-	Detail          string `json:"detail,omitempty"`
+	OutputTruncated bool  `json:"output_truncated,omitempty"`
+	DurationMS      int64 `json:"duration_ms"`
+	// Samples is how many observations of this identity measured the check
+	// (S28.2): 1 for a single run, more when the identity was measured again
+	// with --remeasure and both observations were kept.
+	Samples int    `json:"samples"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 type baselineData struct {
@@ -131,9 +141,14 @@ type deltaCheckData struct {
 	HeadDigest   string `json:"head_output_digest,omitempty"`
 	// HeadTruncated reports that the head run's output was cut at the cap
 	// (S25.6); BaseTruncated does the same for the recorded side.
-	HeadTruncated bool   `json:"head_output_truncated,omitempty"`
-	BaseTruncated bool   `json:"base_output_truncated,omitempty"`
-	Detail        string `json:"detail,omitempty"`
+	HeadTruncated bool `json:"head_output_truncated,omitempty"`
+	BaseTruncated bool `json:"base_output_truncated,omitempty"`
+	// Samples is how many observations of the head identity measured this check
+	// (S28.2). 1 is the ordinary case; 2 or more means the same identity was
+	// measured again and both observations were kept beside each other, which is
+	// exactly when a disagreement is reported `unstable`.
+	Samples int    `json:"samples"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 type deltaData struct {
@@ -188,7 +203,7 @@ func loadAttribution(cmdName string, f flags, stdout io.Writer) (*attributionCtx
 	if err != nil {
 		return nil, attributionStateFailure(f, cmdName, err, stdout)
 	}
-	all := baseline.Enumerate(m, ctx.repoRoot)
+	all := baseline.Enumerate(m, ctx.repoRoot, baseline.Vars(ctx.repoRoot, f.Config))
 	selected := baseline.Filter(all, f.BtOnly)
 	if f.BtOnly != "" && len(selected) == 0 {
 		return nil, attributionEmptyFilter(f, cmdName, f.BtOnly, len(all), stdout)
@@ -271,7 +286,7 @@ func runBaseline(f flags, prog string, stdout, stderr io.Writer, positional []st
 				Name: c.Name, Kind: string(c.Kind), Cmd: c.Cmd, Cwd: c.Cwd,
 				EnvKeys: nonNilKeys(c.EnvKeys), TimeoutS: c.TimeoutS, StdinMode: c.StdinMode,
 				Status: baselineStatusPlanned, Measured: false, ExitCode: -1,
-				Detail: c.CwdError,
+				Detail: c.DeclError(),
 			})
 		}
 		return writeBaselineResult(f, data, ctx.warnings, 0, "", stdout)
@@ -298,11 +313,11 @@ func runBaseline(f flags, prog string, stdout, stderr io.Writer, positional []st
 	}
 	if entry != nil {
 		data.Replayed = true
-		data.Checks = baselineChecksFromRecords(ctx.checks, entry.Checks)
+		data.Checks = baselineChecksFromRecords(ctx.checks, entry.Checks, samplesOf(ctx.store, ctx.identity, ctx.checks))
 		ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.checks, entry.Checks, true)...)
 		countBaseline(&data)
-		msg := fmt.Sprintf("replayed the run recorded for %s; nothing was measured now (run `faust baseline --remeasure` to measure again)",
-			ctx.identity.Short())
+		msg := fmt.Sprintf("%d of %d declared check(s) failed; replayed the record recorded for %s; nothing was measured now (run `faust baseline --remeasure` to measure again)",
+			data.Failed, len(data.Checks), ctx.identity.Short())
 		// S25.2: baseline's contract is "there is a base", so a replay exits 0
 		// and says which of the two happened — unless the record has a hole.
 		code, hole := baselineVerdict(&data)
@@ -325,15 +340,18 @@ func runBaseline(f flags, prog string, stdout, stderr io.Writer, positional []st
 		RecordedAt: time.Now().UTC().Format(time.RFC3339),
 		Checks:     records,
 	}
-	if _, err := ctx.store.Put(recorded); err != nil {
+	if _, err := ctx.store.Put(recorded, ctx.all); err != nil {
 		return attributionStateFailure(f, "baseline", err, stdout)
 	}
 	data.Recorded = true
-	data.Checks = baselineChecksFromRecords(ctx.checks, records)
+	data.Checks = baselineChecksFromRecords(ctx.checks, records, samplesOf(ctx.store, ctx.identity, ctx.checks))
 	countBaseline(&data)
 
-	msg := fmt.Sprintf("recorded %d check(s) for %s (%d passed, %d failed, %d not measured)",
-		len(records), ctx.identity.Short(), data.Passed, data.Failed, data.NotMeasured)
+	// S28.8: exit 0 means "a base exists", not "everything passed", so the
+	// summary leads with how many declared checks failed: a red base must not be
+	// readable as a green result.
+	msg := fmt.Sprintf("%d of %d declared check(s) failed; recorded for %s (%d passed, %d not measured)",
+		data.Failed, len(data.Checks), ctx.identity.Short(), data.Passed, data.NotMeasured)
 	code, hole := baselineVerdict(&data)
 	if hole != "" {
 		msg = hole
@@ -378,7 +396,7 @@ func runDelta(f flags, prog string, stdout, stderr io.Writer, positional []strin
 				Name: c.Name, Cmd: c.Cmd, Cwd: c.Cwd, EnvKeys: nonNilKeys(c.EnvKeys),
 				Attribution: baselineStatusPlanned,
 				Measured:    false, BaseExitCode: -1, HeadExitCode: -1,
-				Detail: c.CwdError,
+				Detail: c.DeclError(),
 			})
 		}
 		return writeDeltaResult(f, data, ctx.warnings, 0, "", stdout)
@@ -426,11 +444,11 @@ func runDelta(f flags, prog string, stdout, stderr io.Writer, positional []strin
 			RecordedAt: time.Now().UTC().Format(time.RFC3339),
 			Checks:     records,
 		}
-		if _, err := ctx.store.Put(recorded); err != nil {
+		if _, err := ctx.store.Put(recorded, ctx.all); err != nil {
 			return attributionStateFailure(f, "delta", err, stdout)
 		}
 		data.Registered = true
-		data.Checks = deltaChecksRegistered(ctx.all, ctx.checks, records, ctx.only)
+		data.Checks = deltaChecksRegistered(ctx.all, ctx.checks, records, ctx.only, samplesOf(ctx.store, ctx.identity, ctx.all))
 		// S25.9: this run became the base, so nothing was compared and no
 		// attribution discriminator exists — the detail says why.
 		msg := fmt.Sprintf("no baseline recorded for this identity (%s); registered it now with %d check(s). Re-run `faust delta` to compare against it",
@@ -455,7 +473,7 @@ func runDelta(f flags, prog string, stdout, stderr io.Writer, positional []strin
 		RecordedAt: time.Now().UTC().Format(time.RFC3339),
 		Checks:     records,
 	}
-	if _, err := ctx.store.Put(entry); err != nil {
+	if _, err := ctx.store.Put(entry, ctx.all); err != nil {
 		return attributionStateFailure(f, "delta", err, stdout)
 	}
 
@@ -482,12 +500,13 @@ func classifyAndWrite(f flags, ctx *attributionCtx, data deltaData, base *baseli
 	ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.all, base.Checks, true)...)
 
 	verdicts := baseline.Classify(ctx.all, *base, head)
+	samples := samplesOf(ctx.store, head.Identity, ctx.all)
 	code := 0
-	unclean := 0
+	counts := attributionCounts{}
 	for _, v := range verdicts {
 		entry := deltaCheckData{
 			Name: v.Name, Cmd: v.Cmd,
-			Attribution: v.Attribution, Measured: v.Measured,
+			Attribution: v.Attribution, Measured: v.Measured, Samples: samples[v.Name],
 			BaseExitCode: -1, HeadExitCode: -1, Detail: v.Detail,
 		}
 		if v.Base != nil {
@@ -509,17 +528,13 @@ func classifyAndWrite(f flags, ctx *attributionCtx, data deltaData, base *baseli
 		}
 		data.Checks = append(data.Checks, entry)
 		data.Counts[v.Attribution]++
-
-		if !baseline.Clean(v.Attribution) {
-			unclean++
-		}
+		counts.add(v.Attribution)
 	}
 
 	msg := ""
-	if unclean > 0 {
+	if counts.unclean() > 0 {
 		code = 4
-		msg = fmt.Sprintf("%d of %d declared check(s) were not measured here and passing against the recorded baseline",
-			unclean, len(verdicts))
+		msg = uncleanSentence(counts, len(verdicts), "the recorded baseline")
 	}
 	if data.Replayed {
 		// S25.2: the record may be stale with respect to anything the identity
@@ -532,7 +547,105 @@ func classifyAndWrite(f flags, ctx *attributionCtx, data deltaData, base *baseli
 	return writeDeltaResult(f, data, ctx.warnings, code, msg, stdout)
 }
 
+// ── counts, sentences and retryability (S28.4, S28.5) ────────────────────
+
+// attributionCounts separates the three ways a declared check can stay unclean,
+// because they mean three different things to the reader: it failed (a verdict
+// about the code), it could not be measured (no verdict at all), or it was
+// measured and the verdict is not a cause (incomparable, or two disagreeing
+// observations of one identity).
+type attributionCounts struct {
+	failing    int
+	unmeasured int
+	other      int
+}
+
+func (c *attributionCounts) add(attribution string) {
+	switch attribution {
+	case baseline.Passed, baseline.Fixed:
+	case baseline.NewlyFailing, baseline.StillFailingSameOutput,
+		baseline.StillFailingChangedOutput, baseline.StillFailingOutputTruncated:
+		c.failing++
+	case baseline.NotMeasured:
+		c.unmeasured++
+	default:
+		c.other++
+	}
+}
+
+func (c attributionCounts) unclean() int { return c.failing + c.unmeasured + c.other }
+
+// uncleanSentence is the exit-4 summary (S28.4). It names how many declared
+// checks are in the red and how many could not be measured at all, separately
+// and with both numbers, because one sentence used to claim nothing had been
+// measured in a run where everything had been measured and had failed: the
+// instrument must not say less than it measured either.
+func uncleanSentence(c attributionCounts, total int, against string) string {
+	if c.other > 0 {
+		return fmt.Sprintf("%d of %d declared check(s) failed, %d could not be measured and %d were unstable or incomparable against %s",
+			c.failing, total, c.unmeasured, c.other, against)
+	}
+	return fmt.Sprintf("%d of %d declared check(s) failed and %d could not be measured against %s",
+		c.failing, total, c.unmeasured, against)
+}
+
+// retryableAfter reports whether repeating the same command could give a
+// different answer (S28.5, S28.6):
+//
+//   - a check that was measured and failed is not retryable — the failure is
+//     the answer, and repeating the command re-measures it, it does not fix it;
+//   - a record that was replayed is not retryable either: the same command
+//     replays the same record, and `--remeasure` is the different command that
+//     measures again;
+//   - every other non-zero exit here (a hole, an incomparable identity) is
+//     retryable, because the cause may simply be gone on the next run.
+func retryableAfter(code int, replayed bool, rows []deltaCheckData) bool {
+	if code == 3 {
+		// S28.6: the base was registered and the documented next action is to
+		// repeat the same command, so retrying is exactly right. The error code
+		// (not_found) and the exit code (3) do not change.
+		return true
+	}
+	if code != 4 || replayed {
+		return false
+	}
+	for _, row := range rows {
+		if measuredFailure(row) {
+			return false
+		}
+	}
+	return true
+}
+
+// measuredFailure reports whether one row is a measured, failing verdict: the
+// run happened and the check lost.
+func measuredFailure(row deltaCheckData) bool {
+	switch row.Attribution {
+	case baseline.NewlyFailing, baseline.StillFailingSameOutput,
+		baseline.StillFailingChangedOutput, baseline.StillFailingOutputTruncated:
+		return true
+	case "":
+		// A registration row carries no attribution; what it measured is in
+		// HeadStatus.
+		return row.HeadStatus == baseline.StatusFailed
+	}
+	return false
+}
+
 // ── the grant gate (S21) ──────────────────────────────────────────────────
+
+// samplesOf reports, for every declared check, how many observations of this
+// identity measured it (S28.2). One is the ordinary case; two or more means the
+// identity was measured again with --remeasure and the observations were kept
+// beside each other, so a row that stands for more than one measurement says
+// so.
+func samplesOf(st *baseline.Store, id baseline.Identity, checks []baseline.Check) map[string]int {
+	out := make(map[string]int, len(checks))
+	for _, c := range checks {
+		out[c.Name] = st.Observations(id, c.Name)
+	}
+	return out
+}
 
 // checkExecutionGrants refuses to run anything declared before the machine has
 // granted the one capability that decides what would execute: the resolved
@@ -582,8 +695,9 @@ func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout i
 		return 0
 	}
 
-	msg := fmt.Sprintf("nothing was executed: %d declared check(s) would run commands, but the declared check set is not granted: %s (the %d command(s) faust.yml declares); run `faust grant --all` to grant it",
-		len(ctx.checks), capabilityRef(checkSet), len(ctx.all))
+	grantCommand := "faust grant --allow " + baseline.CheckSetID
+	msg := fmt.Sprintf("nothing was executed: %d declared check(s) would run commands, but the declared check set is not granted: %s (the %d command(s) faust.yml declares); `%s` grants it",
+		len(ctx.checks), capabilityRef(checkSet), len(ctx.all), grantCommand)
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmdName, OK: false,
@@ -591,16 +705,21 @@ func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout i
 			Error: &EnvelopeError{Code: "capability_not_granted", Message: msg, Retryable: false,
 				Details: map[string]any{"fingerprint": checkSet.Fingerprint}},
 			Meta: Meta{ExitCode: 5},
+			// S28.1: an ask-the-human action, with the capability named and
+			// no runnable command — a refusal must not hand the agent the
+			// door it was just refused, not even as a suggestion it could
+			// paste into a shell. The narrow command lives in the text a
+			// human reads, never in the machine-readable hint.
 			Next: []NextEntry{{
 				By:          "user",
-				Command:     strPtr("faust grant --all"),
-				Description: "grant the declared check set of this repository, then re-run " + cmdName,
+				Command:     nil,
+				Description: fmt.Sprintf("a human has to grant %s on this machine before any declared check can run", capabilityRef(checkSet)),
 			}},
 		})
 		return 5
 	}
 	fmt.Fprintf(stdout, "%s: capability_not_granted: %s\n", cmdName, msg)
-	fmt.Fprintf(stdout, "run `faust grant --all` once to grant it, then re-run `faust %s`\n", cmdName)
+	fmt.Fprintf(stdout, "run `%s` once to grant it, then re-run `faust %s`\n", grantCommand, cmdName)
 	return 5
 }
 
@@ -635,6 +754,9 @@ func attributionIncomparable(f flags, cmdName string, err error, checks []baseli
 			items = append(items, map[string]any{
 				"name": v.Name, "cmd": v.Cmd,
 				"attribution": v.Attribution, "measured": false, "detail": v.Detail,
+				// Nothing was measured, so the row stands for no observation at
+				// all: every row carries the field (S28.2).
+				"samples": 0,
 			})
 		}
 		data["checks"] = items
@@ -723,7 +845,7 @@ func baselineCheckLine(c baselineCheckData) string {
 		}
 		return fmt.Sprintf("%s: not_measured (%s)", c.Name, detail)
 	}
-	return fmt.Sprintf("%s: %s (exit %d)", c.Name, c.Status, c.ExitCode)
+	return fmt.Sprintf("%s: %s (exit %d%s)", c.Name, c.Status, c.ExitCode, samplesSuffix(c.Samples))
 }
 
 func writeDeltaResult(f flags, data deltaData, warnings []string, code int, msg string, stdout io.Writer) int {
@@ -731,9 +853,13 @@ func writeDeltaResult(f flags, data deltaData, warnings []string, code int, msg 
 		var envErr *EnvelopeError
 		switch code {
 		case 3:
-			envErr = &EnvelopeError{Code: "not_found", Message: msg, Retryable: false}
+			// S28.6: repeating the same command is the documented next action
+			// after a registration, so the envelope says so — with the same
+			// error.code and the same exit code.
+			envErr = &EnvelopeError{Code: "not_found", Message: msg, Retryable: true}
 		case 4:
-			envErr = &EnvelopeError{Code: "external_failure", Message: msg, Retryable: true}
+			envErr = &EnvelopeError{Code: "external_failure", Message: msg,
+				Retryable: retryableAfter(code, data.Replayed, data.Checks)}
 		}
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "delta", OK: code == 0,
@@ -767,23 +893,28 @@ func deltaCheckLine(c deltaCheckData) string {
 		if c.HeadExitCode >= 0 {
 			line += fmt.Sprintf(", exit %d", c.HeadExitCode)
 		}
-		return line + ")"
+		return line + samplesSuffix(c.Samples) + ")"
 	}
 	switch c.Attribution {
 	case baselineStatusPlanned:
 		return fmt.Sprintf("%s: would run %q in %s (env: %s)", c.Name, c.Cmd, c.Cwd, envKeysString(c.EnvKeys))
 	case baseline.Passed:
-		return fmt.Sprintf("%s: passed (exit %d)", c.Name, c.HeadExitCode)
+		return fmt.Sprintf("%s: passed (exit %d%s)", c.Name, c.HeadExitCode, samplesSuffix(c.Samples))
 	case baseline.NewlyFailing:
-		return fmt.Sprintf("%s: newly_failing (base passed, head exit %d)", c.Name, c.HeadExitCode)
+		return fmt.Sprintf("%s: newly_failing (base passed, head exit %d%s)", c.Name, c.HeadExitCode, samplesSuffix(c.Samples))
 	case baseline.StillFailingSameOutput:
-		return fmt.Sprintf("%s: still_failing_same_output (exit %d, unchanged output)", c.Name, c.HeadExitCode)
+		return fmt.Sprintf("%s: still_failing_same_output (exit %d, unchanged output%s)", c.Name, c.HeadExitCode, samplesSuffix(c.Samples))
 	case baseline.StillFailingChangedOutput:
-		return fmt.Sprintf("%s: still_failing_changed_output (exit %d, output changed)", c.Name, c.HeadExitCode)
+		return fmt.Sprintf("%s: still_failing_changed_output (exit %d, output changed%s)", c.Name, c.HeadExitCode, samplesSuffix(c.Samples))
 	case baseline.StillFailingOutputTruncated:
-		return fmt.Sprintf("%s: still_failing_output_truncated (exit %d, the captured output was cut at the cap)", c.Name, c.HeadExitCode)
+		return fmt.Sprintf("%s: still_failing_output_truncated (exit %d, the captured output was cut at the cap%s)", c.Name, c.HeadExitCode, samplesSuffix(c.Samples))
 	case baseline.Fixed:
-		return fmt.Sprintf("%s: fixed (base exit %d, head passes)", c.Name, c.BaseExitCode)
+		return fmt.Sprintf("%s: fixed (base exit %d, head passes%s)", c.Name, c.BaseExitCode, samplesSuffix(c.Samples))
+	case baseline.Unstable:
+		// S28.2: a fact about the measurement, never a cause. The reader is told
+		// how many observations disagree, because one sample cannot be unstable.
+		return fmt.Sprintf("%s: unstable (%d samples of one identity disagree: base %s, head exit %d)",
+			c.Name, c.Samples, orNotMeasured(c.BaseStatus), c.HeadExitCode)
 	case baseline.NotMeasured:
 		detail := c.Detail
 		if detail == "" {
@@ -798,6 +929,16 @@ func deltaCheckLine(c deltaCheckData) string {
 		return fmt.Sprintf("%s: incomparable (%s)", c.Name, detail)
 	}
 	return fmt.Sprintf("%s: %s", c.Name, c.Attribution)
+}
+
+// samplesSuffix renders the observation count for a row that stands for more
+// than one measurement (S28.2). A single sample says nothing: the ordinary row
+// must keep the shape it always had.
+func samplesSuffix(samples int) string {
+	if samples <= 1 {
+		return ""
+	}
+	return fmt.Sprintf(", %d samples", samples)
 }
 
 func orNotMeasured(status string) string {
@@ -843,7 +984,9 @@ func deltaNext(code int, replayed bool) []NextEntry {
 
 // baselineChecksFromRecords renders the declared checks with their measured
 // records. A declared check without a record is reported as not_measured.
-func baselineChecksFromRecords(checks []baseline.Check, records []baseline.CheckRecord) []baselineCheckData {
+// samples carries how many observations of this identity measured each check
+// (S28.2), so a row that stands for two runs says so.
+func baselineChecksFromRecords(checks []baseline.Check, records []baseline.CheckRecord, samples map[string]int) []baselineCheckData {
 	byName := make(map[string]baseline.CheckRecord, len(records))
 	for _, r := range records {
 		byName[r.Name] = r
@@ -854,7 +997,7 @@ func baselineChecksFromRecords(checks []baseline.Check, records []baseline.Check
 			Name: c.Name, Kind: string(c.Kind), Cmd: c.Cmd, Cwd: c.Cwd,
 			EnvKeys: nonNilKeys(c.EnvKeys), TimeoutS: c.TimeoutS, StdinMode: c.StdinMode,
 			Status: baseline.StatusNotMeasured, Measured: false, ExitCode: -1,
-			Detail: "not measured in the recorded run",
+			Detail: "not measured in the recorded run", Samples: samples[c.Name],
 		}
 		if r, ok := byName[c.Name]; ok {
 			d.Cmd = r.Cmd
@@ -874,7 +1017,7 @@ func baselineChecksFromRecords(checks []baseline.Check, records []baseline.Check
 // deltaChecksRegistered renders the run that just became the baseline: there is
 // nothing to compare against yet, so every check reports what it measured, no
 // entry carries an attribution, and the ones `--only` left out say so (S25.9).
-func deltaChecksRegistered(declared, measured []baseline.Check, records []baseline.CheckRecord, only string) []deltaCheckData {
+func deltaChecksRegistered(declared, measured []baseline.Check, records []baseline.CheckRecord, only string, samples map[string]int) []deltaCheckData {
 	byName := make(map[string]baseline.CheckRecord, len(records))
 	for _, r := range records {
 		byName[r.Name] = r
@@ -886,7 +1029,7 @@ func deltaChecksRegistered(declared, measured []baseline.Check, records []baseli
 	out := make([]deltaCheckData, 0, len(declared))
 	for _, c := range declared {
 		d := deltaCheckData{Name: c.Name, Cmd: c.Cmd,
-			Measured: false, BaseExitCode: -1, HeadExitCode: -1,
+			Measured: false, BaseExitCode: -1, HeadExitCode: -1, Samples: samples[c.Name],
 			Detail: "nothing was compared: this run registered the base"}
 		if _, ok := selected[c.Name]; !ok {
 			d.Detail = fmt.Sprintf("not measured: excluded by --only %q", only)

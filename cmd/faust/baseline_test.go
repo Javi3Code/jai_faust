@@ -16,7 +16,9 @@ package main
 //     codes keep their meanings.
 //   - S20: replay of the same identity executes nothing.
 //   - S21/S24: no grant, exit 5, nothing executed, and the message names the
-//     runnable `faust grant --all`. The grant covers the resolved declared
+//     narrow runnable command `faust grant --allow checks/declared` (S28.1: never
+//     `grant --all`, which would grant every capability the repo resolves). The
+//     grant covers the resolved declared
 //     check set itself (`checks/declared`), so a repository that declares
 //     checks and no other capability cannot execute them either, and a change
 //     to one byte of one check is drift: exit 5 again until a human re-grants.
@@ -525,8 +527,11 @@ func TestBaselineGrantGateExits5AndExecutesNothing(t *testing.T) {
 	if r.exit != 5 {
 		t.Fatalf("exit = %d, want 5 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "faust grant --all") {
-		t.Fatalf("exit-5 message must name the runnable grant command: %q", r.stdout)
+	if !strings.Contains(r.stdout, "faust grant --allow checks/declared") {
+		t.Fatalf("exit-5 message must name the narrow runnable grant command: %q", r.stdout)
+	}
+	if namesGrantAll(r.stdout) {
+		t.Fatalf("exit-5 message must not name `faust grant --all`, which grants every capability the repository resolves (S28.1): %q", r.stdout)
 	}
 	if !strings.Contains(r.stdout, "nothing was executed") {
 		t.Fatalf("exit-5 message must say nothing ran: %q", r.stdout)
@@ -591,8 +596,8 @@ func TestBaselineDeclaredChecksNeedTheirOwnGrant(t *testing.T) {
 		if !strings.Contains(r.stdout, "checks/declared") {
 			t.Fatalf("%s exit-5 message must name the check-set capability: %q", cmd, r.stdout)
 		}
-		if !strings.Contains(r.stdout, "faust grant --all") {
-			t.Fatalf("%s exit-5 message must name the runnable grant command: %q", cmd, r.stdout)
+		if !strings.Contains(r.stdout, "faust grant --allow checks/declared") {
+			t.Fatalf("%s exit-5 message must name the narrow runnable grant command: %q", cmd, r.stdout)
 		}
 		if n := counterLines(t, repo); n != 0 {
 			t.Fatalf("%s executed a declared check without a grant (%d appends)", cmd, n)

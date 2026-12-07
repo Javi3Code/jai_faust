@@ -86,6 +86,9 @@ func Run(c Check) RunResult {
 	if c.CwdError != "" {
 		return RunResult{Status: StatusNotMeasured, ExitCode: -1, Detail: c.CwdError}
 	}
+	if c.EnvError != "" {
+		return RunResult{Status: StatusNotMeasured, ExitCode: -1, Detail: c.EnvError}
+	}
 	if strings.TrimSpace(c.Cmd) == "" {
 		return RunResult{Status: StatusNotMeasured, ExitCode: -1, Detail: "the declaration has no command"}
 	}
@@ -213,9 +216,9 @@ func Digest(stdout, stderr []byte) string {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
-// childEnv is the ambient environment plus the declared env, passed verbatim
-// (no expansion: the manifest is data, and ${VAR} resolution stays where it
-// already lives).
+// childEnv is the ambient environment plus the declared env, with `${VAR}`
+// already resolved by Enumerate (S28.7): the manifest is data, and nothing is
+// expanded here.
 func childEnv(declared map[string]string) []string {
 	env := os.Environ()
 	for _, k := range sortedKeys(declared) {
