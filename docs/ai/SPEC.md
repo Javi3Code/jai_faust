@@ -122,7 +122,7 @@ written only by an explicit human-run command.
 | `boundaries` | object | no | `deny_paths` ([]string, repo-relative globs) and `deny_commands` ([]string, command-token prefixes). Enforced by `faust guard` (advisory; see below). |
 | `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `permissions`, `model`. See 3.3. |
 | `context` | object | no | `links` ([]object `{title, url}`) and `docs` ([]string, repo-relative paths) that an agent should read first. |
-| `setup` | object | no | Dependencies, environment expectations, and validation commands that `faust up` runs after services are ready (3.3). A failing validation command exits 4 (`external_failure`); the declared commands are surfaced in the `up` envelope as `data.setup_commands`. |
+| `setup` | object | no | Dependencies, environment expectations, and validation commands that `faust up` runs after services are ready only behind a grant of the resolved command set (`setup/validation`, 5.1; exit 5 without it, 3.3). A failing validation command exits 4 (`external_failure`); the declared commands are surfaced in the `up` envelope as `data.setup_commands`. |
 | `verification` | object | no | Lightweight state-check commands (3.3). Surfaced declaratively by `faust suite check` in `data.verification`; every read stays execution-free (invariant 9), and the only commands that execute them are `faust baseline` / `faust delta`, behind a grant of the resolved check set (5.1). |
 | `registry_signature` | string | no | Optional integrity attestation, `sha256:<64 lowercase hex>`, over the canonical form of this manifest (3.3). Verified fail-closed at parse time by every manifest reader. |
 
@@ -259,11 +259,19 @@ validation commands.
 | `environment` | []string | no | `[]` |
 | `validation_commands` | []string | no | `[]` |
 
-`faust up` consumes `setup.validation_commands` after all services are ready:
-each command runs via `sh -lc` (the same single shell as `commands.*.cmd`), in
-order. Any failure is `external_failure` (exit 4, retryable). The declared list
-is surfaced in the `up` envelope as `data.setup_commands`; under `--dry-run` the
-commands are reported without being executed. `environment` and
+`faust up` consumes `setup.validation_commands` after all services are ready,
+and only on a machine that has granted the declared command set: the set
+resolves as the capability `setup/validation` (5.1), fingerprinted over its
+complete document, and `up` refuses with exit 5 — before any service starts, no
+pidfile, no command — until `faust grant --allow setup/validation` (never
+`faust grant --all`) has been run; the full fingerprint travels only in
+`error.details.fingerprint` (4.4). Changing any declared command changes the
+fingerprint and re-requires a grant (drift fails closed, 5.3). With the grant,
+each command runs via `sh -c` (the same single shell as `commands.*.cmd`), in
+declaration order. Any failure is `external_failure` (exit 4, retryable). The
+declared list is surfaced in the `up` envelope as `data.setup_commands`;
+under `--dry-run` the commands are printed without being executed, nothing
+starts, the exit is 0 and no grant is needed. `environment` and
 `validation_commands` entries are subject to the same `${VAR}` whitelist
 validation as the rest of the manifest (3.4). Closes the measured setup-failure
 class (SetupBench, arXiv:2507.09063: 38-57% of agent failures are setup).
@@ -568,7 +576,7 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust edit <key> --set k=v` / `--unset k` | write | `--json`, `--force`, `--dry-run` | Setting a key to its current value is a no-op; `--unset` of an absent key is `not_found` (exit 3) and writes nothing. |
 | `faust rm <section>[.<name>] ` | write | `--yes`, `--if-exists`, `--json`, `--dry-run` | Second identical call exits 3 with no write; with `--if-exists` exits 0 with no write. Never deletes the manifest itself without `--yes`. |
 | `faust scan` | write (index) | `--root`, `--depth`, `--prune`, `--json`, `--dry-run` | Index is a pure function of discovered manifests: sorted by `short`, no mtimes, no timestamps. Running twice produces a byte-identical index. |
-| `faust up [service...]` | write (runtime) | `--all`, `--timeout`, `--follow`, `--json`, `--dry-run` | A service already running with the same command fingerprint is left alone, not restarted, not duplicated. |
+| `faust up [service...]` | write (runtime) | `--all`, `--timeout`, `--follow`, `--json`, `--dry-run` | A service already running with the same command fingerprint is left alone, not restarted, not duplicated. When the manifest declares `setup.validation_commands`, the declared set is the capability `setup/validation` (5.1): `up` resolves and checks its grant before the first service starts — without a matching grant it exits 5 with no service started, no pidfile and no command executed, the message naming `setup/validation` and `faust grant --allow setup/validation` (never `--all`), the full fingerprint only in `error.details.fingerprint`; changing any declared command changes the fingerprint and re-requires a grant (5.3, drift fails closed). With the grant, the commands run in declaration order after all services are ready and a failure is exit 4 (`external_failure`). `--dry-run` prints the declared commands, executes nothing, starts nothing, exits 0 and needs no grant. |
 | `faust down [service...]` | write (runtime) | `--all`, `--signal`, `--timeout`, `--json`, `--dry-run` | Stopping an already-stopped service exits 0 with `changed:false`. Repeated `down` converges. |
 | `faust status` | read | `--json`, `--watch <dur>`, `--service <name>` | Read-only. |
 | `faust baseline` | write (state dir) | `--ref <rev>`, `--only <substr>`, `--remeasure`, `--json`, `--dry-run` | Measures the checks `faust.yml` **already** declares — `verification.checks[]` (plain command strings) in declaration order, then `commands.*.cmd` with its `cwd`, `env`, `timeout_s`, `max_output_bytes` and `stdin_mode` in **sorted-key order** (`commands` is a map in the manifest model, so its declaration order does not survive decoding; the deterministic order is the sorted one) — and records the run under the identity `(sha, tree_hash, diff_hash, dirty)` in `<state dir>/baseline/<repo-key>.json`, atomically and keeping at most **8 entries** — entries, not identities (S28.2): an entry that can serve as a base is immutable, so measuring one identity twice keeps both observations instead of the second destroying the first, and a disagreement between them is `unstable`, a fact about the measurement and never a cause. Retention drops the oldest entry when it has to; a dropped base costs attribution history and nothing else, because the next comparison finds no base and registers a fresh one. No new manifest field is defined for it. The resolved check set is itself a capability (`checks/declared`, 5.1): its fingerprint covers each check's name, command, `cwd`, `env`, timeout, output cap and `stdin_mode`, so the commands run only after `faust grant` granted that exact set — including in a repository that declares nothing else, and **only** that capability is asked for: running the declared checks never requires granting a service, an MCP server or a skill. `dirty` is part of the identity: a dirty measurement never equals a clean one. Exit **0 whenever a record exists for the identity and every declared check in it was measured** — passed *or* failed, measured now (`recorded: true`) or replayed (`replayed: true`), and the text says which — because baseline's contract is "there is a base", not "everything passes"; the per-check lines and `data.checks[]` carry the verdicts. A check that could not be measured (timeout, spawn error, escaping `cwd`) is a hole, not a base: it is exit 4, because nothing unmeasured is ever green. `--only <substr>` narrows what is measured, and the declared checks it leaves out are reported `not_measured`; a filter that matches nothing exits 2 naming the filter, never "the manifest declares no checks". The same identity replays the recorded run: nothing is executed and the file is not rewritten, and **only a record covering every check declared now reproduces** — a `--only` record is partial, so it is neither replayed nor used as another check's base, and the declared set is measured again. `--remeasure` executes instead of replaying. `--dry-run` comes **before** the replay, prints each check (cmd, cwd, env keys) and executes nothing; it needs no grant. 4 when a declared check could not be measured, when the identity is `incomparable`, or when the state record cannot be read or written; 2 on an invalid manifest or a `--only` that matches no declared check; 5 without a grant, with nothing executed and the message naming `checks/declared` and the **narrow** command that grants it, `faust grant --allow checks/declared` — never `faust grant --all`, which would grant every capability the repository resolves (S28.1); the JSON `next[]` carries no runnable grant at all, only an ask-the-human entry naming the capability, and the fingerprint travels in `error.details.fingerprint`, never in the sentence (S27.3). Each row of `data.checks[]` carries `samples`, the number of observations of this identity that measured the check (S28.2). Each captured stream is capped at the check's `max_output_bytes` — **default 4194304 bytes (4 MiB) per stream**, minimum 1024, which is not the `commands.<key>` default of 65536 — and exceeding it is reported in `warnings` and in `data.checks[].output_truncated`, never silently. Text output is one short line per check plus one line saying whether the run was recorded now or replayed, and never the check's output. The summary **leads with how many declared checks failed** (S28.8) — exit 0 here means "a base exists", not "everything passed", so a red base must not be readable as green — and the line for a check measured more than once says the count. |
@@ -686,6 +694,16 @@ run's exit code is documented in the table above. Two supporting rules:
   so on the run that would have registered the base, instead of inviting a repeat
   that cannot succeed.
 
+- **Setup validation commands** (`setup.validation_commands`) are part of the
+  trust model (5.1): the declared set is the capability `setup/validation`,
+  fingerprinted over its complete document, and `faust up` refuses (exit 5)
+  before starting any service until the machine has granted that exact
+  fingerprint — `--dry-run` needs no grant. With the grant, `up` runs the
+  commands after readiness exactly as before: a second `up` leaves matching
+  running services alone (4.3) and runs the declared commands again, and any
+  change to a declared command changes the fingerprint, so the next `up` is
+  refused again until the human grants the new set (drift fails closed, 5.3).
+
 The old tool violated both: it wrote the live file with `yq eval -i` and only
 validated a copy, so a failed validation still left the real file mutated.
 
@@ -706,7 +724,8 @@ A grant entry is keyed by `short` plus repo root plus capability `sha256` of the
 canonical capability document (name, transport, command, args, url, `env_allow`,
 allow/deny tokens, skill content hash; for the declared check set `checks/declared`,
 each check's name, command, `cwd`, `env`, `timeout_s`, `max_output_bytes` and
-`stdin_mode`). `cwd` and `env` are the **declared** forms, never the strings
+`stdin_mode`; for the setup validation set `setup/validation`, each command in
+declaration order with the repo-root cwd in declared form). `cwd` and `env` are the **declared** forms, never the strings
 `${VAR}` resolves to on a given machine (S28.7): the fingerprint is committed to
 `faust.lock` and must be identical in every clone, while what the child actually
 runs with is the resolved form. Nothing else identifies a capability: not
@@ -723,6 +742,16 @@ declared checks never requires granting the repository's services, MCP servers,
 skills or permissions, so measuring a test suite cannot pressure a human into
 granting anything else (S25.3).
 
+The setup validation command set is a capability in the same way: it is derived
+from `setup.validation_commands` as they already are, it exists in every
+repository that declares at least one of them, and `faust up` refuses (exit 5,
+before any service starts, no pidfile, no command) until the machine grants
+that exact fingerprint (`faust grant --allow setup/validation`, never `--all`).
+That grant is the only one the gate asks for: running the setup validation
+commands never requires granting a service, an MCP server or a skill, and a
+clone that adds a byte to one command produces a different fingerprint and is
+refused until a human grants again (5.3).
+
 **File mode.** `grants.yml` must be mode `0600`. Any other mode is a hard error:
 exit 2, `error.code: config_invalid`, and a `next` entry with `by: "user"`
 naming the exact `chmod` needed. It is never a warning and never auto-repaired:
@@ -731,7 +760,7 @@ faust's.
 
 **`faust grant --list --json`.** The `data.grants` array carries, per entry,
 these fields exactly: `short`, `repo_root`, `capability_type` (`mcp` | `skills` |
-`subagents` | `permissions` | `model` | `checks`), `capability_name`, `fingerprint`
+`subagents` | `permissions` | `model` | `checks` | `setup`), `capability_name`, `fingerprint`
 (`sha256:…`), `granted_at` (RFC 3339, UTC), `status` (`active` | `orphaned` |
 `stale`). Status is one of three states, defined in one line each: `active` —
 matches the declared capability on this machine; `orphaned` — the repo root no

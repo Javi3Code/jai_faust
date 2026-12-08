@@ -514,6 +514,50 @@ func TestSmokeS11InitPackGo(t *testing.T) {
 	}
 }
 
+// TestSmokeS11SetupSectionUpRequiresGrant: the gate T78 closes (S40/S42). A
+// manifest with a setup section and NO grant: up exits 5, starts no service,
+// writes no pidfile and executes no declared command — the hole cannot come
+// back silently. Uses only this file's existing helpers.
+func TestSmokeS11SetupSectionUpRequiresGrant(t *testing.T) {
+	repo := copyFixture(t)
+	stripServicesSection(t, repo)
+	bin := faustBin(t)
+
+	side := t.TempDir()
+	marker := filepath.Join(side, "ran.txt")
+	appendManifestSection(t, repo, `setup:
+  validation_commands:
+    - touch `+marker+`
+`)
+
+	// Explicit machine state outside the tree: state dir and (absent) grants
+	// file, the same opt-in pattern the grant tests below use.
+	state := filepath.Join(side, "state")
+	env := map[string]string{
+		"FAUST_STATE_DIR": state,
+		"FAUST_GRANTS":    filepath.Join(side, "grants.yml"),
+	}
+
+	r := runFaustEnv(t, bin, repo, env, "up", "--json")
+	if r.exit != 5 {
+		t.Fatalf("up without a grant exit = %d, want 5 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "capability_not_granted") ||
+		!strings.Contains(r.stdout, "setup/validation") ||
+		!strings.Contains(r.stdout, "faust grant --allow setup/validation") {
+		t.Fatalf("exit-5 envelope must name setup/validation and the narrow grant command: %q", r.stdout)
+	}
+	// No service started, no pidfile written: the state dir holds none.
+	pids, _ := filepath.Glob(filepath.Join(state, "services", "*.pid"))
+	if len(pids) != 0 {
+		t.Fatalf("a denied up must write no pidfiles, got %v", pids)
+	}
+	// No declared command executed.
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a denied up must not execute the declared command (marker exists)")
+	}
+}
+
 // TestSmokeS11SetupSectionUp: a manifest with a setup: section validates, and
 // up reports the declared validation_commands in data.setup_commands (dry-run
 // reports them without executing; a failing command is exit 4).
@@ -536,7 +580,17 @@ func TestSmokeS11SetupSectionUp(t *testing.T) {
 	env := requireEnvelope(t, runFaust(t, bin, repo, "validate", "--json"), "validate")
 	_ = env
 
-	upEnv := requireEnvelope(t, runFaust(t, bin, repo, "up", "--json"), "up")
+	// The declared setup command set is a capability (setup/validation, T78):
+	// up runs it only on a machine that has granted it. Narrow grant — the
+	// fixture has its services stripped, so nothing else needs granting — and
+	// the grants file lives in the disposable copy, as in the grant tests below.
+	grantEnv := map[string]string{"FAUST_GRANTS": filepath.Join(repo, "grants.yml")}
+	g := runFaustEnv(t, bin, repo, grantEnv, "grant", "--allow", "setup/validation", "--json")
+	if g.exit != 0 {
+		t.Fatalf("grant --allow setup/validation exit = %d (stdout: %q)", g.exit, g.stdout)
+	}
+
+	upEnv := requireEnvelope(t, runFaustEnv(t, bin, repo, grantEnv, "up", "--json"), "up")
 	upData, _ := upEnv["data"].(map[string]any)
 	cmds, _ := upData["setup_commands"].([]any)
 	want := []string{"echo setup-one", "echo setup-two"}
@@ -549,7 +603,8 @@ func TestSmokeS11SetupSectionUp(t *testing.T) {
 		}
 	}
 
-	// Dry-run reports the commands without executing them.
+	// Dry-run reports the commands without executing them — and needs no grant
+	// (S43): this invocation stays ungranted on purpose.
 	dryEnv := requireEnvelope(t, runFaust(t, bin, repo, "up", "--dry-run", "--json"), "up")
 	dryData, _ := dryEnv["data"].(map[string]any)
 	if _, ok := dryData["setup_commands"].([]any); !ok {
@@ -562,7 +617,14 @@ func TestSmokeS11SetupSectionUp(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "faust.yml"), []byte(failManifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rf := runFaust(t, bin, repo, "up", "--json")
+	// The rewrite changed the declared set, so its fingerprint changed and the
+	// gate closes again (S44 drift): the narrow grant must cover the new set
+	// before up can execute it.
+	g2 := runFaustEnv(t, bin, repo, grantEnv, "grant", "--allow", "setup/validation", "--json")
+	if g2.exit != 0 {
+		t.Fatalf("re-grant setup/validation after drift exit = %d (stdout: %q)", g2.exit, g2.stdout)
+	}
+	rf := runFaustEnv(t, bin, repo, grantEnv, "up", "--json")
 	if rf.exit != 4 {
 		t.Fatalf("up with failing setup command exit = %d, want 4 (stdout: %q)", rf.exit, rf.stdout)
 	}

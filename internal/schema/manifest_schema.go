@@ -244,7 +244,7 @@ func manifestSchema() map[string]any {
 			"validation_commands": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string", "description": varNote},
-				"description": "Deterministic success commands that verify the setup is correct. Run by faust up after services are ready; skip cleanly when absent.",
+				"description": "Deterministic success commands that verify the setup is correct. `faust up` runs them after services are ready only on a machine that has granted the resolved command set as the capability setup/validation (`faust grant --allow setup/validation` grants it); without the grant up exits 5 and runs nothing, and changing any declared command changes the fingerprint and re-requires the grant. `--dry-run` prints them and executes nothing. Skip cleanly when absent.",
 			},
 		},
 		"description": "Optional setup declarations: language, version pins, environment expectations, and validation commands (T40/S11).",

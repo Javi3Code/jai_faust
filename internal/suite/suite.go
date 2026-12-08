@@ -153,6 +153,13 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 		caps = append(caps, *checkSet)
 	}
 
+	// setup/validation (T78/S41): executing the declared setup validation
+	// commands is a capability, derived from setup.validation_commands as it
+	// already is. `faust up` gates on it before any service starts.
+	if setupSet := SetupSet(m); setupSet != nil {
+		caps = append(caps, *setupSet)
+	}
+
 	sort.Slice(caps, func(i, j int) bool { return caps[i].ID < caps[j].ID })
 	return caps
 }
@@ -188,6 +195,51 @@ func contentHash(repoRoot, rel string) string {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// ── the setup validation command set as a capability (T78/S41) ─────────────
+
+const (
+	// SetupCapID is the capability id of the declared setup validation
+	// command set (<type>/<name>, SPEC §5.1).
+	SetupCapID = "setup/validation"
+	// SetupCapType is the capability type.
+	SetupCapType = "setup"
+	// SetupCapName is the capability name.
+	SetupCapName = "validation"
+)
+
+// SetupSet resolves the declared setup.validation_commands as a capability
+// (S41), or nil when the manifest declares none. The document covers the
+// complete declared set — every command in declaration order, each with the
+// repo-root cwd in declared form — so a change to any byte of the set
+// produces a new fingerprint and therefore needs a new grant (fail-closed
+// drift, S44). Like CheckSet, the document carries the declared forms and
+// never machine-resolved paths: the fingerprint is committed to faust.lock
+// and must be identical in every clone (S28.7). The repo root is recorded as
+// ${REPO_ROOT}, the whitelisted declared form (§3.4) that resolves to the
+// repository root when the commands run.
+func SetupSet(m *manifest.Manifest) *Capability {
+	if m.Setup == nil || len(m.Setup.ValidationCommands) == 0 {
+		return nil
+	}
+	items := make([]any, 0, len(m.Setup.ValidationCommands))
+	for i, cmd := range m.Setup.ValidationCommands {
+		items = append(items, map[string]any{
+			"name": fmt.Sprintf("setup.validation_commands[%d]", i),
+			"cmd":  cmd,
+			"cwd":  "${REPO_ROOT}",
+		})
+	}
+	doc := map[string]any{
+		"type":     SetupCapType,
+		"name":     SetupCapName,
+		"commands": items,
+	}
+	return &Capability{
+		ID: SetupCapID, Type: SetupCapType, Name: SetupCapName,
+		Fingerprint: Fingerprint(doc), Doc: doc,
+	}
 }
 
 func readinessDoc(r manifest.Readiness) map[string]any {

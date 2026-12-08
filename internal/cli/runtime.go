@@ -6,9 +6,11 @@ package cli
 // fingerprint in the state dir, waits for the declared readiness probe, and
 // returns. Nothing stays resident.
 //
-// Grants are v4 (T37): this build ships v2's "no grants yet" stage, so up
-// does not consult grants.yml; T37 must add the grant check (exit 5, no
-// spawn) before the spawn below.
+// Grants are v4 (T37, invariant 7): up consults grants.yml before any
+// effect — a missing/mismatched service grant, or a declared setup validation
+// command set that is not granted as the capability `setup/validation`
+// (T78/S41), exits 5 with no spawn, no pidfile and no command executed.
+// --dry-run needs no grant: it prints what would happen and starts nothing.
 //
 // Idempotency (invariant 5, SPEC §4.3/§4.5):
 //   - up: a service already running with the same command fingerprint is
@@ -24,6 +26,7 @@ package cli
 // readiness timeout — the failed child is killed, no orphan).
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -158,6 +161,13 @@ func runUp(f flags, prog string, stdout, stderr io.Writer, positional []string) 
 		if code := checkServiceGrants(f, ctx, m, svcs, stdout); code != 0 {
 			return code
 		}
+		// T78/S42: the declared setup validation command set is a capability
+		// (setup/validation). It is resolved and checked before the first
+		// service starts, so a denied run has no effect at all: no service
+		// started, no pidfile, no command executed.
+		if code := checkSetupValidationGrant(f, ctx, m, stdout); code != 0 {
+			return code
+		}
 	}
 
 	data := upData{Path: ctx.mp, Services: []upServiceData{}, DryRun: f.DryRun}
@@ -231,7 +241,10 @@ func runUp(f flags, prog string, stdout, stderr io.Writer, positional []string) 
 
 	// ── Run validation_commands after services are ready (T40/S11) ─────────
 	// The setup section's validation_commands run after all services are ready.
-	// Skip cleanly when the section is absent (invariant: optional, additive).
+	// They are gated on the setup/validation capability (T78/S41), checked
+	// fail-closed above before any effect; the gate is a no-op here when the
+	// manifest declares none. Skip cleanly when the section is absent
+	// (invariant: optional, additive).
 	// Dry-run: include the commands in the envelope without executing.
 	// Non-dry-run: execute each command via `sh -c`; any failure is exit 4.
 	if m.Setup != nil && len(m.Setup.ValidationCommands) > 0 {
@@ -693,4 +706,68 @@ func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []
 	}
 
 	return 0
+}
+
+// checkSetupValidationGrant verifies the declared setup validation command set
+// is granted before any effect (T78/S41, S42). The set resolves as the
+// capability `setup/validation` (suite.SetupSet) and its fingerprint is
+// compared against the grant store exactly the way a service grant is.
+// Without a matching grant: exit 5, no service started, no pidfile written, no
+// command executed. The refusal names the capability and the narrow command
+// that grants it — `faust grant --allow setup/validation`, never
+// `faust grant --all` (S28.1) — and the full fingerprint travels only in
+// error.details.fingerprint (S27.3).
+func checkSetupValidationGrant(f flags, ctx *mutationCtx, m *manifest.Manifest, stdout io.Writer) int {
+	setupSet := suite.SetupSet(m)
+	if setupSet == nil {
+		// No declared setup validation commands: nothing to gate.
+		return 0
+	}
+
+	store := grant.NewStore(grant.GrantsPath())
+	if err := store.Load(); err != nil {
+		var modeErr *grant.ErrGrantsMode
+		if errors.As(err, &modeErr) {
+			msg := err.Error() + "; grants file mode must be 0600"
+			if f.JSON {
+				writeJSON(stdout, Envelope{
+					Schema: "faust/v1", Command: "up", OK: false,
+					Error: &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
+					Meta:  Meta{ExitCode: 2}, Next: []NextEntry{},
+				})
+			} else {
+				fmt.Fprintln(stdout, msg)
+			}
+			return 2
+		}
+		// Any other load problem (missing file included) means no grants.
+	}
+
+	if store.IsGranted(setupSet.Fingerprint) {
+		return 0
+	}
+
+	grantCommand := "faust grant --allow " + setupSet.ID
+	msg := fmt.Sprintf("nothing was executed: %d declared setup validation command(s) would run, but the setup validation capability is not granted: %s; `%s` grants it, then re-run `faust up`",
+		len(m.Setup.ValidationCommands), setupSet.ID, grantCommand)
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: "up", OK: false,
+			Error: &EnvelopeError{Code: "capability_not_granted", Message: msg, Retryable: false,
+				Details: map[string]any{"fingerprint": setupSet.Fingerprint}},
+			Meta: Meta{ExitCode: 5},
+			// S28.1: an ask-the-human entry, with the capability named and no
+			// runnable command — a refusal must not hand the agent the door it
+			// was just refused. The narrow command lives in the message a human
+			// reads.
+			Next: []NextEntry{{
+				By:          "user",
+				Command:     nil,
+				Description: fmt.Sprintf("a human has to grant %s on this machine before `faust up` can run the declared setup validation commands", setupSet.ID),
+			}},
+		})
+		return 5
+	}
+	fmt.Fprintf(stdout, "up: capability_not_granted: %s\n", msg)
+	return 5
 }

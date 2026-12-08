@@ -441,3 +441,29 @@ func TestServedBaselineDescriptionStatesTheRealOrder(t *testing.T) {
 		t.Fatalf("commands.* is enumerated in sorted key order (the manifest decodes it as a map); the served description must say so: %q", desc)
 	}
 }
+
+// ---- T78 (S45): the served setup.validation_commands text names the grant --
+
+func TestServedSchemaSetupValidationNamesTheGrant(t *testing.T) {
+	s := manifestSchema()
+	props, _ := s["properties"].(map[string]any)
+	setup, _ := props["setup"].(map[string]any)
+	if setup == nil {
+		t.Fatal("emitted schema has no setup section")
+	}
+	sp, _ := setup["properties"].(map[string]any)
+	vc, _ := sp["validation_commands"].(map[string]any)
+	if vc == nil {
+		t.Fatal("setup schema has no validation_commands property")
+	}
+	desc, _ := vc["description"].(string)
+	if strings.Contains(desc, "Run by faust up after services are ready; skip") {
+		t.Fatalf("validation_commands.description still claims faust up runs them unconditionally: %q", desc)
+	}
+	if !strings.Contains(desc, "setup/validation") {
+		t.Fatalf("validation_commands.description must name the capability setup/validation: %q", desc)
+	}
+	if !strings.Contains(strings.ToLower(desc), "grant") {
+		t.Fatalf("validation_commands.description must name the grant: %q", desc)
+	}
+}
