@@ -32,7 +32,9 @@ manifest is `faust.yml` and the lockfile is `faust.lock`.
 improvement batch.** The Go module ships the full command surface: v1
 (`validate`, `ls`, `show`, `init`, `add`, `edit`, `rm`, `scan`, `schema`),
 v2 (`up`, `down`, `status`, `guard` incl. the `--hook git|ci` script
-generator), v3 (`suite plan|apply|check|lock`), v4 (`grant`, `mcp`), and
+generator and the `--stage pre-tool` lexical pre-execution gate that judges
+both `boundaries` sides for one command line and serves a deterministic
+allow/deny verdict — never a sandbox, never a process wrapper), v3 (`suite plan|apply|check|lock`), v4 (`grant`, `mcp`), and
 failure attribution (`baseline`, `check`, `delta`). The S11 batch adds the
 `setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`

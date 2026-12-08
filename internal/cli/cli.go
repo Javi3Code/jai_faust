@@ -223,7 +223,8 @@ Runtime flags (up/down/status):
 Guard flags:
   --stdin            read a command line from stdin, check against deny_commands
   --paths            read file paths from stdin (one per line), check against deny_paths
-  --stage <stage>    shorthand: pre-commit auto-selects --paths, pre-push auto-selects --stdin
+  --stage <stage>    shorthand: pre-commit auto-selects --paths, pre-push auto-selects --stdin,
+                     pre-tool judges both boundary sides for one command line from stdin
   --hook <kind>      guard: print an integration script wiring faust guard into git or CI
                      (kind: git = POSIX sh pre-commit hook, ci = CI pre-job fragment).
                      Read-only generator: the script is the entire stdout in text mode;

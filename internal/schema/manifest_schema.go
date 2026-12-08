@@ -131,11 +131,11 @@ func manifestSchema() map[string]any {
 		"properties": map[string]any{
 			"deny_paths": map[string]any{
 				"type":  "array",
-				"items": map[string]any{"type": "string", "description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5)."},
+				"items": map[string]any{"type": "string", "description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5). Also judged by `faust guard --stage pre-tool`, which matches the lexical path tokens a command line names against these globs."},
 			},
 			"deny_commands": map[string]any{
 				"type":  "array",
-				"items": map[string]any{"type": "string", "description": "Command-token prefixes matched against whitespace-normalized token sequences; advisory (faust guard)."},
+				"items": map[string]any{"type": "string", "description": "Command-token prefixes matched against whitespace-normalized token sequences; advisory (faust guard). `faust guard --stage pre-tool` judges one command line against both sides: this token-prefix rule and deny_paths against the path tokens the line names."},
 			},
 		},
 	}

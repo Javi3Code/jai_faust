@@ -4,6 +4,13 @@
 // and reports violations. Guard is advisory by design (L9): the real
 // security boundary is the grant (invariant 6), not guard.
 //
+// The pre-tool stage (T84, S47-S53) judges BOTH sides of boundaries for a
+// single command line: deny_commands with the token-prefix rule below, and
+// deny_paths against the lexical path tokens the command line itself names
+// (CheckCommandLine). It is a lexical gate served before execution, never a
+// sandbox and never a shell parser; the verdict declares its limits
+// (PreToolLimits) so nobody mistakes it for a guarantee it does not give.
+//
 // Matching rules (SPEC §3.2):
 //   - deny_commands: token-prefix on whitespace-normalized command lines.
 //     Each entry is split on whitespace; an entry matches when its tokens
@@ -17,15 +24,21 @@
 package guard
 
 import (
+	"fmt"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
 // Violation is one boundary violation detected by the guard check.
+// Boundary names the exact manifest field the rule came from
+// (e.g. boundaries.deny_commands[0], boundaries.deny_paths[2]); it is
+// populated by every check and carried by the pre-tool verdict (S51).
 type Violation struct {
-	Code   string `json:"code"`
-	Pattern string `json:"pattern"`
-	Input   string `json:"input"`
+	Code     string `json:"code"`
+	Pattern  string `json:"pattern"`
+	Input    string `json:"input"`
+	Boundary string `json:"boundary,omitempty"`
 }
 
 // CheckCommands checks a single command line against deny_commands entries.
@@ -39,16 +52,17 @@ func CheckCommands(cmdline string, denyCommands []string) []Violation {
 	normalized := normalizeCommand(cmdline)
 	cmdTokens := strings.Fields(normalized)
 	var violations []Violation
-	for _, entry := range denyCommands {
+	for i, entry := range denyCommands {
 		entryTokens := strings.Fields(normalizeCommand(entry))
 		if len(entryTokens) == 0 {
 			continue
 		}
 		if tokenPrefixMatch(cmdTokens, entryTokens) {
 			violations = append(violations, Violation{
-				Code:    "deny_command",
-				Pattern: entry,
-				Input:   cmdline,
+				Code:     "deny_command",
+				Pattern:  entry,
+				Input:    cmdline,
+				Boundary: fmt.Sprintf("boundaries.deny_commands[%d]", i),
 			})
 		}
 	}
@@ -62,17 +76,268 @@ func CheckCommands(cmdline string, denyCommands []string) []Violation {
 func CheckPaths(paths []string, denyPaths []string) []Violation {
 	var violations []Violation
 	for _, p := range paths {
-		for _, pattern := range denyPaths {
+		for j, pattern := range denyPaths {
 			if globMatch(pattern, p) {
 				violations = append(violations, Violation{
-					Code:    "deny_path",
-					Pattern: pattern,
-					Input:   p,
+					Code:     "deny_path",
+					Pattern:  pattern,
+					Input:    p,
+					Boundary: fmt.Sprintf("boundaries.deny_paths[%d]", j),
 				})
 			}
 		}
 	}
 	return violations
+}
+
+// CheckCommandLine judges ONE command line against both sides of
+// boundaries (the pre-tool stage, S49): deny_commands with the existing
+// token-prefix rule, and deny_paths against the lexical path tokens the
+// command line names. It executes nothing, writes nothing, and reaches no
+// network (invariant 9); the same bytes with the same manifest always
+// produce the same verdict.
+//
+// repoRoot is the repository the gate guards: relative tokens are judged
+// as repo-relative paths, and absolute tokens are judged only when they
+// fall inside repoRoot (outside the repo is not the repo's boundary).
+func CheckCommandLine(cmdline string, denyCommands, denyPaths []string, repoRoot string) []Violation {
+	violations := CheckCommands(cmdline, denyCommands)
+	violations = append(violations, CheckPaths(CommandLinePaths(cmdline, repoRoot), denyPaths)...)
+	return violations
+}
+
+// CommandLinePaths extracts the lexical path tokens a command line names
+// (S50), in token order, as repo-relative paths:
+//
+//   - the line is normalized with normalizeCommand (whitespace runs
+//     collapse) and scanned into tokens quote-aware: a single- or
+//     double-quoted run is part of one token, so whitespace inside quotes
+//     does not split a path (`cat "secrets/a b.txt"` is one argument, not
+//     two);
+//   - a token starting with `-` is not a path;
+//   - one pair of surrounding quotes (single or double) is stripped if the
+//     token has one, then a leading `./` is stripped;
+//   - a quoted token that contains whitespace is judged as BOTH the whole
+//     token and its inner whitespace-separated pieces, so
+//     `sh -c "cat secrets/x"` is denied on the inner path. No other
+//     interpretation.
+//   - a relative token has its `..` and `.` components collapsed lexically
+//     (filepath.Clean) before anything else, so `other/../secrets/key.pem`
+//     is judged as `secrets/key.pem`; this is lexical cleaning, not shell
+//     parsing.
+//   - every candidate is then judged against the repo root through symlink
+//     resolution: an alias into a denied directory is denied as what it
+//     points at. A token that does not exist yet behaves as before —
+//     resolution only rewrites symlinked components, so nothing fails and
+//     nothing is falsely denied.
+//   - an absolute token is judged only when it falls inside repoRoot, and is
+//     then reduced to its repo-relative form; a token outside the repo is
+//     not judged (it is not the repo's boundary).
+//
+// Declared limits (S50): this is not a shell parser. Redirections, pipes
+// and ; are not interpreted; $VAR, command substitution and shell-expanded
+// globs mean paths built at runtime are invisible to the gate; backslash
+// escapes are not interpreted (an escaped space or character splits a path
+// into tokens the gate cannot rejoin); and a quote that never closes is
+// taken literally. Every entry names a concrete class of miss — none is
+// vague hedging, and none states a miss that has been closed.
+func CommandLinePaths(cmdline, repoRoot string) []string {
+	tokens := tokenizeCommandLine(normalizeCommand(cmdline))
+	var paths []string
+	for _, tok := range tokens {
+		if strings.HasPrefix(tok.raw, "-") {
+			continue
+		}
+		t := stripOneQuotePair(tok.raw)
+		t = strings.TrimPrefix(t, "./")
+		if t == "" {
+			continue
+		}
+		// Rule 2: a quoted token containing whitespace is judged as both the
+		// whole token and its inner whitespace-separated pieces.
+		candidates := []string{t}
+		if tok.quotedSpace {
+			candidates = append(candidates, strings.Fields(t)...)
+		}
+		for _, cand := range candidates {
+			if cand == "" {
+				continue
+			}
+			rel, ok := judgeToken(cand, repoRoot)
+			if !ok {
+				continue
+			}
+			paths = append(paths, rel)
+		}
+	}
+	return paths
+}
+
+// judgeToken reduces one candidate path token to the repo-relative form the
+// gate judges, or reports that the token is not the repo's boundary:
+// relative tokens are lexically cleaned (`..` and `.` collapse) and joined
+// with the repo root, absolute tokens are taken as written, and both are
+// then judged through insideRepo (symlink resolution included).
+func judgeToken(cand, repoRoot string) (string, bool) {
+	if !filepath.IsAbs(cand) {
+		cand = filepath.Clean(cand)
+		rootAbs, err := filepath.Abs(repoRoot)
+		if err != nil {
+			return "", false
+		}
+		cand = filepath.Join(rootAbs, cand)
+	}
+	return insideRepo(cand, repoRoot)
+}
+
+// token is one whitespace-delimited command-line token after quote-aware
+// scanning. quotedSpace records that the token contained a quoted run with
+// whitespace inside it — whitespace plain splitting would have cut.
+type token struct {
+	raw         string
+	quotedSpace bool
+}
+
+// tokenizeCommandLine splits a command line into tokens, quote-aware:
+// whitespace outside quotes separates tokens; a single- or double-quoted
+// run is part of one token, so whitespace inside quotes does not split it.
+// A quote that never closes runs to the end of the line and stays literal.
+// This is lexical scanning, not shell parsing: backslash escapes, $VAR and
+// command substitution are not interpreted.
+func tokenizeCommandLine(s string) []token {
+	var tokens []token
+	var cur strings.Builder
+	inToken := false
+	quotedSpace := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '"' || c == '\'' {
+			// Quoted run: consume through the matching closing quote.
+			quote := c
+			cur.WriteByte(c)
+			inToken = true
+			i++
+			for ; i < len(s); i++ {
+				cur.WriteByte(s[i])
+				if isSpaceByte(s[i]) {
+					quotedSpace = true
+				}
+				if s[i] == quote {
+					break
+				}
+			}
+			continue
+		}
+		if isSpaceByte(c) {
+			if inToken {
+				tokens = append(tokens, token{raw: cur.String(), quotedSpace: quotedSpace})
+				cur.Reset()
+				inToken = false
+				quotedSpace = false
+			}
+			continue
+		}
+		cur.WriteByte(c)
+		inToken = true
+	}
+	if inToken {
+		tokens = append(tokens, token{raw: cur.String(), quotedSpace: quotedSpace})
+	}
+	return tokens
+}
+
+// isSpaceByte reports the whitespace characters a command line separates on.
+func isSpaceByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+// stripOneQuotePair removes exactly one pair of surrounding quotes
+// (single or double) when the token opens and closes with the same quote
+// character; a token that does not have such a pair is returned unchanged.
+func stripOneQuotePair(tok string) string {
+	if len(tok) >= 2 {
+		first, last := tok[0], tok[len(tok)-1]
+		if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+			return tok[1 : len(tok)-1]
+		}
+	}
+	return tok
+}
+
+// insideRepo reports whether a path falls inside repoRoot and, when it
+// does, returns its repo-relative form. Both the raw and the symlink-
+// resolved repo root are considered. The form the path RESOLVES to is
+// judged when it resolves elsewhere: a symlinked alias — into a denied
+// directory, or a /var -> /private/var style temp-dir alias — is judged as
+// what it points at. A token that does not exist yet behaves as before:
+// resolveExistingPath only rewrites symlinked components, so nothing fails
+// and nothing is falsely denied. When the resolved form leaves the repo
+// while the token as written stays inside, the written form is judged.
+func insideRepo(absPath, repoRoot string) (string, bool) {
+	abs := filepath.Clean(absPath)
+	rootAbs, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", false
+	}
+	roots := []string{filepath.Clean(rootAbs)}
+	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		roots = append(roots, filepath.Clean(resolved))
+	}
+	if resolved := resolveExistingPath(abs); resolved != abs {
+		if rel, ok := relInside(roots, resolved); ok {
+			return rel, true
+		}
+	}
+	if rel, ok := relInside(roots, abs); ok {
+		return rel, true
+	}
+	return "", false
+}
+
+// relInside returns the path of p relative to the first root that contains
+// it; the root itself (".") and anything escaping it ("..") are not inside.
+func relInside(roots []string, p string) (string, bool) {
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		return rel, true
+	}
+	return "", false
+}
+
+// resolveExistingPath resolves symlinks along a path that may not exist
+// yet: it resolves the deepest existing ancestor and re-appends the
+// remaining components. A path with no existing ancestor is cleaned only.
+func resolveExistingPath(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	dir := filepath.Dir(p)
+	if dir == p || dir == "." || dir == string(filepath.Separator) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(resolveExistingPath(dir), filepath.Base(p))
+}
+
+// PreToolLimits returns the limits the pre-tool verdict declares in its
+// `limits` field (S50/S51). Every entry states only what is still true
+// after the `..` cleaning and symlink-alias fixes — no entry describes a
+// miss that has been closed — and none is vague hedging: each names a
+// concrete class of miss. The gate is lexical, it is not a sandbox, it is
+// not a shell parser, and faust never wraps, spawns or kills the process —
+// it serves the verdict and the harness decides.
+func PreToolLimits() []string {
+	return []string{
+		"lexical gate, not a sandbox: faust judges the tokens the command line names and nothing else",
+		"no shell parsing: redirection, pipes and ; are not interpreted",
+		"$VAR, command substitution and shell-expanded globs are not expanded: paths built at runtime are invisible to the gate",
+		"backslash escapes are not interpreted: a path with an escaped space (secrets/a\\ b.txt) or escaped character splits into tokens the gate cannot rejoin",
+		"a quote that never closes is taken literally: the path it opens is not seen",
+		"faust serves the verdict only: it never wraps, spawns or kills the process — the harness that wires the gate decides",
+		"no flag-based escape: only the committed manifest (or not declaring the boundary) changes the verdict",
+	}
 }
 
 // normalizeCommand collapses runs of whitespace (tabs, repeated spaces,

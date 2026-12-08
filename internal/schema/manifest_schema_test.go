@@ -467,3 +467,33 @@ func TestServedSchemaSetupValidationNamesTheGrant(t *testing.T) {
 		t.Fatalf("validation_commands.description must name the grant: %q", desc)
 	}
 }
+
+// ---- the served guard text names the quoted-token rule the code implements --
+//
+// Served text is contract: a description that still states the pre-fix token
+// rule (split on whitespace) is a lie of omission about the rule the code
+// now implements (a quoted run is one token; a quoted token containing
+// whitespace is judged both whole and as its inner pieces).
+
+func TestServedGuardDescriptionNamesTheQuotedTokenRule(t *testing.T) {
+	var desc string
+	for _, c := range Build().Commands {
+		if c.Name == "guard" {
+			desc = c.Description
+		}
+	}
+	if desc == "" {
+		t.Fatal("the served command tree has no guard entry")
+	}
+	for _, want := range []string{
+		"quote-aware",
+		"a quoted run is one token",
+		"judged both whole and as its inner pieces",
+		"collapse lexically",
+		"symlink aliases included",
+	} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("guard description must name the quoted-token rule %q; the served text would lie about the implemented rule: %q", want, desc)
+		}
+	}
+}
