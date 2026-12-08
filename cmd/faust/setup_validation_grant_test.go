@@ -348,3 +348,141 @@ func capabilityFingerprint(t *testing.T, stdout, id string) string {
 	}
 	return ""
 }
+
+// ---- JD-B-002 (SPEC §4.5): with the grant, a second `up` runs the declared
+// setup commands again while leaving a matching running service alone.
+//
+// §4.5 promises: "With the grant, `up` runs the commands after readiness
+// exactly as before: a second `up` leaves matching running services alone
+// (4.3) and runs the declared commands again." The sentinel command appends,
+// so the line count is the number of runs: one line after the first `up`,
+// two after the second — with the service reported `already_running`, not
+// restarted.
+
+func TestUpSetupValidationRunsAgainOnSecondUp(t *testing.T) {
+	bin := faustBin(t)
+	side := t.TempDir()
+	marker := filepath.Join(side, "ran.txt")
+	manifest := runtimeManifest + `setup:
+  validation_commands:
+    - "echo run >> ` + marker + `"
+`
+	repo := fixtureRepo(t, manifest)
+	env := runtimeEnv(t)
+
+	// Grant both capabilities the second run needs: the service and the
+	// setup set.
+	for _, id := range []string{"services/greeter", "setup/validation"} {
+		g := runIn(t, bin, repo, env, "grant", "--allow", id, "--json")
+		if g.exit != 0 {
+			t.Fatalf("grant %s exit = %d (stdout: %q)", id, g.exit, g.stdout)
+		}
+	}
+	t.Cleanup(func() {
+		d := runIn(t, bin, repo, env, "down", "--all", "--json")
+		if d.exit != 0 {
+			t.Fatalf("cleanup down exit = %d (stdout: %q)", d.exit, d.stdout)
+		}
+	})
+
+	// First up: the service starts and the setup command runs once.
+	r1 := runIn(t, bin, repo, env, "up", "--all", "--json")
+	if r1.exit != 0 {
+		t.Fatalf("first up exit = %d, want 0 (stdout: %q stderr: %q)", r1.exit, r1.stdout, r1.stderr)
+	}
+	d1 := envelopeData(t, r1)
+	svcs1, _ := d1["services"].([]any)
+	if len(svcs1) != 1 {
+		t.Fatalf("first up: expected 1 service row, got %v", svcs1)
+	}
+	if sm, _ := svcs1[0].(map[string]any); sm["action"] != "started" {
+		t.Fatalf("first up service action = %v, want started", sm["action"])
+	}
+	if got := readMarkerLines(t, marker); got != 1 {
+		t.Fatalf("first up: sentinel has %d line(s), want 1 (the declared command ran once)", got)
+	}
+
+	// Second up (SPEC §4.5): the matching running service is left alone and
+	// the declared setup commands run AGAIN — exit per 4.3 (0) and the
+	// sentinel reflects the second run (two appended lines).
+	r2 := runIn(t, bin, repo, env, "up", "--all", "--json")
+	if r2.exit != 0 {
+		t.Fatalf("second up exit = %d, want 0 per SPEC 4.5/4.3 (stdout: %q stderr: %q)", r2.exit, r2.stdout, r2.stderr)
+	}
+	d2 := envelopeData(t, r2)
+	svcs2, _ := d2["services"].([]any)
+	if len(svcs2) != 1 {
+		t.Fatalf("second up: expected 1 service row, got %v", svcs2)
+	}
+	if sm, _ := svcs2[0].(map[string]any); sm["action"] != "already_running" {
+		t.Fatalf("second up service action = %v, want already_running (4.3: left alone, not restarted)", sm["action"])
+	}
+	if got := readMarkerLines(t, marker); got != 2 {
+		t.Fatalf("second up: sentinel has %d line(s), want 2 (§4.5: the declared commands run again)", got)
+	}
+}
+
+// readMarkerLines counts the lines of the sentinel file (the appended runs).
+func readMarkerLines(t *testing.T, marker string) int {
+	t.Helper()
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("sentinel %s: %v", marker, err)
+	}
+	return strings.Count(string(b), "\n")
+}
+
+// ---- JD-B-003: the envelope shape never varies — a refusal carries
+// "warnings": [], never null (internal/cli/cli.go Envelope contract; the
+// baseline exit-5 refusals already emit []). Pins BOTH the new
+// setup/validation refusal and the sibling ungranted-service refusal in
+// internal/cli/runtime.go, which had the same null shape.
+
+func assertEmptyWarningsArray(t *testing.T, stdout string) {
+	t.Helper()
+	if !json.Valid([]byte(stdout)) {
+		t.Fatalf("stdout not one JSON document: %q", stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w, ok := doc["warnings"].([]any)
+	if !ok || w == nil {
+		t.Fatalf("warnings must be an empty array [], not null (the envelope shape never varies): %v", doc["warnings"])
+	}
+	if len(w) != 0 {
+		t.Fatalf("warnings must be empty on a refusal, got %v", w)
+	}
+}
+
+func TestUpSetupValidationRefusalWarningsEmptyArray(t *testing.T) {
+	bin := faustBin(t)
+	side := t.TempDir()
+	marker := filepath.Join(side, "ran.txt")
+	repo := fixtureRepo(t, setupNoSvcManifest(marker))
+	env := runtimeEnv(t) // no grants at all
+
+	r := runIn(t, bin, repo, env, "up", "--all", "--json")
+	if r.exit != 5 {
+		t.Fatalf("up exit = %d, want 5 (stdout: %q)", r.exit, r.stdout)
+	}
+	assertEmptyWarningsArray(t, r.stdout)
+}
+
+func TestUpUngrantedServiceRefusalWarningsEmptyArray(t *testing.T) {
+	bin := faustBin(t)
+	// A manifest with a service and no setup section: the refusal comes from
+	// the sibling ungranted-service path in internal/cli/runtime.go.
+	repo := fixtureRepo(t, runtimeManifest)
+	env := runtimeEnv(t) // no grants at all
+
+	r := runIn(t, bin, repo, env, "up", "--all", "--json")
+	if r.exit != 5 {
+		t.Fatalf("up exit = %d, want 5 (stdout: %q)", r.exit, r.stdout)
+	}
+	if !strings.Contains(r.stdout, "services/greeter") {
+		t.Fatalf("refusal must name the ungranted service: %q", r.stdout)
+	}
+	assertEmptyWarningsArray(t, r.stdout)
+}

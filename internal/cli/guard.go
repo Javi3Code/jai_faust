@@ -21,11 +21,20 @@ package cli
 //                        deny_paths against the lexical path tokens the line
 //                        names). Mutually exclusive with --stdin/--paths: the
 //                        conflict is exit 1 usage, so the gate is never
-//                        silently downgraded. Pure verdict: it executes nothing, writes
-//                        nothing, and has no flag-based escape (S53); the
-//                        verdict declares its lexical limits in data.limits
-//                        (S50). Exit 5 on deny, 0 on allow; faust never
-//                        wraps or kills the process — the harness decides.
+//                        silently downgraded. The verdict is a function of
+//                        the repository's own manifest only: --manifest
+//                        naming a different manifest than the one discovered
+//                        from the working directory is exit 1 usage (no
+//                        flag-based escape, S53); pointing it at the same
+//                        discovered file stays allowed. A command line the
+//                        reader cannot read (over the documented 1 MiB cap
+//                        or a read error) fails closed: decision deny,
+//                        exit 5 — unknown never looks clean. Pure verdict:
+//                        it executes nothing, writes nothing, and has no
+//                        flag-based escape (S53); the verdict declares its
+//                        lexical limits in data.limits (S50). Exit 5 on
+//                        deny, 0 on allow; faust never wraps or kills the
+//                        process — the harness decides.
 //
 // Exit codes: 0 (clean, no violations), 5 (violations detected, advisory).
 //
@@ -89,6 +98,19 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 	// explicit --stdin/--paths wins over --stage) byte-for-byte.
 	if f.GuardStage == "pre-tool" && (f.GuardStdin || f.GuardPaths) {
 		return usageError(prog, f, "flags --stage pre-tool and --stdin/--paths are mutually exclusive: pre-tool reads the command line from stdin itself", "guard", stdout, stderr)
+	}
+	// No flag-based escape (S53): the pre-tool verdict must be a function of
+	// the repository's own manifest only. --manifest naming a different
+	// manifest than the one discovered from the working directory would let
+	// the caller swap the contract for a benign one and escape the verdict,
+	// so it is a usage error naming why. Pointing --manifest at the same
+	// discovered file stays allowed. The other guard modes keep today's
+	// behavior: --manifest still selects the judged manifest there.
+	if f.GuardStage == "pre-tool" && f.Manifest != "" {
+		discovered := resolveManifestPath(flags{}, nil)
+		if !sameManifestFile(f.Manifest, discovered) {
+			return usageError(prog, f, fmt.Sprintf("--manifest %s: guard --stage pre-tool judges only the manifest discovered from the working directory (%s); a different manifest is not the repository's contract and cannot change the verdict — point --manifest at the discovered manifest or omit it", f.Manifest, discovered), "guard", stdout, stderr)
+		}
 	}
 	// Determine input mode from flags or stage.
 	inputMode := "" // "" | "stdin" | "paths" | "pre-tool"
@@ -176,20 +198,25 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 }
 
 // runGuardPreTool implements `faust guard --stage pre-tool` (T84,
-// S47-S53): read ONE command line from stdin (the same reader as --stdin)
-// and serve a deterministic verdict judging both sides of boundaries —
-// deny_commands with the token-prefix rule and deny_paths against the
-// lexical path tokens the command line names (S50). It executes nothing,
-// writes nothing, makes no network call and calls no LLM (invariant 9):
-// the same bytes with the same manifest always produce the same verdict.
-// faust never wraps, spawns or kills the process; the harness that wires
-// the gate decides. Exit 5 on deny, 0 on allow (no new exit code,
-// invariant 2). There is no --force and no flag-based escape (S53): the
-// only way to change the verdict is the committed manifest.
+// S47-S53): read ONE command line from stdin and serve a deterministic
+// verdict judging both sides of boundaries — deny_commands with the
+// token-prefix rule and deny_paths against the lexical path tokens the
+// command line names (S50). It executes nothing, writes nothing, makes no
+// network call and calls no LLM (invariant 9): the same bytes with the same
+// manifest always produce the same verdict. faust never wraps, spawns or
+// kills the process; the harness that wires the gate decides. Exit 5 on
+// deny, 0 on allow (no new exit code, invariant 2). There is no --force and
+// no flag-based escape (S53): the only way to change the verdict is the
+// committed manifest — and runGuard has already rejected a --manifest that
+// is not the manifest discovered from the working directory. A command line
+// the reader cannot read never fails open: the verdict fails closed with
+// decision deny and exit 5 under error code guard_unreadable_input.
 func runGuardPreTool(f flags, prog string, manifestPath string, boundaries *manifest.Boundaries, stdout, stderr io.Writer) int {
-	cmdline, err := readStdline(os.Stdin)
+	cmdline, err := readPreToolLine(os.Stdin)
 	if err != nil {
-		return usageError(prog, f, fmt.Sprintf("guard --stage pre-tool: %v", err), "guard", stdout, stderr)
+		// Fail closed: over the scanner cap, a CRLF edge or a read error —
+		// unknown input is never judged clean.
+		return writePreToolUnreadable(f, err, stdout)
 	}
 	limits := guard.PreToolLimits()
 	if cmdline == "" {
@@ -219,6 +246,87 @@ func runGuardPreTool(f flags, prog string, manifestPath string, boundaries *mani
 		Limits:     limits,
 	}, stdout)
 	return 0
+}
+
+// preToolScannerCap is the documented command-line size the pre-tool reader
+// accepts (SPEC §3.2): one line of up to 1 MiB (1048576 bytes). A line over
+// the cap — or any read error — is unreadable input, and unreadable input
+// fails closed (decision deny, exit 5, guard_unreadable_input); it is never
+// judged allow. The advisory --stdin reader keeps its own documented
+// behavior byte-for-byte.
+const preToolScannerCap = 1 << 20 // 1 MiB
+
+// readPreToolLine reads the ONE command line for `--stage pre-tool` with the
+// documented cap. Unlike readStdline (shared with --stdin, whose behavior is
+// preserved byte-for-byte), a scan failure is reported so the caller can
+// fail closed instead of downgrading to a usage error or an allow.
+func readPreToolLine(r io.Reader) (string, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), preToolScannerCap)
+	if !scanner.Scan() {
+		if err := scanner.Err(); err != nil {
+			return "", err
+		}
+		return "", nil // EOF with no data
+	}
+	return strings.TrimSpace(scanner.Text()), nil
+}
+
+// writePreToolUnreadable serves the fail-closed verdict for a command line
+// that could not be read (S51 shape, exit 5): one faust/v1 document with
+// data.decision "deny" under error code guard_unreadable_input naming the
+// reason, or one text line saying deny and why. Unknown never looks clean.
+func writePreToolUnreadable(f flags, reason error, stdout io.Writer) int {
+	data := preToolData{
+		Stage:      "pre-tool",
+		Decision:   "deny",
+		Violations: []guard.Violation{},
+		Limits:     guard.PreToolLimits(),
+	}
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema:   "faust/v1",
+			Command:  "guard",
+			OK:       false,
+			Data:     data,
+			Warnings: []string{},
+			Error: &EnvelopeError{
+				Code:      "guard_unreadable_input",
+				Message:   fmt.Sprintf("pre-tool: command line could not be read (%v); the verdict fails closed — unknown input is never clean", reason),
+				Retryable: false,
+			},
+			Meta: Meta{ExitCode: 5},
+			Next: []NextEntry{{
+				By:      "user",
+				Command: nil,
+				Description: "feed one command line within the reader's limit (1 MiB); " +
+					"faust serves the verdict, the harness that wires the gate decides",
+			}},
+		})
+		return 5
+	}
+	fmt.Fprintf(stdout, "guard pre-tool: deny (unreadable input: %v)\n", reason)
+	return 5
+}
+
+// sameManifestFile reports whether two manifest paths name the same file:
+// absolute-cleaned comparison first, symlink-resolved comparison as the
+// fallback (a symlinked path to the discovered manifest is the discovered
+// manifest). Pointing --manifest at the same discovered file stays allowed.
+func sameManifestFile(given, discovered string) bool {
+	gAbs, err1 := filepath.Abs(given)
+	dAbs, err2 := filepath.Abs(discovered)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	if filepath.Clean(gAbs) == filepath.Clean(dAbs) {
+		return true
+	}
+	// Symlinked paths: compare the resolved forms (both absolute —
+	// EvalSymlinks on a relative path returns it unchanged).
+	gRes, err1 := filepath.EvalSymlinks(gAbs)
+	dRes, err2 := filepath.EvalSymlinks(dAbs)
+	return err1 == nil && err2 == nil && filepath.Clean(gRes) == filepath.Clean(dRes)
 }
 
 // writePreToolVerdict writes the pre-tool verdict envelope (JSON: one

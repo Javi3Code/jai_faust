@@ -25,6 +25,7 @@ package guard
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -109,14 +110,20 @@ func CheckCommandLine(cmdline string, denyCommands, denyPaths []string, repoRoot
 // CommandLinePaths extracts the lexical path tokens a command line names
 // (S50), in token order, as repo-relative paths:
 //
-//   - the line is normalized with normalizeCommand (whitespace runs
-//     collapse) and scanned into tokens quote-aware: a single- or
-//     double-quoted run is part of one token, so whitespace inside quotes
-//     does not split a path (`cat "secrets/a b.txt"` is one argument, not
-//     two);
+//   - the line is scanned into tokens quote-aware WITHOUT a prior whole-line
+//     normalization: whitespace inside quotes is preserved verbatim, so
+//     `cat "zone<TAB>a.txt"` is judged as the exact quoted token, never as
+//     the collapsed `zone a.txt`; a single- or double-quoted run is part of
+//     one token, so whitespace inside quotes does not split a path
+//     (`cat "secrets/a b.txt"` is one argument, not two);
 //   - a token starting with `-` is not a path;
-//   - one pair of surrounding quotes (single or double) is stripped if the
-//     token has one, then a leading `./` is stripped;
+//   - the token's quoted runs are unquoted run by run, the way the shell
+//     reads adjacent quoted runs: `"secrets/key""pem"` is `secrets/key.pem`,
+//     then a leading `./` is stripped;
+//   - a leading `~/` is expanded through the user's home directory
+//     (os.UserHomeDir) and the result is judged as an absolute path, so a
+//     home inside the repo is judged; when the home directory cannot be
+//     resolved the token stays unjudged;
 //   - a quoted token that contains whitespace is judged as BOTH the whole
 //     token and its inner whitespace-separated pieces, so
 //     `sh -c "cat secrets/x"` is denied on the inner path. No other
@@ -142,13 +149,13 @@ func CheckCommandLine(cmdline string, denyCommands, denyPaths []string, repoRoot
 // taken literally. Every entry names a concrete class of miss — none is
 // vague hedging, and none states a miss that has been closed.
 func CommandLinePaths(cmdline, repoRoot string) []string {
-	tokens := tokenizeCommandLine(normalizeCommand(cmdline))
+	tokens := tokenizeCommandLine(cmdline)
 	var paths []string
 	for _, tok := range tokens {
 		if strings.HasPrefix(tok.raw, "-") {
 			continue
 		}
-		t := stripOneQuotePair(tok.raw)
+		t := unquoteToken(tok.raw)
 		t = strings.TrimPrefix(t, "./")
 		if t == "" {
 			continue
@@ -174,11 +181,21 @@ func CommandLinePaths(cmdline, repoRoot string) []string {
 }
 
 // judgeToken reduces one candidate path token to the repo-relative form the
-// gate judges, or reports that the token is not the repo's boundary:
-// relative tokens are lexically cleaned (`..` and `.` collapse) and joined
-// with the repo root, absolute tokens are taken as written, and both are
-// then judged through insideRepo (symlink resolution included).
+// gate judges, or reports that the token is not the repo's boundary: a
+// leading `~/` is expanded through the user's home directory (unresolvable
+// home: the token stays unjudged), relative tokens are lexically cleaned
+// (`..` and `.` collapse) and joined with the repo root, absolute tokens
+// (including the expanded form) are taken as written, and both are then
+// judged through insideRepo (symlink resolution included).
 func judgeToken(cand, repoRoot string) (string, bool) {
+	if strings.HasPrefix(cand, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			// Home unresolvable: the token stays unjudged, as today.
+			return "", false
+		}
+		cand = filepath.Join(home, cand[2:])
+	}
 	if !filepath.IsAbs(cand) {
 		cand = filepath.Clean(cand)
 		rootAbs, err := filepath.Abs(repoRoot)
@@ -251,17 +268,40 @@ func isSpaceByte(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
 }
 
-// stripOneQuotePair removes exactly one pair of surrounding quotes
-// (single or double) when the token opens and closes with the same quote
-// character; a token that does not have such a pair is returned unchanged.
-func stripOneQuotePair(tok string) string {
-	if len(tok) >= 2 {
-		first, last := tok[0], tok[len(tok)-1]
-		if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
-			return tok[1 : len(tok)-1]
+// unquoteToken joins a token's quoted runs the way the shell reads adjacent
+// quoted runs: a quoted run contributes its inner bytes and the quotes
+// disappear, so `"secrets/key""pem"` is `secrets/key.pem` and a trailing
+// empty run (`"secrets/key.pem""`) changes nothing. A quote that never
+// closes stays literal (declared limit): the remainder of the token, from
+// the opening quote, is kept verbatim, so the path it opens is not seen.
+// A token without quotes is returned unchanged.
+func unquoteToken(tok string) string {
+	if !strings.ContainsAny(tok, `"'`) {
+		return tok
+	}
+	var b strings.Builder
+	i := 0
+	for i < len(tok) {
+		c := tok[i]
+		if c != '"' && c != '\'' {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(tok) && tok[j] != c {
+			j++
+		}
+		if j < len(tok) {
+			b.WriteString(tok[i+1 : j])
+			i = j + 1
+		} else {
+			// Unclosed quote: literal from the opening quote to end of token.
+			b.WriteString(tok[i:])
+			i = len(tok)
 		}
 	}
-	return tok
+	return b.String()
 }
 
 // insideRepo reports whether a path falls inside repoRoot and, when it
@@ -323,11 +363,11 @@ func resolveExistingPath(p string) string {
 
 // PreToolLimits returns the limits the pre-tool verdict declares in its
 // `limits` field (S50/S51). Every entry states only what is still true
-// after the `..` cleaning and symlink-alias fixes — no entry describes a
-// miss that has been closed — and none is vague hedging: each names a
-// concrete class of miss. The gate is lexical, it is not a sandbox, it is
-// not a shell parser, and faust never wraps, spawns or kills the process —
-// it serves the verdict and the harness decides.
+// after the `..` cleaning, symlink-alias and quoted-run fixes — no entry
+// describes a miss that has been closed — and none is vague hedging: each
+// names a concrete class of miss. The gate is lexical, it is not a sandbox,
+// it is not a shell parser, and faust never wraps, spawns or kills the
+// process — it serves the verdict and the harness decides.
 func PreToolLimits() []string {
 	return []string{
 		"lexical gate, not a sandbox: faust judges the tokens the command line names and nothing else",
@@ -335,6 +375,9 @@ func PreToolLimits() []string {
 		"$VAR, command substitution and shell-expanded globs are not expanded: paths built at runtime are invisible to the gate",
 		"backslash escapes are not interpreted: a path with an escaped space (secrets/a\\ b.txt) or escaped character splits into tokens the gate cannot rejoin",
 		"a quote that never closes is taken literally: the path it opens is not seen",
+		"case-insensitive or normalization-insensitive filesystems are invisible: the glob matches bytes, so it cannot see that ZONE/x and zone/x are one file there — a denied zone/** does not judge `cat ZONE/x` on such a filesystem",
+		"wrapper prefixes on the deny_commands side are not seen: the token-prefix rule matches an entry only at the head of the line, so sh -c \"git push\", sudo git push, env git push, xargs git push and nice git push do not match a `git push` entry",
+		"command lines the reader cannot read (over the 1 MiB limit or a read error) fail closed: the verdict is decision deny and exit 5 — unknown never looks clean",
 		"faust serves the verdict only: it never wraps, spawns or kills the process — the harness that wires the gate decides",
 		"no flag-based escape: only the committed manifest (or not declaring the boundary) changes the verdict",
 	}

@@ -610,3 +610,17 @@ func validateSchemaNode(sch, val any, path string) []string {
 
 	return errs
 }
+
+// The pre-tool fail-closed verdict carries error code guard_unreadable_input;
+// a code the CLI emits must be served by the registry, or the served
+// contract is false about the codes faust can produce.
+func TestSchemaServesGuardUnreadableInput(t *testing.T) {
+	_, envMap := schemaEnvelope(t)
+	data, _ := envMap["data"].(map[string]any)
+	errCodes, _ := data["error_codes"].(map[string]any)
+	violations, _ := errCodes["violations"].(map[string]any)
+	rule, ok := violations["guard_unreadable_input"].(string)
+	if !ok || rule == "" {
+		t.Fatalf("guard_unreadable_input missing from the served error-code registry: %v", violations)
+	}
+}

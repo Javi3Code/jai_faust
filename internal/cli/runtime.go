@@ -655,8 +655,9 @@ func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []
 			if f.JSON {
 				writeJSON(stdout, Envelope{
 					Schema: "faust/v1", Command: "up", OK: false,
-					Error: &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
-					Meta:  Meta{ExitCode: 2}, Next: []NextEntry{},
+					Warnings: []string{},
+					Error:    &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
+					Meta:     Meta{ExitCode: 2}, Next: []NextEntry{},
 				})
 			} else {
 				fmt.Fprintln(stdout, msg)
@@ -692,9 +693,12 @@ func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "up", OK: false,
-				Error: &EnvelopeError{Code: "capability_not_granted", Message: msg, Retryable: false},
-				Meta:  Meta{ExitCode: 5},
-				Next:  next,
+				// The envelope shape never varies (cli.go): a refusal carries
+				// an empty warnings array, never null.
+				Warnings: []string{},
+				Error:    &EnvelopeError{Code: "capability_not_granted", Message: msg, Retryable: false},
+				Meta:     Meta{ExitCode: 5},
+				Next:     next,
 			})
 		} else {
 			fmt.Fprintf(stdout, "up: %s\n", msg)
@@ -732,8 +736,9 @@ func checkSetupValidationGrant(f flags, ctx *mutationCtx, m *manifest.Manifest, 
 			if f.JSON {
 				writeJSON(stdout, Envelope{
 					Schema: "faust/v1", Command: "up", OK: false,
-					Error: &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
-					Meta:  Meta{ExitCode: 2}, Next: []NextEntry{},
+					Warnings: []string{},
+					Error:    &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
+					Meta:     Meta{ExitCode: 2}, Next: []NextEntry{},
 				})
 			} else {
 				fmt.Fprintln(stdout, msg)
@@ -753,6 +758,11 @@ func checkSetupValidationGrant(f flags, ctx *mutationCtx, m *manifest.Manifest, 
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "up", OK: false,
+			// The envelope shape never varies (cli.go): the setup/validation
+			// refusal carries an empty warnings array, never null — the same
+			// shape as the sibling ungranted-service refusal and the
+			// baseline exit-5 refusals.
+			Warnings: []string{},
 			Error: &EnvelopeError{Code: "capability_not_granted", Message: msg, Retryable: false,
 				Details: map[string]any{"fingerprint": setupSet.Fingerprint}},
 			Meta: Meta{ExitCode: 5},

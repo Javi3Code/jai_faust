@@ -771,3 +771,287 @@ func TestGuardPreToolManifestGate(t *testing.T) {
 		t.Fatalf("invalid manifest exit = %d, want 2 (stdout: %q)", r.exit, r.stdout)
 	}
 }
+
+// ---- judge finding 1: the verdict is a function of the repository's own
+// manifest only. --manifest naming a DIFFERENT valid manifest escaped the
+// verdict (allow where the committed manifest denies); it must be a usage
+// error, exit 1, naming why. Pointing --manifest at the same discovered
+// file stays allowed, and the other guard modes keep today's behavior.
+
+func TestGuardPreToolOtherManifestUsageExit1(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	// A valid manifest with no boundaries: the same line it allows is what
+	// the committed manifest of `repo` denies. Its directory must look like
+	// a repo root (path_not_repo_root), or validation — not the escape —
+	// would be what the test observes.
+	benignDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(benignDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	benign := filepath.Join(benignDir, "benign.yml")
+	if err := os.WriteFile(benign, []byte(`version: 1
+name: benign
+short: benign
+purpose: A benign manifest that must not change the pre-tool verdict.
+path: "."
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := runPreTool(t, bin, repo, env, "cat secrets/key.pem", "--json", "--manifest", benign)
+	if r.exit != 1 {
+		t.Fatalf("--manifest <other manifest> with pre-tool exit = %d, want 1 (usage; the verdict must be a function of the repository's own manifest only): stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+	}
+	// The usage error must name why: --manifest and the discovered manifest.
+	msg := r.stderr + r.stdout
+	for _, want := range []string{"--manifest", "pre-tool", "discovered"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("usage message must name %q: %q", want, msg)
+		}
+	}
+}
+
+// PRESERVE: pointing --manifest at the SAME file discovered from the working
+// directory stays allowed — the verdict is unchanged.
+func TestGuardPreToolSameManifestAllowed(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	for _, m := range []string{filepath.Join(repo, "faust.yml"), "faust.yml"} {
+		r := runPreTool(t, bin, repo, env, "cat secrets/key.pem", "--json", "--manifest", m)
+		if r.exit != 5 {
+			t.Fatalf("--manifest %s with pre-tool exit = %d, want 5 (same discovered file must stay allowed and the verdict must still deny): stdout %q", m, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		if data["decision"] != "deny" {
+			t.Fatalf("--manifest %s: decision = %v, want deny", m, data["decision"])
+		}
+	}
+}
+
+// PRESERVE: the other guard modes keep today's behavior byte-for-byte —
+// --manifest still selects the judged manifest for --stdin/pre-commit/pre-push.
+func TestGuardOtherModesManifestOverridePreserved(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	benignDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(benignDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	benign := filepath.Join(benignDir, "benign.yml")
+	if err := os.WriteFile(benign, []byte(`version: 1
+name: benign
+short: benign
+purpose: A benign manifest that keeps the advisory modes working as today.
+path: "."
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// --stdin + benign manifest: the line the committed manifest denies is
+	// allowed under the override, exactly as today.
+	r := runGuard(t, bin, repo, env, []string{"guard", "--stdin", "--manifest", benign}, "git push --force origin main")
+	if r.exit != 0 {
+		t.Fatalf("--stdin --manifest <benign> exit = %d, want 0 (other modes keep today's behavior): stdout %q", r.exit, r.stdout)
+	}
+	// --stage pre-commit + --paths + override: same, on the path side.
+	r = runGuard(t, bin, repo, env, []string{"guard", "--stage", "pre-commit", "--manifest", benign}, "secrets/key.pem")
+	if r.exit != 0 {
+		t.Fatalf("--stage pre-commit --manifest <benign> exit = %d, want 0: stdout %q", r.exit, r.stdout)
+	}
+}
+
+// ---- judge finding 2: adjacent quoted runs must be joined before matching.
+// `cat "zone/data.txt""` stripped one pair and left `"zone/data.txt"`, which
+// matches nothing; the shell reads the denied file.
+
+func TestGuardPreToolAdjacentQuotedRunsJoin(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	for _, tc := range []struct{ line, wantInput string }{
+		// The shell joins adjacent quoted runs with no separator: the
+		// token reads `secrets/keypem` — still inside the denied directory.
+		{`cat "secrets/key""pem"`, "secrets/keypem"},
+		{`cat "sec""rets/key.pem"`, "secrets/key.pem"},
+		// A trailing quote that never closes stays literal (declared limit):
+		// the joined runs still expose the denied file, so the line denies.
+		{`cat "secrets/key.pem""`, `secrets/key.pem"`},
+	} {
+		r := runPreTool(t, bin, repo, env, tc.line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (adjacent quoted runs join, so the denied path is seen): stdout %q", tc.line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		vs, _ := data["violations"].([]any)
+		if len(vs) != 1 {
+			t.Fatalf("%s: expected 1 violation, got %d: %v", tc.line, len(vs), vs)
+		}
+		v, _ := vs[0].(map[string]any)
+		if v["code"] != "deny_path" || v["input"] != tc.wantInput || v["boundary"] != "boundaries.deny_paths[0]" {
+			t.Fatalf("%s: violation wrong: %v", tc.line, v)
+		}
+	}
+}
+
+// ---- judge finding 3: whitespace inside quotes must not be collapsed.
+// normalizeCommand ran over the whole line before tokenizing, so
+// `cat "zone<TAB>a.txt"` was judged as the collapsed `zone a.txt` (plus
+// pieces); the exact quoted bytes are what the shell reads.
+
+func TestGuardPreToolQuotedWhitespaceNotCollapsed(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	line := "cat \"secrets/a\tb.txt\""
+	r := runPreTool(t, bin, repo, env, line, "--json")
+	if r.exit != 5 {
+		t.Fatalf("pre-tool %q exit = %d, want 5: stdout %q", line, r.exit, r.stdout)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	vs, _ := data["violations"].([]any)
+	// The declared rule still judges the whole token AND its inner pieces:
+	// whole `secrets/a\tb.txt` (tab verbatim) and piece `secrets/a`.
+	if len(vs) != 2 {
+		t.Fatalf("expected 2 violations (whole token + inner piece), got %d: %v", len(vs), vs)
+	}
+	whole, _ := vs[0].(map[string]any)
+	if whole["input"] != "secrets/a\tb.txt" {
+		t.Fatalf("whole-token input = %q, want the exact quoted bytes secrets/a\\tb.txt (whitespace inside quotes must not be collapsed)", whole["input"])
+	}
+	piece, _ := vs[1].(map[string]any)
+	if piece["input"] != "secrets/a" {
+		t.Fatalf("inner-piece input = %q, want secrets/a", piece["input"])
+	}
+	for _, item := range vs {
+		v, _ := item.(map[string]any)
+		in, _ := v["input"].(string)
+		if strings.Contains(in, " ") {
+			t.Fatalf("collapsed form %q must never be judged (whitespace inside quotes is not collapsed): %v", in, vs)
+		}
+	}
+}
+
+// ---- judge finding 4: ~/ tokens expand through the user's home directory
+// and are judged as an absolute path (a home inside the repo is judged);
+// an unresolvable home leaves the token unjudged.
+
+func TestGuardPreToolTildeExpansion(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	// HOME inside the repo: ~/secrets/key.pem is the denied file.
+	homeInRepo := append(append([]string{}, env...), "HOME="+repo)
+	r := runPreTool(t, bin, repo, homeInRepo, "cat ~/secrets/key.pem", "--json")
+	if r.exit != 5 {
+		t.Fatalf("~/secrets/key.pem with HOME inside the repo exit = %d, want 5 (a home inside the repo is judged): stdout %q", r.exit, r.stdout)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	vs, _ := data["violations"].([]any)
+	if len(vs) != 1 {
+		t.Fatalf("expected 1 violation, got %d: %v", len(vs), vs)
+	}
+	v, _ := vs[0].(map[string]any)
+	if v["code"] != "deny_path" || v["input"] != "secrets/key.pem" || v["boundary"] != "boundaries.deny_paths[0]" {
+		t.Fatalf("violation wrong: %v", v)
+	}
+
+	// HOME outside the repo: the token is not the repo's boundary, so it is
+	// not judged (allowed), as an absolute outside-repo token is today.
+	r = runPreTool(t, bin, repo, env, "cat ~/secrets/key.pem", "--json")
+	if r.exit != 0 {
+		t.Fatalf("~/secrets/key.pem with HOME outside the repo exit = %d, want 0 (outside the repo is not judged): stdout %q", r.exit, r.stdout)
+	}
+}
+
+// ---- judge finding 5: a command line that cannot be read must never fail
+// open. Over the scanner cap the verdict fails closed: decision deny, exit 5,
+// a code naming the unreadable input.
+
+func TestGuardPreToolUnreadableInputFailsClosed(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	// A line over the documented 1 MiB scanner cap cannot be read.
+	huge := strings.Repeat("a", (1<<20)+1) + " secrets/key.pem"
+
+	r := runPreTool(t, bin, repo, env, huge, "--json")
+	if r.exit != 5 {
+		t.Fatalf("unreadable (over-cap) input exit = %d, want 5 (fail closed; unknown must never look clean): stdout %q", r.exit, r.stdout)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("the fail-closed verdict must still carry a verdict document: %v", doc)
+	}
+	if data["stage"] != "pre-tool" || data["decision"] != "deny" {
+		t.Fatalf("data = %v, want stage pre-tool and decision deny", data)
+	}
+	errObj, _ := doc["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "guard_unreadable_input" {
+		t.Fatalf("error code must name the unreadable input, got: %v", doc["error"])
+	}
+	meta, _ := doc["meta"].(map[string]any)
+	if meta["exit_code"] != float64(5) {
+		t.Fatalf("meta.exit_code = %v, want 5", meta["exit_code"])
+	}
+
+	// Text mode fails closed too.
+	r = runPreTool(t, bin, repo, env, huge)
+	if r.exit != 5 {
+		t.Fatalf("text unreadable input exit = %d, want 5: stdout %q", r.exit, r.stdout)
+	}
+	if !strings.Contains(r.stdout, "deny") {
+		t.Fatalf("text mode must say deny: %q", r.stdout)
+	}
+}
+
+// ---- judge finding 6: the two misses that are not cheap to close are
+// declared, concretely, in data.limits.
+
+func TestGuardPreToolLimitsDeclareOpenMisses(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	r := runPreTool(t, bin, repo, env, "go build ./...", "--json")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d (stdout: %q)", r.exit, r.stdout)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	limits, _ := data["limits"].([]any)
+	joined := ""
+	for _, l := range limits {
+		s, _ := l.(string)
+		joined += s + "\n"
+	}
+	// Case- and normalization-insensitive filesystems: a byte-wise glob
+	// cannot see that ZONE/x and zone/x are one file there.
+	for _, want := range []string{"case-insensitive", "ZONE/x"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("limits must concretely declare the case-insensitive-filesystem miss (%q); got:\n%s", want, joined)
+		}
+	}
+	// Wrapper prefixes on the deny_commands side: the token-prefix rule
+	// matches an entry only at the head of the line.
+	for _, want := range []string{`sh -c "git push"`, "sudo", "xargs", "nice"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("limits must concretely declare the wrapper-prefix miss (%q); got:\n%s", want, joined)
+		}
+	}
+}
