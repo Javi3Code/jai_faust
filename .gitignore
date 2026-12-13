@@ -24,3 +24,6 @@ odd/
 /bench/runs*
 # wrapper build artifact; the command is committed, the binary never is
 /bench/wrapper/wrapper
+
+# macOS metadata
+.DS_Store
