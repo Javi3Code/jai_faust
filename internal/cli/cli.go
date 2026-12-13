@@ -142,6 +142,15 @@ type flags struct {
 	GrantAll     bool     // --all (grant)
 	GrantList    bool     // --list (grant)
 
+	// grant T8/S7 flags (proposal -> disposition split, expiry, provenance)
+	GrantPropose      []string // --propose <cap> (repeatable): write a pending proposal (agent may write; grants nothing)
+	GrantPending      bool     // --pending: list pending proposals (read)
+	GrantFromProposal bool     // --from-proposal: consume the pending proposal for the allowed capability (owner's act)
+	GrantExpiresIn    string   // --expires-in <dur>: stamp expires_at = now + dur on the granted entry
+	GrantedBy         string   // --granted-by <actor>: record the granting actor on the grant entry
+	RequestedBy       string   // --requested-by <actor>: who requested (proposal field)
+	GrantContext      string   // --context <text>: proposing context (proposal field)
+
 	// mcp-only flags (rejected by every other command)
 	McpList  bool // --list (mcp)
 	McpServe bool // --serve
@@ -253,11 +262,24 @@ Suite flags (suite plan|apply|check|lock):
   --require-grants   check: also verify grants; missing grant exits 5, drift exits 2
 
 Grant flags:
-  --list              list grants with status
+  --list              list grants with status (expired grants show status expired)
   --add [--confirm]   present capabilities, --confirm writes or piped YAML must match
   --allow <cap>       grant one capability by id (repeatable)
+                      [--expires-in <dur>] stamps expires_at (a positive duration,
+                      e.g. 720h); [--from-proposal] consumes the agent's pending
+                      proposal for that capability (the owner's disposition)
   --all               grant all capabilities
   --revoke <fp>       revoke a grant by fingerprint (repeatable)
+  --propose <cap>     write a pending grant proposal in the state dir (agent may
+                      write; it grants nothing; repeatable)
+                      [--requested-by <actor>] [--context <text>]
+  --pending           list pending proposals (read-only, --json)
+  --granted-by <actor> record the granting actor on the granted entry
+
+An expired grant (expires_at in the past) is not valid: every consuming
+command exits 5 with error.code grant_expired naming the capability and the
+expiry. Expiry is a static check at consumption time — no daemon, no
+background reaper. A grant without expires_at stays valid indefinitely.
 
 Baseline/check/delta flags:
   --ref <rev>        measure the identity against this commit instead of HEAD
@@ -691,6 +713,61 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				}
 				i++
 				f.GrantAllow = append(f.GrantAllow, args[i])
+			case "--propose":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.GrantPropose = append(f.GrantPropose, args[i])
+			case "--pending":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GrantPending = true
+			case "--from-proposal":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GrantFromProposal = true
+			case "--expires-in":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.GrantExpiresIn = args[i]
+			case "--granted-by":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.GrantedBy = args[i]
+			case "--requested-by":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.RequestedBy = args[i]
+			case "--context":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.GrantContext = args[i]
 			case "--revoke":
 				if !grantCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)

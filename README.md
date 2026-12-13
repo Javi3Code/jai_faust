@@ -54,7 +54,12 @@ The same batch adds the declarative `tools` allowlist and `handoff`
 obligations to the contract — rendered by `show` and the AGENTS.md block,
 never executed — and `show --agents-md --mode pointer`, which names the
 contract and the commands that expand it instead of inlining a copy that can
-rot.
+rot. Grants now carry expiry and provenance (`expires_at`, `granted_by`) and a
+proposal/disposition split: an agent may propose a grant (`grant --propose`,
+listed by `grant --pending`), only the human disposes of it (`grant --allow
+[--expires-in <dur>] [--from-proposal]`); an expired grant is refused at
+every consumption point with exit 5 `grant_expired` — a static check, never a
+daemon — and nothing auto-renews it.
 The S11 batch adds the
 `setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`

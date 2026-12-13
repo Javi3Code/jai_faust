@@ -691,8 +691,15 @@ func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout i
 		// Any other load problem (missing file included) means no grants.
 	}
 
-	if store.IsGranted(checkSet.Fingerprint) {
+	if store.State(checkSet.Fingerprint) == grant.GrantActive {
 		return 0
+	}
+	if store.State(checkSet.Fingerprint) == grant.GrantExpired {
+		// T8/S7: an expired grant is not a missing one — the refusal names the
+		// expiry (static check at consumption time, no daemon).
+		return grantExpiredExit(f, cmdName, []expiredGrantItem{
+			{id: capabilityRef(checkSet), fingerprint: checkSet.Fingerprint, expiresAt: store.Expiry(checkSet.Fingerprint)},
+		}, stdout)
 	}
 
 	grantCommand := "faust grant --allow " + baseline.CheckSetID

@@ -273,8 +273,15 @@ func checksGrantNote(m *manifest.Manifest, repoRoot string) string {
 	// Any load problem — a missing file, a wrong mode, an unparsable file —
 	// means nothing in it is granted; `show` is a read and must not turn that
 	// into a failure of its own.
-	if err := store.Load(); err == nil && store.IsGranted(checkSet.Fingerprint) {
-		return ""
+	if err := store.Load(); err == nil {
+		switch store.State(checkSet.Fingerprint) {
+		case grant.GrantActive:
+			return ""
+		case grant.GrantExpired:
+			// T8/S7: an expired grant is reported as expired, not silently as
+			// "never granted" (static check at read time, no daemon).
+			return fmt.Sprintf("declared checks: grant expired on this machine (%s, expired %s); a human must re-grant", capabilityRef(checkSet), store.Expiry(checkSet.Fingerprint))
+		}
 	}
 	return fmt.Sprintf("declared checks: not granted on this machine (%s); `faust grant --allow %s` grants them", capabilityRef(checkSet), baseline.CheckSetID)
 }

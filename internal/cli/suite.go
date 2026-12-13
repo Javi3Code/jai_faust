@@ -477,12 +477,23 @@ func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
 		return 5
 	}
 
-	// Check each capability: if fingerprint not granted, it's missing.
+	// Check each capability: if fingerprint not granted, it's missing. An
+	// expired grant is not granted (T8/S7): it reports the named grant_expired
+	// refusal instead of being silently missing.
 	var missing []string
+	var expired []expiredGrantItem
 	for _, cap := range caps {
 		if !store.IsGranted(cap.Fingerprint) {
-			missing = append(missing, cap.ID)
+			if store.State(cap.Fingerprint) == grant.GrantExpired {
+				expired = append(expired, expiredGrantItem{id: cap.ID, fingerprint: cap.Fingerprint, expiresAt: store.Expiry(cap.Fingerprint)})
+			} else {
+				missing = append(missing, cap.ID)
+			}
 		}
+	}
+
+	if len(expired) > 0 {
+		return grantExpiredExit(f, "suite check", expired, stdout)
 	}
 
 	if len(missing) > 0 {
