@@ -121,7 +121,7 @@ written only by an explicit human-run command.
 | `services` | []object | no | Long-running processes the project depends on. See 3.3. |
 | `boundaries` | object | no | `deny_paths` (repo-relative globs), `deny_commands` (command-token prefixes), `deny_classes` (documented boundary class ids, T5) and `protected_paths` (protected/generated paths, T5). Each `deny_paths`/`deny_commands`/`protected_paths` entry is a bare string (the pattern) or an object `{pattern, why}`: `why` is optional pure documentation — rendered by `faust show` and carried in guard verdict reasons, never changing matching. Judged by `faust guard` (advisory; see below), including the `--stage pre-tool` lexical gate that judges both sides for one command line, and by `faust diff check`, which judges the working-tree diff against `deny_paths`, `deny_classes` and `protected_paths` plus lifecycle script keys (3.2). |
 | `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `permissions`, `model`. See 3.3. |
-| `context` | object | no | `links` ([]object `{title, url}`) and `docs` ([]string, repo-relative paths) that an agent should read first. |
+| `context` | object | no | `links` ([]object `{title, url}`) and `docs` ([]string, repo-relative paths) that an agent should read first, plus optional `tasks` route declarations (3.3) that `faust show --task` renders per task. |
 | `setup` | object | no | Dependencies, environment expectations, and validation commands that `faust up` runs after services are ready only behind a grant of the resolved command set (`setup/validation`, 5.1; exit 5 without it, 3.3). A failing validation command exits 4 (`external_failure`); the declared commands are surfaced in the `up` envelope as `data.setup_commands`. |
 | `verification` | object | no | Lightweight state-check commands (3.3). Surfaced declaratively by `faust suite check` in `data.verification`; every read stays execution-free (invariant 9), and the only commands that execute them are `faust baseline` / `faust delta`, behind a grant of the resolved check set (5.1). |
 | `registry_signature` | string | no | Optional integrity attestation, `sha256:<64 lowercase hex>`, over the canonical form of this manifest (3.3). Verified fail-closed at parse time by every manifest reader. |
@@ -407,6 +407,32 @@ commands return status 0 without performing the requested action).
 **`context`** — `links[]` `{title, url}` where `url` must be `http://`, `https://`
 or `file://`; `docs[]` repo-relative paths.
 
+**`context.tasks`** (T6) — route declarations for `faust show --task <s>`:
+the agent's window is its scarcest resource, so the read surface can return a
+small task-relevant slice instead of the whole contract. Each entry is an
+object `{id, triggers, sections, budget_tokens?}`:
+
+| Field | Type | Req | Default | Meaning |
+|---|---|---|---|---|
+| `id` | string | yes | — | Stable route id, unique within the section (`task_id_dup`). |
+| `triggers` | []string | yes | — | Lowercase substrings matched against the task string (both sides lowercased at match time); at least one, none empty. |
+| `sections` | []string | yes | — | Contract sections the route renders, in order: `commands`, `commands.<key>` (a declared command key), `services`, `boundaries`, `tooling`, `context`, `environment`. An unknown section is `unknown_section` (exit 2, fail-closed at decode). |
+| `budget_tokens` | integer | no | 2000 | Measured budget in approximate tokens; floor 100 (`invalid_budget_tokens` below it). |
+
+`show --task <s>` selects the route with the most trigger hits, ties broken by
+declaration order, renders ONLY the declared sections as compact text (one
+line per entry, no header), and measures the output. `--json` carries the
+measurement in `data`: `task`, `route`, `sections`, `tokens_estimate`,
+`budget_tokens`, `over_budget`, `truncated`, `content`. The token estimate is
+a documented deterministic approximation — one token per four characters
+(runes) — never a dependency. A slice over the budget is truncated at the
+budget (at a line boundary when there is one) and reported (`truncated:
+true`), never silently. A task string matching no route falls back to the
+documented default — the same content as plain `show`, clearly marked
+`route: none`, under the default budget — deterministically and
+non-interactively. A manifest without a `context.tasks` section behaves
+byte-identically everywhere, including plain `show`.
+
 **`setup`** — dependencies, environment expectations, and deterministic
 validation commands.
 
@@ -523,6 +549,9 @@ after decoding, and each is reported with a stable error code:
 | `mcp_transport_fields` | `stdio` without `command`, or `http` without `url`, or `url` on a `stdio` entry. |
 | `containment_violation` | A `skills`/`subagents`/`context.docs` path is absolute, is a symlink resolving outside the repo, or does not exist. |
 | `unknown_field` | Strict decode rejects unknown keys at every level. A typo must not silently drop a boundary. |
+| `unknown_section` | A `context.tasks` `sections` entry is not a declared contract section (`commands`, `commands.<key>`, `services`, `boundaries`, `tooling`, `context`, `environment`). Reported at decode time, so every manifest reader exits 2 (T6). |
+| `task_id_dup` | Two `context.tasks` entries share an `id` (T6). |
+| `invalid_budget_tokens` | A `context.tasks` `budget_tokens` is below the documented floor of 100 (T6). |
 | `symlinked_manifest` | `faust.yml` is a symlink. The manifest must be a regular file inside the repo. |
 | `unsupported_version` | `version` is not `1`. |
 
@@ -729,7 +758,7 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust validate [path]` | read | `--strict`, `--json` | Read-only. Repeat = identical output. |
 | `faust schema` | read | `--json` (mandatory) | Read-only. Emits, from the binary itself and offline, with no process spawn and no network call: the command tree with flags, the exit-code registry, the stable error-code registry, and the JSON Schema (draft 2020-12) of `faust.yml`. Repeated invocation is byte-identical. It reads no manifest and needs no repository. `schema` without `--json` exits 1 (usage). Purpose: an agent learns the contract without reading this document. |
 | `faust ls` | read | `--json`, `--all`, `--stale`, `--short` | Read-only. |
-| `faust show [short]` | read | `--json`, `--field <path>`, `--section <name>`, `--agents-md` | Read-only. No argument = current manifest. `--agents-md` and `--json` are mutually exclusive (together exit 1, usage); see 4.3.1. |
+| `faust show [short]` | read | `--json`, `--field <path>`, `--section <name>`, `--agents-md`, `--task <string>` | Read-only. No argument = current manifest. `--agents-md` and `--json` are mutually exclusive (together exit 1, usage); see 4.3.1. `--task <s>` renders only the contract sections `context.tasks` routes to tasks like `<s>` (most trigger hits, ties by declaration order), as compact text measured against the route's token budget (default 2000, floor 100); `--json` carries `task`, `route`, `sections`, `tokens_estimate`, `budget_tokens`, `over_budget`, `truncated`, `content` in `data`; over-budget slices are truncated at the budget and reported, never silently; a task matching no route falls back to the full render marked `route: none` (3.3). `--task` and `--agents-md` are mutually exclusive (exit 1, usage). Deterministic: same manifest + same task, same bytes; nothing executed, nothing written. |
 | `faust init` | write | `--name`, `--short`, `--purpose`, `--path`, `--stack`, `--pack <lang>`, `--print`, `--force`, `--json`, `--dry-run`, `--agents-md` | Re-running with identical inputs produces a byte-identical file (stable key order, no timestamps). Existing valid manifest without `--force`: no write, exit 0. `--agents-md` installs the AGENTS.md block (4.3.1): atomic, idempotent, `--dry-run` prints the block and writes nothing. `--pack <lang>` (`go`, `python`, `node`, `rust`) scaffolds the language pack's stack token and build/test commands: the pack's marker file(s) must exist in the repo root (any one is sufficient: `go.mod`; `pyproject.toml`/`requirements.txt`/`setup.py`; `package.json`; `Cargo.toml`), else exit 2 `config_invalid` with nothing written; an unknown pack is exit 1 `usage`; `--pack go` in a Go repo is byte-identical to auto-detection. |
 | `faust add <section> ...` | write | `--json`, `--dry-run` | Adding an entry identical to an existing one is a no-op: `changed:false`, exit 0. |
 | `faust edit <key> --set k=v` / `--unset k` | write | `--json`, `--force`, `--dry-run` | Setting a key to its current value is a no-op; `--unset` of an absent key is `not_found` (exit 3) and writes nothing. |

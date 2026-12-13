@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Javi3Code/faust/internal/baseline"
 	"github.com/Javi3Code/faust/internal/grant"
@@ -137,6 +138,14 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	m := res.Manifest
+	// T6 (S4): --task renders the task-routed slice instead of the whole
+	// contract — the agent's window is its scarcest resource. It is a pure
+	// function of the manifest and the task string: no machine-state note,
+	// no spawn, no write, deterministic (same manifest + same task, same
+	// bytes).
+	if f.HasTask {
+		return runShowTask(f, m, res, stdout)
+	}
 	// S27.2: the refusal is declared where the agent reads. One factual line,
 	// only when the manifest declares checks and this machine has not granted
 	// the resolved check set; empty otherwise, so a granted machine and a
@@ -545,6 +554,220 @@ func readinessDetail(r manifest.Readiness) string {
 		return fmt.Sprintf("log %s (%s)", r.Log.Pattern, stream)
 	}
 	return "unknown"
+}
+
+// ── task-routed context (T6, S4) ─────────────────────────────────────────
+//
+// show --task <s> selects the context.tasks route the task string matches
+// (most trigger hits, ties by declaration order, manifest.SelectTaskRoute)
+// and renders ONLY the declared sections as compact text, measured against
+// the route's budget. No match falls back to the documented default — the
+// same content as plain show, clearly marked route: none, under the default
+// budget — deterministically and non-interactively: exit 3 would treat a
+// task string as an entity lookup, but a task is a routing query, and the
+// agent's window must always receive something useful. Pure read: nothing is
+// executed, nothing is written, and the output is a function of the manifest
+// and the task string alone.
+
+// showTaskData is the measurement carried in the faust/v1 envelope: what was
+// asked, which route answered, which sections it rendered, and the cost of
+// the call, so an agent can see what the slice cost before reading it.
+type showTaskData struct {
+	Task           string   `json:"task"`
+	Route          string   `json:"route"`
+	Sections       []string `json:"sections"`
+	TokensEstimate int      `json:"tokens_estimate"`
+	BudgetTokens   int      `json:"budget_tokens"`
+	OverBudget     bool     `json:"over_budget"`
+	Truncated      bool     `json:"truncated"`
+	Content        string   `json:"content"`
+}
+
+func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.Writer) int {
+	var route *manifest.ContextTask
+	if m.Context != nil {
+		route = manifest.SelectTaskRoute(m.Context.Tasks, f.Task)
+	}
+	routeID := "none"
+	sections := []string{}
+	budget := manifest.ContextTaskBudgetDefault
+	var content string
+	if route != nil {
+		routeID = route.ID
+		sections = append(sections, route.Sections...)
+		if route.BudgetTokens != nil {
+			budget = *route.BudgetTokens
+		}
+		content = renderTaskSections(m, route.Sections)
+	} else {
+		// No match: the documented default — the same content as plain show.
+		content = plainShowBody(m)
+	}
+	// The estimate is the cost of the whole slice the route wants to return,
+	// measured before truncation; over_budget and truncated follow it.
+	estimate := estimateTokens(content)
+	over := estimate > budget
+	truncated := false
+	if over {
+		content = truncateToBudget(content, budget)
+		truncated = true
+	}
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema:  "faust/v1",
+			Command: "show",
+			OK:      true,
+			Data: showTaskData{
+				Task:           f.Task,
+				Route:          routeID,
+				Sections:       sections,
+				TokensEstimate: estimate,
+				BudgetTokens:   budget,
+				OverBudget:     over,
+				Truncated:      truncated,
+				Content:        content,
+			},
+			Warnings: nonNil(res.Warnings),
+			Error:    nil,
+			Meta:     Meta{ExitCode: 0},
+			Next:     []NextEntry{},
+		})
+		return 0
+	}
+	fmt.Fprintf(stdout, "route: %s\n", routeID)
+	fmt.Fprint(stdout, content)
+	if truncated {
+		fmt.Fprintf(stdout, "[truncated: slice exceeded the %d-token budget]\n", budget)
+	}
+	for _, wmsg := range res.Warnings {
+		fmt.Fprintf(stdout, "warning: %s\n", wmsg)
+	}
+	return 0
+}
+
+// plainShowBody renders the same body plain show renders — header plus every
+// declared section — without the machine-state note or the warnings tail, so
+// the no-match fallback stays a pure function of the manifest.
+func plainShowBody(m *manifest.Manifest) string {
+	var b strings.Builder
+	renderShowText(m, nil, "", &b)
+	return b.String()
+}
+
+// renderTaskSections renders only the declared sections as compact text, in
+// declaration order: one line per entry, no header, no why documentation, no
+// glob expansion — the slice is the cheap pointer; the full contract stays
+// one command away (plain show).
+func renderTaskSections(m *manifest.Manifest, sections []string) string {
+	var b strings.Builder
+	for _, sec := range sections {
+		renderTaskSection(&b, m, sec)
+	}
+	return b.String()
+}
+
+func renderTaskSection(b *strings.Builder, m *manifest.Manifest, sec string) {
+	switch {
+	case sec == "commands" || strings.HasPrefix(sec, "commands."):
+		keys := sortedKeys(m.Commands)
+		if key, ok := strings.CutPrefix(sec, "commands."); ok && key != "" {
+			// Existence was validated at decode (unknown_section).
+			keys = []string{key}
+		}
+		for _, k := range keys {
+			c := m.Commands[k]
+			if c == nil {
+				continue
+			}
+			fmt.Fprintf(b, "commands.%s: %s\n", k, commandString(c))
+		}
+	case sec == "services":
+		for _, s := range m.Services {
+			fmt.Fprintf(b, "services.%s: %s (ready: %s)\n", s.Name, s.Cmd, readinessDetail(s.Readiness))
+		}
+	case sec == "boundaries":
+		if bd := m.Boundaries; bd != nil {
+			renderListLine(b, "boundaries.deny_paths", bd.DenyPaths)
+			renderListLine(b, "boundaries.deny_commands", bd.DenyCommands)
+			renderListLine(b, "boundaries.deny_classes", bd.DenyClasses)
+			renderListLine(b, "boundaries.protected_paths", bd.ProtectedPaths)
+		}
+	case sec == "tooling":
+		if t := m.Tooling; t != nil {
+			renderListLine(b, "tooling.skills", t.Skills)
+			for _, s := range t.MCP {
+				fmt.Fprintf(b, "tooling.mcp: %s (%s)\n", s.Name, s.Transport)
+			}
+			for _, sa := range t.Subagents {
+				fmt.Fprintf(b, "tooling.subagents: %s (%s)\n", sa.Name, sa.Path)
+			}
+			if t.Permissions != nil {
+				renderListLine(b, "tooling.permissions.allow", t.Permissions.Allow)
+				renderListLine(b, "tooling.permissions.deny", t.Permissions.Deny)
+			}
+			if t.Model != nil && t.Model.Hint != "" {
+				fmt.Fprintf(b, "tooling.model: %s\n", t.Model.Hint)
+			}
+		}
+	case sec == "context":
+		if ctx := m.Context; ctx != nil {
+			renderListLine(b, "context.docs", ctx.Docs)
+			for _, l := range ctx.Links {
+				fmt.Fprintf(b, "context.links: %s (%s)\n", l.Title, l.URL)
+			}
+		}
+	case sec == "environment":
+		if s := m.Setup; s != nil {
+			var deps []string
+			if s.Dependencies.Language != "" {
+				deps = append(deps, s.Dependencies.Language)
+			}
+			if s.Dependencies.Version != "" {
+				deps = append(deps, s.Dependencies.Version)
+			}
+			if len(deps) > 0 {
+				line := strings.Join(deps, " ")
+				if s.Dependencies.PackageManager != "" {
+					line += " (" + s.Dependencies.PackageManager + ")"
+				}
+				fmt.Fprintf(b, "environment.dependencies: %s\n", line)
+			}
+			for _, e := range s.Environment {
+				fmt.Fprintf(b, "environment: %s\n", e)
+			}
+		}
+	}
+}
+
+func renderListLine(b *strings.Builder, label string, items []string) {
+	if len(items) > 0 {
+		fmt.Fprintf(b, "%s: %s\n", label, strings.Join(items, ", "))
+	}
+}
+
+// estimateTokens approximates a token count as one token per four characters
+// (runes): deterministic, dependency-free and stable across faust versions —
+// the documented approximation the budget is measured against (SPEC §3.3).
+func estimateTokens(s string) int {
+	return (utf8.RuneCountInString(s) + 3) / 4
+}
+
+// truncateToBudget cuts s to the documented budget (one token per four
+// characters), at the last line boundary within the budget when there is one,
+// so the slice never ends mid-line and never exceeds the budget.
+func truncateToBudget(s string, budget int) string {
+	runes := []rune(s)
+	if len(runes) <= budget*4 {
+		return s
+	}
+	cut := budget * 4
+	for cut > 0 && runes[cut-1] != '\n' {
+		cut--
+	}
+	if cut == 0 {
+		return string(runes[:budget*4])
+	}
+	return string(runes[:cut])
 }
 
 // agentsMD markers delimit the faust delivery block inside AGENTS.md

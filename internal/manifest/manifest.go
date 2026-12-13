@@ -209,8 +209,28 @@ type Model struct {
 }
 
 type Context struct {
-	Links []Link   `yaml:"links,omitempty"`
-	Docs  []string `yaml:"docs,omitempty"`
+	Links []Link        `yaml:"links,omitempty"`
+	Docs  []string      `yaml:"docs,omitempty"`
+	// Tasks is the additive T6 routing surface: each entry maps task triggers
+	// to the contract sections `faust show --task` must render for them, under
+	// a measured token budget. Optional: a context without tasks behaves
+	// byte-identically everywhere.
+	Tasks []ContextTask `yaml:"tasks,omitempty"`
+}
+
+// ContextTask is one routing declaration of context.tasks (T6, S4): the
+// agent's window is its scarcest resource, so the read surface can return a
+// small task-relevant slice instead of the whole contract. Triggers are
+// lowercase substrings matched against the task string (both sides lowercased
+// at match time); sections name contract sections validated at decode time
+// (an unknown section is unknown_section, exit 2, fail-closed); BudgetTokens
+// is the measured budget — nil means ContextTaskBudgetDefault, and any
+// declared value must respect ContextTaskBudgetFloor.
+type ContextTask struct {
+	ID           string   `yaml:"id"`
+	Triggers     []string `yaml:"triggers"`
+	Sections     []string `yaml:"sections"`
+	BudgetTokens *int     `yaml:"budget_tokens,omitempty"`
 }
 
 type Link struct {
@@ -367,6 +387,15 @@ func Parse(data []byte) (*Manifest, []Issue) {
 			})
 		}
 		m.Commands[key] = cmd
+	}
+
+	// ── context.tasks validation (T6) ────────────────────────────────────
+	// Routing declarations fail closed at decode time: an unknown section,
+	// a duplicate id, a missing trigger or a budget under the floor are
+	// reported as Issues like the rest of Parse, so every manifest reader
+	// (validate, show, guard, …) exits 2 on them.
+	if m.Context != nil && len(m.Context.Tasks) > 0 {
+		issues = append(issues, validateContextTasks(m)...)
 	}
 
 	// ── registry_signature verification (T43/S11) ────────────────────────

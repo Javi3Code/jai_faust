@@ -1,6 +1,8 @@
 package schema
 
 import (
+	"fmt"
+
 	"github.com/Javi3Code/faust/internal/manifest"
 )
 
@@ -258,6 +260,42 @@ func manifestSchema() map[string]any {
 			"docs": map[string]any{
 				"type":  "array",
 				"items": map[string]any{"type": "string", "description": "Repo-relative paths an agent should read first (containment_violation, §3.5)."},
+			},
+			// tasks: the additive T6 routing surface. The section vocabulary
+			// and the budget rules are validate rules a JSON Schema cannot
+			// express (SPEC §3.5), named in the descriptions like the rest of
+			// the document: unknown_section, task_id_dup, invalid_budget_tokens.
+			"tasks": map[string]any{
+				"type":        "array",
+				"description": "Route declarations for `faust show --task <s>` (T6/S4): each entry maps task triggers (lowercase substrings matched against the task string) to the contract sections it renders, under a measured token budget. Optional: a context without tasks behaves byte-identically everywhere.",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"id", "triggers", "sections"},
+					"properties": map[string]any{
+						"id": map[string]any{
+							"type":        "string",
+							"description": "Stable route id, unique within the section (task_id_dup).",
+						},
+						"triggers": map[string]any{
+							"type":        "array",
+							"minItems":    1,
+							"items":       map[string]any{"type": "string", "minLength": 1},
+							"description": "Lowercase substrings matched against the task string (both sides lowercased at match time); at least one, none empty.",
+						},
+						"sections": map[string]any{
+							"type":     "array",
+							"minItems": 1,
+							"items":    map[string]any{"type": "string"},
+							"description": "Contract sections the route renders, in order: commands, commands.<key> (a declared command key), services, boundaries, tooling, context, environment. An unknown section is unknown_section (exit 2, fail-closed at decode).",
+						},
+						"budget_tokens": map[string]any{
+							"type":        "integer",
+							"minimum":     float64(manifest.ContextTaskBudgetFloor),
+							"description": fmt.Sprintf("Measured budget in approximate tokens (one token per four characters); defaults to %d, floor %d (invalid_budget_tokens below it). A slice over the budget is truncated and reported (truncated:true), never silent.", manifest.ContextTaskBudgetDefault, manifest.ContextTaskBudgetFloor),
+						},
+					},
+				},
 			},
 		},
 	}

@@ -79,6 +79,10 @@ type flags struct {
 	Index    string
 	State    string
 
+	// show-only flag (rejected by every other command, SPEC §4.3)
+	Task    string // --task <s>: render the contract slice context.tasks routes to the task
+	HasTask bool
+
 	// scan-only flags (rejected by every other command, SPEC §4.3)
 	ScanRoots []string
 	ScanDepth int
@@ -210,6 +214,9 @@ Add/edit/rm flags:
   --yes              rm: required to remove a whole section
   --if-exists        rm: exit 0 with no write when the key is absent
 
+Show flags:
+  --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget; a task matching no route falls back to the full render, marked route: none (read-only)
+
 Scan flags:
   --root <dir>       workspace root to scan (repeatable; default: configured roots, then $HOME)
   --depth <n>        directory levels below each root to descend (default 3, minimum 1)
@@ -329,6 +336,9 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		if f.AgentsMD && f.JSON {
 			return usageError(prog, f, "flags --agents-md and --json are mutually exclusive", cmdName, stdout, stderr)
 		}
+		if f.AgentsMD && f.HasTask {
+			return usageError(prog, f, "flags --agents-md and --task are mutually exclusive", cmdName, stdout, stderr)
+		}
 		return runShow(f, positional[1:], stdout, stderr)
 	case "init":
 		if len(positional) > 1 {
@@ -386,7 +396,7 @@ var valueFlagNames = map[string]bool{
 	"--root": true, "--depth": true, "--set": true, "--unset": true,
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
 	"--stage": true, "--lock": true, "--allow": true, "--revoke": true,
-	"--hook": true, "--ref": true, "--only": true,
+	"--hook": true, "--ref": true, "--only": true, "--task": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -461,6 +471,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	baselineCmd := cmdName == "baseline"
 	checkCmd := cmdName == "check"
 	deltaCmd := cmdName == "delta"
+	showCmd := cmdName == "show"
 	suiteSub := suiteSubcommand(args)
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
@@ -619,6 +630,16 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				f.Verbose = true
 			case "--agents-md":
 				f.AgentsMD = true
+			case "--task":
+				if !showCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.Task = args[i]
+				f.HasTask = true
 			case "--strict":
 				f.Strict = true
 			case "--root":

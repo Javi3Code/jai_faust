@@ -45,7 +45,12 @@ working-tree diff — tracked modifications plus untracked paths — judged agai
 `deny_paths`, the declarative `deny_classes` boundary classes (git hooks, CI
 workflows, lifecycle scripts, shell startup, agent config),
 `protected_paths`, and lifecycle script keys read statically from changed
-`package.json`/`deno.json`, never executed). The S11 batch adds the
+`package.json`/`deno.json`, never executed). The same batch adds
+`show --task <s>`: the `context.tasks` routes map a task string to the
+contract sections it needs, rendered as a compact slice measured against a
+token budget (over-budget slices are truncated and say so, never silently; a
+task matching no route falls back to the full render, marked `route: none`).
+The S11 batch adds the
 `setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`
 output-liveness gate. No release yet.
