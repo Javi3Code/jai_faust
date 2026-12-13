@@ -62,11 +62,13 @@ package guard
 // Declared limits (the tier is lexical, like the boundaries — none of these
 // is vague hedging, each names a concrete class of miss):
 //
-//   - the command head must be `git` or `rm` as the FIRST token; wrapper
-//     prefixes (sh -c, sudo, env, xargs, nice) and reordered flags
-//     (`git --no-pager push --force`) are invisible until the T4 lexical
-//     normalization lands — the same limit the deny_commands prefix rule
-//     already declares in PreToolLimits;
+//   - the command head must be `git` or `rm` as the FIRST token; reordered
+//     flags (`git --no-pager push --force`) are invisible — the same honest
+//     lexical limit the deny_commands prefix rule carries. Wrapper prefixes
+//     are handled by the T4 pre-tool normalization (unwrapped one level;
+//     sudo/xargs refused with a named rule), and the tier check runs on
+//     every judged line — carrier, segment and unwrapped inner — so a
+//     wrapper cannot hide a tier command from the tier;
 //   - $VAR, command substitution and shell-expanded globs are not expanded,
 //     so a path built at runtime (`rm -rf $HOME`) is invisible;
 //   - the trust surfaces are the canonical default locations

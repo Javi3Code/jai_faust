@@ -157,6 +157,16 @@ func CheckPaths(paths []string, denyPaths []Rule) []Violation {
 // manifest content can allow a tier command. The tier check reads no manifest
 // beyond what this verdict path already loaded.
 //
+// The line is then judged through the T4 lexical normalization (pretool.go):
+// chaining split (strictest wins — every segment is judged, deny if ANY
+// segment denies), wrapper unwrap (depth 1: env/nice/time/exec/command and
+// one level of sh -c/bash -lc, both carrier and inner line judged), named
+// fail-closed refusals for the constructs the code cannot judge lexically
+// (unjudgeable_*), and redirect classification (> file targets are WRITEs of
+// that path; /dev/null and fd duplications are harmless). The tier fires on
+// every judged line — carrier, segment and unwrapped inner — before that
+// line's boundaries, so no wrapper, chain or carrier hides a tier command.
+//
 // repoRoot is the repository the gate guards: relative tokens are judged
 // as repo-relative paths, and absolute tokens are judged only when they
 // fall inside repoRoot (outside the repo is not the repo's boundary).
@@ -164,9 +174,7 @@ func CheckCommandLine(cmdline string, denyCommands, denyPaths []Rule, repoRoot s
 	if tv := CheckAlwaysBlockedCommand(cmdline, repoRoot); len(tv) > 0 {
 		return tv
 	}
-	violations := CheckCommands(cmdline, denyCommands)
-	violations = append(violations, CheckPaths(CommandLinePaths(cmdline, repoRoot), denyPaths)...)
-	return violations
+	return judgePreToolLine(cmdline, denyCommands, denyPaths, repoRoot, 0)
 }
 
 // CommandLinePaths extracts the lexical path tokens a command line names
@@ -203,9 +211,16 @@ func CheckCommandLine(cmdline string, denyCommands, denyPaths []Rule, repoRoot s
 //     then reduced to its repo-relative form; a token outside the repo is
 //     not judged (it is not the repo's boundary).
 //
-// Declared limits (S50): this is not a shell parser. Redirections, pipes
-// and ; are not interpreted; $VAR, command substitution and shell-expanded
-// globs mean paths built at runtime are invisible to the gate; backslash
+// Redirect classification (T4): a redirection operator token ([fd][&]> or
+// [fd][&]>>, e.g. >, >>, 2>, &>, 1>>) is not a path. Its target — attached
+// (>file) or the following token (> file) — is a WRITE of that path and is
+// judged exactly like any path token the line names; /dev/null and fd
+// duplications (2>&1, >&2) are harmless and produce no path.
+//
+// Declared limits (S50/T4): this is not a shell parser. $VAR, command
+// substitution and process substitution are REFUSED with a named rule (they
+// are no longer silent misses), but shell-expanded globs are not expanded:
+// paths built at runtime by globbing are invisible to the gate; backslash
 // escapes are not interpreted (an escaped space or character splits a path
 // into tokens the gate cannot rejoin); and a quote that never closes is
 // taken literally. Every entry names a concrete class of miss — none is
@@ -213,29 +228,73 @@ func CheckCommandLine(cmdline string, denyCommands, denyPaths []Rule, repoRoot s
 func CommandLinePaths(cmdline, repoRoot string) []string {
 	tokens := tokenizeCommandLine(cmdline)
 	var paths []string
-	for _, tok := range tokens {
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
 		if strings.HasPrefix(tok.raw, "-") {
 			continue
 		}
-		t := unquoteToken(tok.raw)
-		t = strings.TrimPrefix(t, "./")
-		if t == "" {
+		if target, hasTarget, isRedirect := redirectTarget(tok.raw); isRedirect {
+			if !hasTarget {
+				// Detached operator (> file): the target is the next token.
+				if i+1 >= len(tokens) {
+					continue
+				}
+				i++
+				tgt := tokens[i]
+				if harmlessRedirectTarget(unquoteToken(tgt.raw)) {
+					continue
+				}
+				// A `> file` / `>> file` target is a WRITE of that path:
+				// judged exactly like any path token the line names.
+				paths = append(paths, judgePathToken(tgt, repoRoot)...)
+				continue
+			}
+			if harmlessRedirectTarget(target) {
+				continue
+			}
+			// An attached target (>file) is not a standalone token: judge
+			// it as the write path it is.
+			paths = append(paths, judgeRawPath(target, strings.ContainsAny(unquoteToken(target), " \t\n"), repoRoot)...)
 			continue
 		}
-		// Rule 2: a quoted token containing whitespace is judged as both the
-		// whole token and its inner whitespace-separated pieces.
-		candidates := []string{t}
-		if tok.quotedSpace {
-			candidates = append(candidates, strings.Fields(t)...)
+		paths = append(paths, judgePathToken(tok, repoRoot)...)
+	}
+	return paths
+}
+
+// judgePathToken judges one command-line token as a path token: the rules
+// documented on CommandLinePaths (unquote run by run, strip a leading ./,
+// a quoted token containing whitespace is judged as BOTH the whole token and
+// its inner whitespace-separated pieces). A `-`-prefixed token is not a path.
+func judgePathToken(tok token, repoRoot string) []string {
+	if strings.HasPrefix(tok.raw, "-") {
+		return nil
+	}
+	return judgeRawPath(tok.raw, tok.quotedSpace, repoRoot)
+}
+
+// judgeRawPath judges one path string (a command-line token or an attached
+// redirect target): the quoted runs are unquoted run by run, a leading `./`
+// is stripped, a quoted string containing whitespace is judged as BOTH the
+// whole string and its inner whitespace-separated pieces, and every candidate
+// is reduced through judgeToken (home expansion, lexical cleaning, symlink
+// resolution, inside-repo check).
+func judgeRawPath(raw string, quotedSpace bool, repoRoot string) []string {
+	t := unquoteToken(raw)
+	t = strings.TrimPrefix(t, "./")
+	if t == "" {
+		return nil
+	}
+	candidates := []string{t}
+	if quotedSpace {
+		candidates = append(candidates, strings.Fields(t)...)
+	}
+	var paths []string
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
 		}
-		for _, cand := range candidates {
-			if cand == "" {
-				continue
-			}
-			rel, ok := judgeToken(cand, repoRoot)
-			if !ok {
-				continue
-			}
+		if rel, ok := judgeToken(cand, repoRoot); ok {
 			paths = append(paths, rel)
 		}
 	}
@@ -424,21 +483,24 @@ func resolveExistingPath(p string) string {
 }
 
 // PreToolLimits returns the limits the pre-tool verdict declares in its
-// `limits` field (S50/S51). Every entry states only what is still true
-// after the `..` cleaning, symlink-alias and quoted-run fixes — no entry
-// describes a miss that has been closed — and none is vague hedging: each
-// names a concrete class of miss. The gate is lexical, it is not a sandbox,
-// it is not a shell parser, and faust never wraps, spawns or kills the
-// process — it serves the verdict and the harness decides.
+// `limits` field (S50/S51, updated by T4). Every entry states only what is
+// still true after the T4 normalization — wrappers are unwrapped one level,
+// chaining is split (strictest wins), redirections are classified, and the
+// unjudgeable constructs are refused with a named rule instead of degrading
+// to a silent miss — and none is vague hedging: each names a concrete class
+// of miss that is STILL open. The gate is lexical, it is not a sandbox, it
+// is not a shell parser, and faust never wraps, spawns or kills the process —
+// it serves the verdict and the harness decides.
 func PreToolLimits() []string {
 	return []string{
 		"lexical gate, not a sandbox: faust judges the tokens the command line names and nothing else",
-		"no shell parsing: redirection, pipes and ; are not interpreted",
-		"$VAR, command substitution and shell-expanded globs are not expanded: paths built at runtime are invisible to the gate",
+		"not a shell parser: nothing is executed and nothing is expanded — constructs faust cannot judge lexically are refused with a named rule (unjudgeable_*) and never allowed (fail-closed)",
+		"variable expansion ($VAR, ${VAR}), command substitution $(...) and backticks are refused with a named rule, so a path built from a variable or a substitution is refused, not judged",
+		"shell-expanded globs are not expanded: a path built at runtime by globbing (ls sec*ets/key.pem) is invisible to the gate",
 		"backslash escapes are not interpreted: a path with an escaped space (secrets/a\\ b.txt) or escaped character splits into tokens the gate cannot rejoin",
 		"a quote that never closes is taken literally: the path it opens is not seen",
 		"case-insensitive or normalization-insensitive filesystems are invisible: the glob matches bytes, so it cannot see that ZONE/x and zone/x are one file there — a denied zone/** does not judge `cat ZONE/x` on such a filesystem",
-		"wrapper prefixes on the deny_commands side are not seen: the token-prefix rule matches an entry only at the head of the line, so sh -c \"git push\", sudo git push, env git push, xargs git push and nice git push do not match a `git push` entry",
+		"wrapper prefixes are unwrapped one level and judged (env, env VAR=x, nice, time, exec, command, and one level of sh -c/bash -lc — an inner sh -c is not unwrapped again); sudo and xargs are refused with a named rule; but reordered flags remain invisible: git --no-pager push --force does not match a `git push --force` entry",
 		"command lines the reader cannot read (over the 1 MiB limit or a read error) fail closed: the verdict is decision deny and exit 5 — unknown never looks clean",
 		"faust serves the verdict only: it never wraps, spawns or kills the process — the harness that wires the gate decides",
 		"no flag-based escape: only the committed manifest (or not declaring the boundary) changes the verdict",

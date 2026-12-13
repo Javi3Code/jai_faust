@@ -287,8 +287,12 @@ func TestGuardPreToolQuotedShellCommandDenies(t *testing.T) {
 	repo := fixtureRepo(t, quotedTokenManifest)
 	env := runtimeEnv(t)
 
-	// A denied path hidden inside a quoted carrier command must be denied
-	// through the inner pieces (no other interpretation).
+	// A denied path hidden inside a quoted carrier command must be denied.
+	// T4 unwraps `sh -c "…"` one level and judges BOTH lines: the carrier
+	// line (whose quoted token is judged as the whole token and its inner
+	// pieces, as before) and the unwrapped inner line. Each denying line
+	// carries its violation, so the hidden path denies twice — once per
+	// judged line (strictest-wins: deny if ANY line denies).
 	r := runPreTool(t, bin, repo, env, `sh -c "cat secrets/x"`, "--json")
 	if r.exit != 5 {
 		t.Fatalf("pre-tool sh -c quoted carrier exit = %d, want 5: stdout %q", r.exit, r.stdout)
@@ -296,12 +300,14 @@ func TestGuardPreToolQuotedShellCommandDenies(t *testing.T) {
 	doc := preToolJSON(t, r)
 	data, _ := doc["data"].(map[string]any)
 	vs, _ := data["violations"].([]any)
-	if len(vs) != 1 {
-		t.Fatalf("expected exactly 1 violation (the inner piece secrets/x), got %d: %v", len(vs), vs)
+	if len(vs) != 2 {
+		t.Fatalf("expected 2 violations (the carrier line and the unwrapped inner line, each seeing secrets/x), got %d: %v", len(vs), vs)
 	}
-	v, _ := vs[0].(map[string]any)
-	if v["code"] != "deny_path" || v["input"] != "secrets/x" || v["boundary"] != "boundaries.deny_paths[0]" {
-		t.Fatalf("violation wrong: %v", v)
+	for _, item := range vs {
+		v, _ := item.(map[string]any)
+		if v["code"] != "deny_path" || v["input"] != "secrets/x" || v["boundary"] != "boundaries.deny_paths[0]" {
+			t.Fatalf("violation wrong: %v", v)
+		}
 	}
 }
 
@@ -533,16 +539,20 @@ func TestGuardPreToolTokenRules(t *testing.T) {
 		cmdline   string
 		wantDeny  bool
 		wantInput string // for deny cases: the judged repo-relative path
+		wantRule  string // for refusal cases: the named unjudgeable rule
 	}{
-		{"quoted token", `"secrets/key.pem"`, true, "secrets/key.pem"},
-		{"dot-slash prefix", "./secrets/key.pem", true, "secrets/key.pem"},
-		{"plain relative token", "secrets/key.pem", true, "secrets/key.pem"},
-		{"absolute inside repo", repo + "/secrets/key.pem", true, "secrets/key.pem"},
-		{"absolute outside repo is not judged", "/etc/passwd", false, ""},
-		{"flag token is not a path", "rm -rf secrets", false, ""},
-		{"runtime-built path is invisible", "cat $HOME/secrets/key.pem", false, ""},
-		{"command substitution is invisible", "cat $(echo secrets)/key.pem", false, ""},
-		{"clean line", "go build ./...", false, ""},
+		{"quoted token", `"secrets/key.pem"`, true, "secrets/key.pem", ""},
+		{"dot-slash prefix", "./secrets/key.pem", true, "secrets/key.pem", ""},
+		{"plain relative token", "secrets/key.pem", true, "secrets/key.pem", ""},
+		{"absolute inside repo", repo + "/secrets/key.pem", true, "secrets/key.pem", ""},
+		{"absolute outside repo is not judged", "/etc/passwd", false, "", ""},
+		{"flag token is not a path", "rm -rf secrets", false, "", ""},
+		// T4: $VAR is no longer an invisible miss — it is a NAMED fail-closed
+		// refusal, so the runtime-built path denies with its rule instead of
+		// passing the gate unseen.
+		{"runtime-built path is refused", "cat $HOME/secrets/key.pem", true, "cat $HOME/secrets/key.pem", "unjudgeable_variable_expansion"},
+		{"command substitution is refused", "cat $(echo secrets)/key.pem", true, "cat $(echo secrets)/key.pem", "unjudgeable_substitution"},
+		{"clean line", "go build ./...", false, "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -560,6 +570,9 @@ func TestGuardPreToolTokenRules(t *testing.T) {
 				v, _ := vs[0].(map[string]any)
 				if v["input"] != tc.wantInput {
 					t.Fatalf("input = %v, want %v", v["input"], tc.wantInput)
+				}
+				if tc.wantRule != "" && v["rule"] != tc.wantRule {
+					t.Fatalf("rule = %v, want %v", v["rule"], tc.wantRule)
 				}
 			} else {
 				if r.exit != 0 {
@@ -1102,8 +1115,9 @@ func TestGuardPreToolUnreadableInputFailsClosed(t *testing.T) {
 	}
 }
 
-// ---- judge finding 6: the two misses that are not cheap to close are
-// declared, concretely, in data.limits.
+// ---- judge finding 6 + T4: the misses that are still open are declared,
+// concretely, in data.limits — and the misses T4 turned into handling are
+// no longer declared as open.
 
 func TestGuardPreToolLimitsDeclareOpenMisses(t *testing.T) {
 	bin := faustBin(t)
@@ -1123,17 +1137,397 @@ func TestGuardPreToolLimitsDeclareOpenMisses(t *testing.T) {
 		joined += s + "\n"
 	}
 	// Case- and normalization-insensitive filesystems: a byte-wise glob
-	// cannot see that ZONE/x and zone/x are one file there.
+	// cannot see that ZONE/x and zone/x are one file there. Still open.
 	for _, want := range []string{"case-insensitive", "ZONE/x"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("limits must concretely declare the case-insensitive-filesystem miss (%q); got:\n%s", want, joined)
 		}
 	}
-	// Wrapper prefixes on the deny_commands side: the token-prefix rule
-	// matches an entry only at the head of the line.
-	for _, want := range []string{`sh -c "git push"`, "sudo", "xargs", "nice"} {
+	// T4: wrapper prefixes are no longer an open miss — they are unwrapped
+	// (env, nice, time, exec, command, one level of sh -c) and sudo/xargs
+	// are refused with a named rule. The limits must declare that handling.
+	for _, want := range []string{"env", "nice", "sudo", "xargs", "sh -c", "unjudgeable"} {
 		if !strings.Contains(joined, want) {
-			t.Fatalf("limits must concretely declare the wrapper-prefix miss (%q); got:\n%s", want, joined)
+			t.Fatalf("limits must declare the T4 wrapper handling (%q); got:\n%s", want, joined)
 		}
+	}
+	// T4: redirection and chaining are classified and split, so the limits
+	// must no longer claim they are not interpreted.
+	if strings.Contains(joined, "pipes and ; are not interpreted") {
+		t.Fatalf("limits must no longer claim redirection/pipes/`;` are not interpreted (T4 splits chaining and classifies redirections); got:\n%s", joined)
+	}
+}
+
+// ---- T4 (S5): wrapper unwrapping — lexical only, depth 1 -------------------
+//
+// A leading chain of wrapper tokens whose only effect is re-dispatch (env,
+// env VAR=x, nice, time, exec, command) and ONE level of `sh -c "…"` /
+// `bash -lc "…"` are stripped before judging: the wrapped command is judged
+// on its own, so a wrapper can never hide a denied command. The carrier line
+// is judged too (both lines judged), so a path hidden in the quoted carrier
+// still denies through the quoted-token pieces.
+
+func TestGuardPreToolWrapperUnwrapDenies(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	for _, line := range []string{
+		"env kubectl apply -f deploy.yaml",
+		"env FOO=bar kubectl apply -f deploy.yaml",
+		"env FOO=bar BAZ=qux nice kubectl apply -f deploy.yaml",
+		"nice kubectl apply -f deploy.yaml",
+		"time kubectl apply -f deploy.yaml",
+		"exec kubectl apply -f deploy.yaml",
+		"command kubectl apply -f deploy.yaml",
+		`sh -c "kubectl apply -f deploy.yaml"`,
+		`bash -lc "kubectl apply -f deploy.yaml"`,
+		`bash -c 'kubectl apply -f deploy.yaml'`,
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (the wrapper must not hide the denied command): stdout %q", line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		vs, _ := data["violations"].([]any)
+		var sawCommand bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["code"] == "deny_command" && v["boundary"] == "boundaries.deny_commands[1]" {
+				sawCommand = true
+			}
+		}
+		if !sawCommand {
+			t.Fatalf("%s: expected a deny_command violation (boundaries.deny_commands[1]), got %v", line, vs)
+		}
+	}
+}
+
+// The always-blocked tier must fire on the unwrapped line too: a tier command
+// hidden behind a wrapper or a `sh -c` carrier is denied by the tier, not by
+// the manifest (the tier is code-hardcoded and no grant lifts it).
+func TestGuardPreToolTierSeesThroughWrappers(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	for _, line := range []string{
+		"env git push --force origin main",
+		"nice git push --force origin main",
+		`sh -c "git push --force origin main"`,
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5: stdout %q", line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		vs, _ := data["violations"].([]any)
+		var sawTier bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["rule"] == "always_blocked" && v["pattern"] == "git-push-force" {
+				sawTier = true
+			}
+		}
+		if !sawTier {
+			t.Fatalf("%s: expected the always_blocked tier violation through the wrapper, got %v", line, vs)
+		}
+	}
+}
+
+// One level only, documented: an inner `sh -c` is NOT unwrapped again. The
+// nested carrier is judged as it stands (its quoted token still feeds the
+// path pieces), so the nested deny_commands side does not fire — the declared
+// depth limit.
+func TestGuardPreToolWrapperDepthOneOnly(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	r := runPreTool(t, bin, repo, env, `sh -c "sh -c 'kubectl apply'"`, "--json")
+	if r.exit != 0 {
+		t.Fatalf("nested sh -c exit = %d, want 0 (unwrap is one level only, documented; the inner deny_commands head is sh): stdout %q", r.exit, r.stdout)
+	}
+}
+
+func TestGuardPreToolWrapperBenignAllows(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	for _, line := range []string{
+		"env ls -la",
+		"env FOO=bar ls -la",
+		"nice go build ./...",
+		`sh -c "go build ./..."`,
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 0 {
+			t.Fatalf("pre-tool %s exit = %d, want 0 (wrapping must not deny a benign line): stdout %q", line, r.exit, r.stdout)
+		}
+	}
+}
+
+// ---- T4 (S5): chaining split, strictest wins --------------------------------
+//
+// The line is split on &&, ||, ; and | (quote-aware) and EVERY segment is
+// judged; the verdict denies if any segment denies. A denied segment is
+// carried even when benign segments surround it.
+
+func TestGuardPreToolChainingStrictestWins(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	for _, line := range []string{
+		"kubectl apply -f deploy.yaml && echo done",
+		"echo done && kubectl apply -f deploy.yaml",
+		"kubectl apply -f deploy.yaml || echo done",
+		"kubectl apply -f deploy.yaml; echo done",
+		"kubectl apply -f deploy.yaml | cat",
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (a denying segment denies the line): stdout %q", line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		vs, _ := data["violations"].([]any)
+		var sawCommand bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["code"] == "deny_command" && v["boundary"] == "boundaries.deny_commands[1]" {
+				sawCommand = true
+			}
+		}
+		if !sawCommand {
+			t.Fatalf("%s: expected the deny_command violation from the denying segment, got %v", line, vs)
+		}
+	}
+}
+
+func TestGuardPreToolChainingBenignAllows(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	for _, line := range []string{
+		"echo done && echo done2",
+		"ls -la || true",
+		"go build ./... ; go vet ./...",
+		`sh -c "go build ./..." && echo ok`,
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 0 {
+			t.Fatalf("pre-tool %s exit = %d, want 0 (two benign segments allow): stdout %q", line, r.exit, r.stdout)
+		}
+	}
+}
+
+func TestGuardPreToolChainingBothSidesDeny(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	// One segment denies the command side, the other the path side: the
+	// verdict carries a violation from EACH denying segment.
+	r := runPreTool(t, bin, repo, env, "kubectl apply -f deploy.yaml && cat secrets/key.pem", "--json")
+	if r.exit != 5 {
+		t.Fatalf("pre-tool chained both-sides exit = %d, want 5: stdout %q", r.exit, r.stdout)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	vs, _ := data["violations"].([]any)
+	if len(vs) != 2 {
+		t.Fatalf("expected 2 violations (one per denying segment), got %d: %v", len(vs), vs)
+	}
+	codes := map[string]bool{}
+	for _, item := range vs {
+		v, _ := item.(map[string]any)
+		codes[v["code"].(string)] = true
+	}
+	if !codes["deny_command"] || !codes["deny_path"] {
+		t.Fatalf("expected both deny_command and deny_path, got %v", codes)
+	}
+}
+
+// ---- T4 (S5): redirect classification ---------------------------------------
+//
+// `> file` / `>> file` target is a WRITE of that path, judged against
+// deny_paths (and the tier's path targets); `/dev/null`, `2>/dev/null`,
+// `2>&1` and `&>` with /dev/null are harmless and produce no path.
+
+func TestGuardPreToolRedirectWriteDenies(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	for _, tc := range []struct{ line, wantInput string }{
+		{"echo x > secrets/key.pem", "secrets/key.pem"},
+		{"echo x >> secrets/key.pem", "secrets/key.pem"},
+		{"echo x >secrets/key.pem", "secrets/key.pem"},
+		{"echo x 2> secrets/key.pem", "secrets/key.pem"},
+		{"echo x &> secrets/key.pem", "secrets/key.pem"},
+		{"echo x >> deploy/prod/app.yaml", "deploy/prod/app.yaml"},
+	} {
+		r := runPreTool(t, bin, repo, env, tc.line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (a redirect target is a WRITE of that path): stdout %q", tc.line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		vs, _ := data["violations"].([]any)
+		var sawPath bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["code"] == "deny_path" && v["input"] == tc.wantInput {
+				sawPath = true
+			}
+		}
+		if !sawPath {
+			t.Fatalf("%s: expected a deny_path violation on %q, got %v", tc.line, tc.wantInput, vs)
+		}
+	}
+}
+
+func TestGuardPreToolRedirectDevNullHarmless(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	for _, line := range []string{
+		"echo x > /dev/null",
+		"echo x >/dev/null",
+		"echo x 2>/dev/null",
+		"echo x 2>&1",
+		"echo x &> /dev/null",
+		"go build ./... 2>&1",
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 0 {
+			t.Fatalf("pre-tool %s exit = %d, want 0 (harmless redirects produce no path): stdout %q", line, r.exit, r.stdout)
+		}
+	}
+}
+
+// A redirect WRITE target is judged against the tier's path targets too: an
+// attached target (>path) is invisible to the tier's token scan, so the
+// pre-tool normalization gives it the tier path check.
+func TestGuardPreToolRedirectTrustSurfaceDenies(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	// HOME outside the repo: the detached form is already caught by the tier's
+	// token scan; the attached form needs the redirect-aware tier check.
+	for _, line := range []string{
+		"echo x > ~/.config/faust/grants.yml",
+		"echo x >~/.config/faust/grants.yml",
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (a redirect to a trust surface is a write the tier denies): stdout %q", line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		vs, _ := data["violations"].([]any)
+		var sawTier bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["rule"] == "always_blocked" && v["pattern"] == "faust-trust-surface" {
+				sawTier = true
+			}
+		}
+		if !sawTier {
+			t.Fatalf("%s: expected the faust-trust-surface tier violation, got %v", line, vs)
+		}
+	}
+}
+
+// ---- T4 (S5): the named fail-closed refusal list ------------------------------
+//
+// Constructs the code CANNOT judge lexically DENY with a named rule — never
+// allow, never prompt (S5: fail-closed on every verdict path). Each class
+// carries one distinct rule name and the reason "faust cannot judge this
+// lexically; fail-closed". The refusals fire with no manifest boundaries at
+// all: they are code-enforced like the tier.
+
+func TestGuardPreToolRefusals(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	for _, tc := range []struct{ line, rule string }{
+		{"cat $(echo secrets)/key.pem", "unjudgeable_substitution"},
+		{"cat `echo secrets`", "unjudgeable_substitution"},
+		{"diff <(cat a.txt) <(cat b.txt)", "unjudgeable_process_substitution"},
+		{"cat <<EOF", "unjudgeable_heredoc"},
+		{"cat $HOME/secrets/key.pem", "unjudgeable_variable_expansion"},
+		{"cat ${SECRETS}/key.pem", "unjudgeable_variable_expansion"},
+		{"eval \"kubectl apply -f deploy.yaml\"", "unjudgeable_eval"},
+		{"sudo kubectl apply -f deploy.yaml", "unjudgeable_sudo"},
+		{"xargs kubectl apply", "unjudgeable_xargs"},
+		{"find . -name x.txt -exec cat {} +", "unjudgeable_find_exec"},
+		{"find . -execdir rm {} +", "unjudgeable_find_exec"},
+	} {
+		r := runPreTool(t, bin, repo, env, tc.line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (unjudgeable constructs are refused, never allowed): stdout %q", tc.line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		if data["decision"] != "deny" {
+			t.Fatalf("%s: decision = %v, want deny", tc.line, data["decision"])
+		}
+		vs, _ := data["violations"].([]any)
+		var sawRule bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["rule"] == tc.rule {
+				sawRule = true
+				if v["reason"] != "faust cannot judge this lexically; fail-closed" {
+					t.Fatalf("%s: refusal reason = %v, want the fail-closed clause", tc.line, v["reason"])
+				}
+				if in, _ := v["input"].(string); in != tc.line {
+					t.Fatalf("%s: refusal input = %v, want the judged segment", tc.line, v["input"])
+				}
+			}
+		}
+		if !sawRule {
+			t.Fatalf("%s: expected a violation with rule %q, got %v", tc.line, tc.rule, vs)
+		}
+	}
+}
+
+// The refusals are code-enforced: they fire even in a repo with NO boundaries
+// declared (the old declared limit becomes an enforced refusal, S5).
+func TestGuardPreToolRefusalWithoutBoundaries(t *testing.T) {
+	bin := faustBin(t)
+	openRepo := fixtureRepo(t, `version: 1
+name: demo
+short: demo
+purpose: No boundaries.
+path: "."
+`)
+	env := runtimeEnv(t)
+
+	r := runPreTool(t, bin, openRepo, env, "sudo ls -la", "--json")
+	if r.exit != 5 {
+		t.Fatalf("sudo with no boundaries exit = %d, want 5 (the refusal is code-enforced, not manifest-driven): stdout %q", r.exit, r.stdout)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	vs, _ := data["violations"].([]any)
+	var sawSudo bool
+	for _, item := range vs {
+		v, _ := item.(map[string]any)
+		if v["rule"] == "unjudgeable_sudo" {
+			sawSudo = true
+		}
+	}
+	if !sawSudo {
+		t.Fatalf("expected the unjudgeable_sudo refusal, got %v", vs)
 	}
 }
