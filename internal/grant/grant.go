@@ -43,8 +43,14 @@ func (e *ErrGrantsParse) Error() string { return fmt.Sprintf("cannot parse grant
 // Entry is one grant stored in grants.yml.
 // Keyed by fingerprint (map key); fields are the entry value.
 // Status reflects state at write time ("active"); recomputed live on list.
+// ExpiresAt and GrantedBy are additive T8/S7 fields: ExpiresAt is an RFC3339
+// timestamp — an empty value means the grant stays valid indefinitely — and
+// GrantedBy names the human/actor that granted. Omitted from the file when
+// empty, so grant files without them behave byte-identically.
 type Entry struct {
 	GrantedAt      string          `yaml:"granted_at"`
+	ExpiresAt      string          `yaml:"expires_at,omitempty"`
+	GrantedBy      string          `yaml:"granted_by,omitempty"`
 	Status         string          `yaml:"status"`
 	Short          string          `yaml:"short"`
 	RepoRoot       string          `yaml:"repo_root"`
@@ -129,6 +135,16 @@ func (s *Store) load() error {
 	if raw.Version != 1 {
 		return &ErrGrantsParse{s.path, fmt.Errorf("unsupported grants version %d (want 1)", raw.Version)}
 	}
+	// Expiry provenance is validated fail-closed at load (S5): an entry whose
+	// expires_at cannot be parsed is a named config error, never a grant that
+	// silently works or silently fails closed at consumption.
+	for fp, e := range raw.Grants {
+		if e.ExpiresAt != "" {
+			if _, err := time.Parse(time.RFC3339, e.ExpiresAt); err != nil {
+				return &ErrGrantsParse{s.path, fmt.Errorf("grant %s has invalid expires_at %q (want RFC3339)", fp, e.ExpiresAt)}
+			}
+		}
+	}
 	s.grants = raw.Grants
 	return nil
 }
@@ -170,6 +186,13 @@ func (s *Store) Save() error {
 		if raw.Version != 1 {
 			return fmt.Errorf("bad version")
 		}
+		for fp, e := range raw.Grants {
+			if e.ExpiresAt != "" {
+				if _, err := time.Parse(time.RFC3339, e.ExpiresAt); err != nil {
+					return fmt.Errorf("grant %s has invalid expires_at %q (want RFC3339)", fp, e.ExpiresAt)
+				}
+			}
+		}
 		return nil
 	})
 }
@@ -177,13 +200,25 @@ func (s *Store) Save() error {
 // Add adds or updates a grant entry for the given fingerprint.
 // Returns true if a write is needed (entry added or updated).
 // The fingerprint must be the sha256:<hex> of the capability doc.
-func (s *Store) Add(fp, repoRoot, capType, capName string, capDoc map[string]any, mShort string) bool {
+// expiresAt and grantedBy are additive T8/S7 fields: an empty expiresAt
+// keeps an existing expiry untouched (re-granting never auto-renews; only an
+// explicit --expires-in stamps a new one), an empty grantedBy keeps an
+// existing provenance record. A grant without expires_at stays valid
+// indefinitely, so existing grant files keep working byte-identically.
+func (s *Store) Add(fp, repoRoot, capType, capName string, capDoc map[string]any, mShort, expiresAt, grantedBy string) bool {
 	now := time.Now().UTC().Format(time.RFC3339)
 	if existing, ok := s.grants[fp]; ok {
 		// Fingerprint already exists: no write needed (fingerprint IS the identity).
-		// Update metadata if changed, keep granted_at.
+		// Update metadata if changed, keep granted_at and any existing expiry.
+		if expiresAt == "" {
+			expiresAt = existing.ExpiresAt
+		}
+		if grantedBy == "" {
+			grantedBy = existing.GrantedBy
+		}
 		if existing.RepoRoot == repoRoot && existing.CapabilityType == capType &&
-			existing.CapabilityName == capName && existing.Short == mShort {
+			existing.CapabilityName == capName && existing.Short == mShort &&
+			existing.ExpiresAt == expiresAt && existing.GrantedBy == grantedBy {
 			// Identical: no write needed.
 			return false
 		}
@@ -192,11 +227,14 @@ func (s *Store) Add(fp, repoRoot, capType, capName string, capDoc map[string]any
 		existing.CapabilityName = capName
 		existing.CapabilityDoc = capDoc
 		existing.Short = mShort
+		existing.ExpiresAt = expiresAt
+		existing.GrantedBy = grantedBy
 		existing.Status = "active"
 		return true
 	}
 	s.grants[fp] = &Entry{
-		GrantedAt: now, Status: "active", Short: mShort,
+		GrantedAt: now, ExpiresAt: expiresAt, GrantedBy: grantedBy,
+		Status: "active", Short: mShort,
 		RepoRoot: repoRoot, CapabilityType: capType, CapabilityName: capName,
 		CapabilityDoc: capDoc,
 	}
@@ -214,10 +252,56 @@ func (s *Store) Revoke(fp string) bool {
 	return false
 }
 
-// IsGranted reports whether a fingerprint exists in the store.
+// GrantState is the validity state of a stored grant at consumption time.
+// Expiry is a static check here — never a daemon or a background reaper
+// (invariant: no daemon): the comparison happens when a command consumes the
+// grant, against the clock at that moment.
+type GrantState int
+
+const (
+	// GrantMissing: no entry for the fingerprint.
+	GrantMissing GrantState = iota
+	// GrantActive: the entry exists and has not expired.
+	GrantActive
+	// GrantExpired: the entry exists but its expires_at is in the past
+	// (or unparseable: fail-closed, S5). An expired grant is never valid.
+	GrantExpired
+)
+
+// State reports the validity state of the entry for the fingerprint.
+func (s *Store) State(fp string) GrantState {
+	e, ok := s.grants[fp]
+	if !ok {
+		return GrantMissing
+	}
+	if e.ExpiresAt == "" {
+		return GrantActive
+	}
+	t, err := time.Parse(time.RFC3339, e.ExpiresAt)
+	if err != nil {
+		// Fail-closed: an unparseable expiry is treated as expired, never as
+		// granted. (File loads reject unparseable values earlier, exit 2.)
+		return GrantExpired
+	}
+	if !t.After(time.Now()) {
+		return GrantExpired
+	}
+	return GrantActive
+}
+
+// Expiry returns the raw expires_at of the entry, or "" when absent.
+func (s *Store) Expiry(fp string) string {
+	if e, ok := s.grants[fp]; ok {
+		return e.ExpiresAt
+	}
+	return ""
+}
+
+// IsGranted reports whether a fingerprint exists in the store AND is valid:
+// an expired grant is not granted (T8/S7), so every consumption point fails
+// closed on expiry even where it only asks IsGranted.
 func (s *Store) IsGranted(fp string) bool {
-	_, ok := s.grants[fp]
-	return ok
+	return s.State(fp) == GrantActive
 }
 
 // SetGrants replaces the entire grants map (used when loading from piped YAML).
@@ -258,6 +342,13 @@ func (s *Store) computeStatus(fp string, e *Entry, capChecker CapChecker) string
 		// Fingerprint changed -> stale.
 		return "stale"
 	}
+	// Expiry is checked before the short match: an expired grant is expired
+	// regardless of renames (static check at read time, no daemon).
+	if e.ExpiresAt != "" {
+		if t, err := time.Parse(time.RFC3339, e.ExpiresAt); err == nil && !t.After(time.Now()) {
+			return "expired"
+		}
+	}
 	// Fingerprint matches. Check short (invariant 12).
 	if e.Short != "" && e.Short != short {
 		return "stale"
@@ -270,6 +361,7 @@ type ListResult struct {
 	GrantsPath    string      `json:"grants_path"`
 	Grants        []ListEntry `json:"grants"`
 	ActiveCount   int         `json:"active"`
+	ExpiredCount  int         `json:"expired"`
 	StaleCount    int         `json:"stale"`
 	OrphanedCount int         `json:"orphaned"`
 }
@@ -278,6 +370,8 @@ type ListResult struct {
 type ListEntry struct {
 	Fingerprint    string          `json:"fingerprint"`
 	GrantedAt      string          `json:"granted_at"`
+	ExpiresAt      string          `json:"expires_at,omitempty"`
+	GrantedBy      string          `json:"granted_by,omitempty"`
 	Status         string          `json:"status"`
 	Short          string          `json:"short"`
 	RepoRoot       string          `json:"repo_root"`
@@ -297,6 +391,8 @@ func (s *Store) List(capChecker CapChecker) (*ListResult, error) {
 		result.Grants = append(result.Grants, ListEntry{
 			Fingerprint:    fp,
 			GrantedAt:      e.GrantedAt,
+			ExpiresAt:      e.ExpiresAt,
+			GrantedBy:      e.GrantedBy,
 			Status:         status,
 			Short:          e.Short,
 			RepoRoot:       e.RepoRoot,
@@ -307,6 +403,8 @@ func (s *Store) List(capChecker CapChecker) (*ListResult, error) {
 		switch status {
 		case "active":
 			result.ActiveCount++
+		case "expired":
+			result.ExpiredCount++
 		case "stale":
 			result.StaleCount++
 		case "orphaned":

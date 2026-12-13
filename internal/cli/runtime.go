@@ -667,6 +667,7 @@ func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []
 	}
 
 	var ungranted []string
+	var expired []expiredGrantItem
 	for _, svc := range svcs {
 		id := "services/" + svc.Name
 		cap, ok := capMap[id]
@@ -676,8 +677,17 @@ func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []
 			continue
 		}
 		if !store.IsGranted(cap.Fingerprint) {
-			ungranted = append(ungranted, id)
+			if store.State(cap.Fingerprint) == grant.GrantExpired {
+				// T8/S7: refuse with the named expiry before spawning anything.
+				expired = append(expired, expiredGrantItem{id: id, fingerprint: cap.Fingerprint, expiresAt: store.Expiry(cap.Fingerprint)})
+			} else {
+				ungranted = append(ungranted, id)
+			}
 		}
+	}
+
+	if len(expired) > 0 {
+		return grantExpiredExit(f, "up", expired, stdout)
 	}
 
 	if len(ungranted) > 0 {
@@ -748,8 +758,15 @@ func checkSetupValidationGrant(f flags, ctx *mutationCtx, m *manifest.Manifest, 
 		// Any other load problem (missing file included) means no grants.
 	}
 
-	if store.IsGranted(setupSet.Fingerprint) {
+	if store.State(setupSet.Fingerprint) == grant.GrantActive {
 		return 0
+	}
+	if store.State(setupSet.Fingerprint) == grant.GrantExpired {
+		// T8/S7: an expired setup-validation grant refuses with the named
+		// expiry before any service starts or any command runs.
+		return grantExpiredExit(f, "up", []expiredGrantItem{
+			{id: setupSet.ID, fingerprint: setupSet.Fingerprint, expiresAt: store.Expiry(setupSet.Fingerprint)},
+		}, stdout)
 	}
 
 	grantCommand := "faust grant --allow " + setupSet.ID

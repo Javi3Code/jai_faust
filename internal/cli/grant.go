@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -24,7 +25,7 @@ import (
 
 // runGrant dispatches the grant command.
 func runGrant(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
-	// Determine mode: --list, --add, --allow, --all, --revoke.
+	// Determine mode: --list, --add, --allow, --all, --revoke, --propose, --pending.
 	modes := 0
 	if f.GrantList {
 		modes++
@@ -41,11 +42,31 @@ func runGrant(f flags, prog string, stdout, stderr io.Writer, positional []strin
 	if len(f.GrantRevoke) > 0 {
 		modes++
 	}
+	if len(f.GrantPropose) > 0 {
+		modes++
+	}
+	if f.GrantPending {
+		modes++
+	}
 	if modes == 0 {
-		return usageError(prog, f, "grant requires a mode: --list, --add, --allow <cap>, --all, or --revoke <cap>", "grant", stdout, stderr)
+		return usageError(prog, f, "grant requires a mode: --list, --add, --allow <cap>, --all, --revoke <cap>, --propose <cap> or --pending", "grant", stdout, stderr)
 	}
 	if modes > 1 {
-		return usageError(prog, f, "grant modes are mutually exclusive: choose one of --list, --add, --allow, --all, --revoke", "grant", stdout, stderr)
+		return usageError(prog, f, "grant modes are mutually exclusive: choose one of --list, --add, --allow, --all, --revoke, --propose, --pending", "grant", stdout, stderr)
+	}
+
+	// Flag applicability (T8/S7): the new flags stay inside their modes.
+	if f.GrantFromProposal && len(f.GrantAllow) == 0 {
+		return usageError(prog, f, "--from-proposal applies to --allow <capability>: it consumes the pending proposal for the capability being granted", "grant", stdout, stderr)
+	}
+	if f.GrantExpiresIn != "" && len(f.GrantAllow) == 0 {
+		return usageError(prog, f, "--expires-in applies to --allow <capability>: it stamps expires_at on the granted entry", "grant", stdout, stderr)
+	}
+	if f.GrantedBy != "" && len(f.GrantAllow) == 0 && !f.GrantAdd && !f.GrantAll {
+		return usageError(prog, f, "--granted-by applies to grant writes (--allow, --add --confirm, --all)", "grant", stdout, stderr)
+	}
+	if (f.RequestedBy != "" || f.GrantContext != "") && len(f.GrantPropose) == 0 {
+		return usageError(prog, f, "--requested-by and --context apply to --propose <capability>", "grant", stdout, stderr)
 	}
 
 	switch {
@@ -59,6 +80,10 @@ func runGrant(f flags, prog string, stdout, stderr io.Writer, positional []strin
 		return runGrantAll(f, prog, stdout, stderr, positional[1:])
 	case len(f.GrantRevoke) > 0:
 		return runGrantRevoke(f, prog, stdout, stderr, positional[1:], f.GrantRevoke)
+	case len(f.GrantPropose) > 0:
+		return runGrantPropose(f, prog, stdout, stderr, positional[1:])
+	case f.GrantPending:
+		return runGrantPending(f, prog, stdout, stderr)
 	}
 	return usageError(prog, f, "grant: no mode selected", "grant", stdout, stderr)
 }
@@ -113,7 +138,7 @@ func runGrantAdd(f flags, prog string, stdout, stderr io.Writer, positional []st
 	// Build entries for all capabilities.
 	changed := false
 	for _, cap := range caps {
-		if store.Add(cap.Fingerprint, repoRoot, cap.Type, cap.Name, cap.Doc, res.Manifest.Short) {
+		if store.Add(cap.Fingerprint, repoRoot, cap.Type, cap.Name, cap.Doc, res.Manifest.Short, "", f.GrantedBy) {
 			changed = true
 		}
 	}
@@ -216,9 +241,43 @@ func runGrantAllow(f flags, prog string, stdout, stderr io.Writer, positional []
 		capMap[cap.ID] = cap
 	}
 
+	// --expires-in: a positive duration stamped as expires_at = now + dur
+	// (RFC3339, UTC). Absent means no new expiry: an existing expiry is kept,
+	// never renewed implicitly.
+	var expiresAt string
+	if f.GrantExpiresIn != "" {
+		d, err := time.ParseDuration(f.GrantExpiresIn)
+		if err != nil || d <= 0 {
+			return usageError(prog, f, fmt.Sprintf("invalid --expires-in %q (want a positive duration like 720h)", f.GrantExpiresIn), "grant", stdout, stderr)
+		}
+		expiresAt = time.Now().UTC().Add(d).Format(time.RFC3339)
+	}
+
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
 		return grantLoadError(f, "grant --allow", err, stdout)
+	}
+
+	// --from-proposal: the owner's disposition of an agent's pending request.
+	// Every proposal must exist and pin the fingerprint the manifest resolves
+	// now; a missing or drifted proposal fails closed (exit 3), never granting
+	// on a stale request.
+	var pstore *grant.ProposalStore
+	if f.GrantFromProposal {
+		pstore = grant.NewProposalStore(grant.ProposalsPath())
+		if err := pstore.Load(); err != nil {
+			return grantLoadError(f, "grant --allow", err, stdout)
+		}
+		for _, id := range ids {
+			prop, ok := pstore.Get(id)
+			if !ok {
+				return notFoundErrorExit(f, "grant --allow", fmt.Sprintf("no pending proposal for %s; an agent can request one with `faust grant --propose %s`", id, id), stdout)
+			}
+			cap, ok := capMap[id]
+			if ok && prop.Fingerprint != cap.Fingerprint {
+				return notFoundErrorExit(f, "grant --allow", fmt.Sprintf("pending proposal for %s is stale: it carries fingerprint %s but the manifest now resolves %s; re-propose", id, prop.Fingerprint, cap.Fingerprint), stdout)
+			}
+		}
 	}
 
 	changed := false
@@ -227,7 +286,7 @@ func runGrantAllow(f flags, prog string, stdout, stderr io.Writer, positional []
 		if !ok {
 			return notFoundErrorExit(f, "grant --allow", fmt.Sprintf("capability %s is not declared in faust.yml", id), stdout)
 		}
-		if store.Add(cap.Fingerprint, repoRoot, cap.Type, cap.Name, cap.Doc, res.Manifest.Short) {
+		if store.Add(cap.Fingerprint, repoRoot, cap.Type, cap.Name, cap.Doc, res.Manifest.Short, expiresAt, f.GrantedBy) {
 			changed = true
 		}
 	}
@@ -248,6 +307,16 @@ func runGrantAllow(f flags, prog string, stdout, stderr io.Writer, positional []
 	if err := store.Save(); err != nil {
 		return grantWriteError(f, "grant --allow", err, stdout)
 	}
+	// Consume the proposals only after the grant is on disk: a failed grant
+	// write leaves the proposals intact, so the disposition stays retryable.
+	if pstore != nil {
+		for _, id := range ids {
+			pstore.Consume(id)
+		}
+		if err := pstore.Save(); err != nil {
+			return grantWriteError(f, "grant --allow", err, stdout)
+		}
+	}
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "grant --allow", OK: true,
@@ -258,6 +327,141 @@ func runGrantAllow(f flags, prog string, stdout, stderr io.Writer, positional []
 	}
 	fmt.Fprintf(stdout, "grant --allow: %s\n", map[bool]string{true: "written", false: "no-op (already granted)"}[changed])
 	return 0
+}
+
+// ---- grant --propose (T8/S7: the agent asks) ----
+
+func runGrantPropose(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
+	mp := resolveManifestPath(f, positional)
+	res := validate.Run(validate.Options{ManifestPath: mp, ConfigPath: f.Config})
+	if code := manifestFailure("grant --propose", f, res, stdout); code != 0 {
+		return code
+	}
+	repoRoot := filepath.Dir(res.ManifestPath)
+	caps := suite.Resolve(res.Manifest, repoRoot)
+	capMap := make(map[string]suite.Capability)
+	for _, cap := range caps {
+		capMap[cap.ID] = cap
+	}
+
+	pstore := grant.NewProposalStore(grant.ProposalsPath())
+	if err := pstore.Load(); err != nil {
+		return grantLoadError(f, "grant --propose", err, stdout)
+	}
+
+	changed := false
+	proposed := make([]*grant.Proposal, 0, len(f.GrantPropose))
+	for _, id := range f.GrantPropose {
+		cap, ok := capMap[id]
+		if !ok {
+			return notFoundErrorExit(f, "grant --propose", fmt.Sprintf("capability %s is not declared in faust.yml", id), stdout)
+		}
+		p := &grant.Proposal{
+			Capability:     cap.ID,
+			CapabilityType: cap.Type,
+			CapabilityName: cap.Name,
+			Fingerprint:    cap.Fingerprint,
+			RequestedBy:    f.RequestedBy,
+			Context:        f.GrantContext,
+			RepoRoot:       repoRoot,
+			ManifestShort:  res.Manifest.Short,
+		}
+		if pstore.Propose(p) {
+			changed = true
+		}
+		proposed = append(proposed, p)
+	}
+
+	if f.DryRun {
+		if f.JSON {
+			writeJSON(stdout, Envelope{
+				Schema: "faust/v1", Command: "grant --propose", OK: true,
+				Data: map[string]any{"changed": changed, "dry_run": true, "proposals": proposalsToJSON(proposed)},
+				Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
+			})
+		} else {
+			fmt.Fprintf(stdout, "grant --propose: would %s (%d proposal(s))\n", map[bool]string{true: "write", false: "no-op"}[changed], len(f.GrantPropose))
+		}
+		return 0
+	}
+
+	if changed {
+		if err := pstore.Save(); err != nil {
+			return grantWriteError(f, "grant --propose", err, stdout)
+		}
+	}
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: "grant --propose", OK: true,
+			Data: map[string]any{"changed": changed, "wrote": changed, "proposals_path": pstorePath(), "proposals": proposalsToJSON(proposed)},
+			Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
+		})
+		return 0
+	}
+	fmt.Fprintf(stdout, "grant --propose: %s\n", map[bool]string{true: "written", false: "no-op (already proposed)"}[changed])
+	return 0
+}
+
+// ---- grant --pending (T8/S7: read) ----
+
+func runGrantPending(f flags, prog string, stdout, stderr io.Writer) int {
+	pstore := grant.NewProposalStore(grant.ProposalsPath())
+	if err := pstore.Load(); err != nil {
+		return grantLoadError(f, "grant --pending", err, stdout)
+	}
+	proposals := pstore.List()
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: "grant --pending", OK: true,
+			Data: map[string]any{
+				"proposals_path": pstorePath(),
+				"count":          len(proposals),
+				"proposals":      proposalsToJSON(proposals),
+			},
+			Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
+		})
+		return 0
+	}
+	if len(proposals) == 0 {
+		fmt.Fprintln(stdout, "no pending proposals")
+		return 0
+	}
+	for _, p := range proposals {
+		by := p.RequestedBy
+		if by == "" {
+			by = "-"
+		}
+		fmt.Fprintf(stdout, "%s  %s/%s  %s  requested_by: %s  %s\n",
+			p.Fingerprint, p.CapabilityType, p.CapabilityName, p.Capability, by, p.ProposedAt)
+	}
+	return 0
+}
+
+func pstorePath() string { return grant.ProposalsPath() }
+
+func proposalsToJSON(proposals []*grant.Proposal) []map[string]any {
+	out := make([]map[string]any, 0, len(proposals))
+	for _, p := range proposals {
+		row := map[string]any{
+			"capability":        p.Capability,
+			"capability_type":   p.CapabilityType,
+			"capability_name":   p.CapabilityName,
+			"fingerprint":       p.Fingerprint,
+			"repo_root":         p.RepoRoot,
+			"proposed_at":       p.ProposedAt,
+		}
+		if p.RequestedBy != "" {
+			row["requested_by"] = p.RequestedBy
+		}
+		if p.Context != "" {
+			row["context"] = p.Context
+		}
+		if p.ManifestShort != "" {
+			row["manifest_short"] = p.ManifestShort
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 // ---- grant --all ----
@@ -278,7 +482,7 @@ func runGrantAll(f flags, prog string, stdout, stderr io.Writer, positional []st
 
 	changed := false
 	for _, cap := range caps {
-		if store.Add(cap.Fingerprint, repoRoot, cap.Type, cap.Name, cap.Doc, res.Manifest.Short) {
+		if store.Add(cap.Fingerprint, repoRoot, cap.Type, cap.Name, cap.Doc, res.Manifest.Short, "", f.GrantedBy) {
 			changed = true
 		}
 	}
@@ -407,6 +611,57 @@ func notFoundErrorExit(f flags, cmd, msg string, stdout io.Writer) int {
 		fmt.Fprintln(stdout, msg)
 	}
 	return 3
+}
+
+// expiredGrantItem names one expired grant for the refusal below.
+type expiredGrantItem struct {
+	id          string
+	fingerprint string
+	expiresAt   string
+}
+
+// grantExpiredExit is the exit-5 refusal for an expired grant (T8/S7, SPEC
+// §5.1/§4.4): the exit code stays 5, the error code names the cause, and the
+// message names the capability and its expiry. Like every capability refusal
+// it is not retryable, and its next entry asks a human — never a command an
+// agent could paste (S28.1). Expiry is a static check at consumption time:
+// no daemon, no background reaper.
+func grantExpiredExit(f flags, cmd string, items []expiredGrantItem, stdout io.Writer) int {
+	ids := make([]string, 0, len(items))
+	msgs := make([]string, 0, len(items))
+	for _, it := range items {
+		ids = append(ids, it.id)
+		msgs = append(msgs, fmt.Sprintf("%s expired at %s", it.id, it.expiresAt))
+	}
+	msg := "grant expired: " + strings.Join(msgs, "; ") + "; nothing was executed"
+	if f.JSON {
+		details := map[string]any{}
+		if len(items) == 1 {
+			details["fingerprint"] = items[0].fingerprint
+			details["expires_at"] = items[0].expiresAt
+		} else {
+			rows := make([]map[string]any, 0, len(items))
+			for _, it := range items {
+				rows = append(rows, map[string]any{"id": it.id, "fingerprint": it.fingerprint, "expires_at": it.expiresAt})
+			}
+			details["expired"] = rows
+		}
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: cmd, OK: false,
+			Error: &EnvelopeError{Code: "grant_expired", Message: msg, Retryable: false, Details: details},
+			Warnings: []string{}, Meta: Meta{ExitCode: 5},
+			Next: []NextEntry{{
+				By: "user", Command: nil,
+				Description: fmt.Sprintf("a human has to re-grant %s on this machine; the grant expired", strings.Join(ids, ", ")),
+			}},
+		})
+	} else {
+		fmt.Fprintf(stdout, "%s: grant_expired: %s\n", cmd, msg)
+		for _, id := range ids {
+			fmt.Fprintf(stdout, "run `faust grant --allow %s` to grant it again\n", id)
+		}
+	}
+	return 5
 }
 
 func capsToJSON(caps []suite.Capability) []map[string]any {

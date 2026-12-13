@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Javi3Code/faust/internal/baseline"
 	"github.com/Javi3Code/faust/internal/grant"
@@ -29,6 +30,12 @@ type showData struct {
 	Services     []showSvc           `json:"services"`
 	Boundaries   showBoundaries      `json:"boundaries"`
 	Tooling      *showTooling        `json:"tooling"`
+	// Tools and Handoff are the additive T7 sections (declarative knowledge,
+	// never executed): absent when the manifest declares neither, so an
+	// undeclared manifest's envelope is byte-identical to what it was before
+	// (S3 preservation gate).
+	Tools        *showTools          `json:"tools,omitempty"`
+	Handoff      *showHandoff        `json:"handoff,omitempty"`
 	Context      *showContext        `json:"context"`
 }
 
@@ -75,6 +82,16 @@ type showStop struct {
 type showBoundaries struct {
 	DenyPaths    []string `json:"deny_paths"`
 	DenyCommands []string `json:"deny_commands"`
+	// DenyPathWhy / DenyCommandWhy map a boundary pattern to its optional
+	// why documentation (T1, additive): empty when no entry declares one.
+	DenyPathWhy    map[string]string `json:"deny_paths_why"`
+	DenyCommandWhy map[string]string `json:"deny_commands_why"`
+	// T5 additions (additive): the declared boundary classes with their
+	// documented glob expansion, and the protected/generated paths.
+	DenyClasses       []string            `json:"deny_classes"`
+	ClassGlobs        map[string][]string `json:"class_globs"`
+	ProtectedPaths    []string            `json:"protected_paths"`
+	ProtectedPathsWhy map[string]string   `json:"protected_paths_why"`
 }
 
 type showTooling struct {
@@ -110,6 +127,27 @@ type showModel struct {
 	Reason string `json:"reason"`
 }
 
+// showTools is the JSON face of the tools section: allowed entries with
+// their optional why/cost/when and the denied names. Never a binary path:
+// the section is declarative knowledge (T7).
+type showTools struct {
+	Allowed []showTool `json:"allowed"`
+	Denied  []string   `json:"denied"`
+}
+
+type showTool struct {
+	Name string `json:"name"`
+	Why  string `json:"why,omitempty"`
+	Cost string `json:"cost,omitempty"`
+	When string `json:"when,omitempty"`
+}
+
+// showHandoff is the JSON face of the handoff obligations: rendered
+// declaratively; the receipt cross-check belongs to the receipt owner.
+type showHandoff struct {
+	MustReport []string `json:"must_report"`
+}
+
 type showContext struct {
 	Links []showLink `json:"links"`
 	Docs  []string   `json:"docs"`
@@ -121,12 +159,33 @@ type showLink struct {
 }
 
 func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
+	// T7: --mode belongs to show --agents-md alone. Usage fails before the
+	// manifest is read: a mode without the block it governs, or a value
+	// outside the documented pair, is exit 1 — never a guess.
+	if f.HasMode {
+		if !f.AgentsMD {
+			fmt.Fprintf(stderr, "faust: --mode applies to --agents-md only\n")
+			return 1
+		}
+		if f.Mode != "pointer" && f.Mode != "compiled" {
+			fmt.Fprintf(stderr, "faust: --mode must be pointer or compiled, got %q\n", f.Mode)
+			return 1
+		}
+	}
 	mp := resolveManifestPath(f, positional)
 	res := validate.Run(validate.Options{ManifestPath: mp, Strict: f.Strict, ConfigPath: f.Config})
 	if code := manifestFailure("show", f, res, stdout); code != 0 {
 		return code
 	}
 	m := res.Manifest
+	// T6 (S4): --task renders the task-routed slice instead of the whole
+	// contract — the agent's window is its scarcest resource. It is a pure
+	// function of the manifest and the task string: no machine-state note,
+	// no spawn, no write, deterministic (same manifest + same task, same
+	// bytes).
+	if f.HasTask {
+		return runShowTask(f, m, res, stdout)
+	}
 	// S27.2: the refusal is declared where the agent reads. One factual line,
 	// only when the manifest declares checks and this machine has not granted
 	// the resolved check set; empty otherwise, so a granted machine and a
@@ -134,7 +193,11 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	note := checksGrantNote(m, showRepoRoot(res))
 	switch {
 	case f.AgentsMD:
-		renderAgentsMD(m, stdout)
+		if f.Mode == "pointer" {
+			renderAgentsMDPointer(m, showContractPath(res), stdout)
+		} else {
+			renderAgentsMD(m, stdout)
+		}
 		// The note states machine state, and AGENTS.md is committed repository
 		// content: it is printed after the block, never inside it, so
 		// `init --agents-md` keeps installing exactly the block — on every
@@ -179,6 +242,23 @@ func showRepoRoot(res *validate.Result) string {
 	return filepath.Dir(abs)
 }
 
+// showContractPath is the manifest path relative to the repository root —
+// the pointer block names the contract where a reader finds it. When the
+// relative form does not resolve cleanly (the manifest lives outside the
+// root), the base name is the stable fallback: the block stays a function
+// of the repository, not of the machine.
+func showContractPath(res *validate.Result) string {
+	root := showRepoRoot(res)
+	abs, err := filepath.Abs(res.ManifestPath)
+	if err != nil {
+		abs = res.ManifestPath
+	}
+	if rel, rerr := filepath.Rel(root, abs); rerr == nil && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	return filepath.Base(abs)
+}
+
 // checksGrantNote is S27.2's one factual line, or "" when there is nothing to
 // declare: a manifest that declares no check has nothing to grant, and a
 // granted machine has nothing to refuse. It names the capability as type/name
@@ -193,8 +273,15 @@ func checksGrantNote(m *manifest.Manifest, repoRoot string) string {
 	// Any load problem — a missing file, a wrong mode, an unparsable file —
 	// means nothing in it is granted; `show` is a read and must not turn that
 	// into a failure of its own.
-	if err := store.Load(); err == nil && store.IsGranted(checkSet.Fingerprint) {
-		return ""
+	if err := store.Load(); err == nil {
+		switch store.State(checkSet.Fingerprint) {
+		case grant.GrantActive:
+			return ""
+		case grant.GrantExpired:
+			// T8/S7: an expired grant is reported as expired, not silently as
+			// "never granted" (static check at read time, no daemon).
+			return fmt.Sprintf("declared checks: grant expired on this machine (%s, expired %s); a human must re-grant", capabilityRef(checkSet), store.Expiry(checkSet.Fingerprint))
+		}
 	}
 	return fmt.Sprintf("declared checks: not granted on this machine (%s); `faust grant --allow %s` grants them", capabilityRef(checkSet), baseline.CheckSetID)
 }
@@ -212,8 +299,14 @@ func buildShowData(res *validate.Result) showData {
 		Commands:     map[string]showCmd{},
 		Services:     []showSvc{},
 		Boundaries: showBoundaries{
-			DenyPaths:    []string{},
-			DenyCommands: []string{},
+			DenyPaths:         []string{},
+			DenyCommands:      []string{},
+			DenyPathWhy:       map[string]string{},
+			DenyCommandWhy:    map[string]string{},
+			DenyClasses:       []string{},
+			ClassGlobs:        map[string][]string{},
+			ProtectedPaths:    []string{},
+			ProtectedPathsWhy: map[string]string{},
 		},
 		Tooling: &showTooling{
 			MCP:       []showMCP{},
@@ -270,6 +363,19 @@ func buildShowData(res *validate.Result) showData {
 	if m.Boundaries != nil {
 		d.Boundaries.DenyPaths = nonNil(m.Boundaries.DenyPaths)
 		d.Boundaries.DenyCommands = nonNil(m.Boundaries.DenyCommands)
+		d.Boundaries.DenyPathWhy = nonNilMap(m.Boundaries.DenyPathWhys)
+		d.Boundaries.DenyCommandWhy = nonNilMap(m.Boundaries.DenyCommandWhys)
+		// T5: report the declared classes and their expansion, and the
+		// protected/generated paths (both empty when not declared, so a
+		// manifest without them renders exactly what it rendered before).
+		d.Boundaries.DenyClasses = nonNil(m.Boundaries.DenyClasses)
+		globs := map[string][]string{}
+		for _, id := range m.Boundaries.DenyClasses {
+			globs[id] = manifest.BoundaryClassGlobs(id)
+		}
+		d.Boundaries.ClassGlobs = globs
+		d.Boundaries.ProtectedPaths = nonNil(m.Boundaries.ProtectedPaths)
+		d.Boundaries.ProtectedPathsWhy = nonNilMap(m.Boundaries.ProtectedPathWhys)
 	}
 	if t := m.Tooling; t != nil {
 		for _, s := range t.MCP {
@@ -299,6 +405,20 @@ func buildShowData(res *validate.Result) showData {
 		if t.Model != nil {
 			d.Tooling.Model = &showModel{Hint: t.Model.Hint, Reason: t.Model.Reason}
 		}
+	}
+	// T7: the declarative tools allowlist and the handoff obligations. The
+	// pointers stay nil when the manifest declares neither section, so the
+	// envelope omits them and an undeclared manifest's bytes do not move.
+	if t := m.Tools; t != nil {
+		st := &showTools{Allowed: []showTool{}, Denied: []string{}}
+		for _, e := range t.Allowed {
+			st.Allowed = append(st.Allowed, showTool{Name: e.Name, Why: e.Why, Cost: e.Cost, When: e.When})
+		}
+		st.Denied = nonNil(t.Denied)
+		d.Tools = st
+	}
+	if h := m.Handoff; h != nil {
+		d.Handoff = &showHandoff{MustReport: nonNil(h.MustReport)}
 	}
 	if ctx := m.Context; ctx != nil {
 		for _, l := range ctx.Links {
@@ -372,18 +492,42 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 			}
 		}
 	}
-	if m.Boundaries != nil && (len(m.Boundaries.DenyPaths) > 0 || len(m.Boundaries.DenyCommands) > 0) {
+	if m.Boundaries != nil && (len(m.Boundaries.DenyPaths) > 0 || len(m.Boundaries.DenyCommands) > 0 ||
+		len(m.Boundaries.DenyClasses) > 0 || len(m.Boundaries.ProtectedPaths) > 0) {
 		fmt.Fprintln(w, "\nboundaries:")
 		if len(m.Boundaries.DenyPaths) > 0 {
 			fmt.Fprintln(w, "  deny_paths:")
 			for _, p := range m.Boundaries.DenyPaths {
 				fmt.Fprintf(w, "    - %s\n", p)
+				if why := m.Boundaries.DenyPathWhys[p]; why != "" {
+					fmt.Fprintf(w, "      why: %s\n", why)
+				}
 			}
 		}
 		if len(m.Boundaries.DenyCommands) > 0 {
 			fmt.Fprintln(w, "  deny_commands:")
 			for _, c := range m.Boundaries.DenyCommands {
 				fmt.Fprintf(w, "    - %s\n", c)
+				if why := m.Boundaries.DenyCommandWhys[c]; why != "" {
+					fmt.Fprintf(w, "      why: %s\n", why)
+				}
+			}
+		}
+		// T5: classes render with their documented expansion; protected
+		// paths render like deny_paths, with their why.
+		if len(m.Boundaries.DenyClasses) > 0 {
+			fmt.Fprintln(w, "  deny_classes:")
+			for _, id := range m.Boundaries.DenyClasses {
+				fmt.Fprintf(w, "    - %s (resolves to: %s)\n", id, strings.Join(manifest.BoundaryClassGlobs(id), ", "))
+			}
+		}
+		if len(m.Boundaries.ProtectedPaths) > 0 {
+			fmt.Fprintln(w, "  protected_paths:")
+			for _, p := range m.Boundaries.ProtectedPaths {
+				fmt.Fprintf(w, "    - %s\n", p)
+				if why := m.Boundaries.ProtectedPathWhys[p]; why != "" {
+					fmt.Fprintf(w, "      why: %s\n", why)
+				}
 			}
 		}
 	}
@@ -455,6 +599,45 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 			}
 		}
 	}
+	// T7: the declarative tools allowlist and the handoff obligations. Both
+	// render only when declared with content, so a manifest without them is
+	// byte-identical (S3 preservation gate).
+	if t := m.Tools; t != nil && (len(t.Allowed) > 0 || len(t.Denied) > 0) {
+		fmt.Fprintln(w, "\ntools:")
+		if len(t.Allowed) > 0 {
+			fmt.Fprintln(w, "  allowed:")
+			for _, e := range t.Allowed {
+				line := fmt.Sprintf("    - %s", e.Name)
+				if e.Cost != "" || e.When != "" {
+					inner := e.Cost
+					if e.When != "" {
+						if inner != "" {
+							inner += ", "
+						}
+						inner += "when " + e.When
+					}
+					line += fmt.Sprintf(" (%s)", inner)
+				}
+				if e.Why != "" {
+					line += fmt.Sprintf(": %s", e.Why)
+				}
+				fmt.Fprintln(w, line)
+			}
+		}
+		if len(t.Denied) > 0 {
+			fmt.Fprintln(w, "  denied:")
+			for _, d := range t.Denied {
+				fmt.Fprintf(w, "    - %s\n", d)
+			}
+		}
+	}
+	if h := m.Handoff; h != nil && len(h.MustReport) > 0 {
+		fmt.Fprintln(w, "\nhandoff:")
+		fmt.Fprintln(w, "  must_report:")
+		for _, item := range h.MustReport {
+			fmt.Fprintf(w, "    - %s\n", item)
+		}
+	}
 	if ctx := m.Context; ctx != nil && (len(ctx.Links) > 0 || len(ctx.Docs) > 0) {
 		fmt.Fprintln(w, "\ncontext:")
 		if len(ctx.Links) > 0 {
@@ -492,6 +675,242 @@ func readinessDetail(r manifest.Readiness) string {
 		return fmt.Sprintf("log %s (%s)", r.Log.Pattern, stream)
 	}
 	return "unknown"
+}
+
+// ── task-routed context (T6, S4) ─────────────────────────────────────────
+//
+// show --task <s> selects the context.tasks route the task string matches
+// (most trigger hits, ties by declaration order, manifest.SelectTaskRoute)
+// and renders ONLY the declared sections as compact text, measured against
+// the route's budget. No match falls back to the documented default — the
+// same content as plain show, clearly marked route: none, under the default
+// budget — deterministically and non-interactively: exit 3 would treat a
+// task string as an entity lookup, but a task is a routing query, and the
+// agent's window must always receive something useful. Pure read: nothing is
+// executed, nothing is written, and the output is a function of the manifest
+// and the task string alone.
+
+// showTaskData is the measurement carried in the faust/v1 envelope: what was
+// asked, which route answered, which sections it rendered, and the cost of
+// the call, so an agent can see what the slice cost before reading it.
+type showTaskData struct {
+	Task           string   `json:"task"`
+	Route          string   `json:"route"`
+	Sections       []string `json:"sections"`
+	TokensEstimate int      `json:"tokens_estimate"`
+	BudgetTokens   int      `json:"budget_tokens"`
+	OverBudget     bool     `json:"over_budget"`
+	Truncated      bool     `json:"truncated"`
+	Content        string   `json:"content"`
+}
+
+func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.Writer) int {
+	var route *manifest.ContextTask
+	if m.Context != nil {
+		route = manifest.SelectTaskRoute(m.Context.Tasks, f.Task)
+	}
+	routeID := "none"
+	sections := []string{}
+	budget := manifest.ContextTaskBudgetDefault
+	var content string
+	if route != nil {
+		routeID = route.ID
+		sections = append(sections, route.Sections...)
+		if route.BudgetTokens != nil {
+			budget = *route.BudgetTokens
+		}
+		content = renderTaskSections(m, route.Sections)
+	} else {
+		// No match: the documented default — the same content as plain show.
+		content = plainShowBody(m)
+	}
+	// The estimate is the cost of the whole slice the route wants to return,
+	// measured before truncation; over_budget and truncated follow it.
+	estimate := estimateTokens(content)
+	over := estimate > budget
+	truncated := false
+	if over {
+		content = truncateToBudget(content, budget)
+		truncated = true
+	}
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema:  "faust/v1",
+			Command: "show",
+			OK:      true,
+			Data: showTaskData{
+				Task:           f.Task,
+				Route:          routeID,
+				Sections:       sections,
+				TokensEstimate: estimate,
+				BudgetTokens:   budget,
+				OverBudget:     over,
+				Truncated:      truncated,
+				Content:        content,
+			},
+			Warnings: nonNil(res.Warnings),
+			Error:    nil,
+			Meta:     Meta{ExitCode: 0},
+			Next:     []NextEntry{},
+		})
+		return 0
+	}
+	fmt.Fprintf(stdout, "route: %s\n", routeID)
+	fmt.Fprint(stdout, content)
+	if truncated {
+		fmt.Fprintf(stdout, "[truncated: slice exceeded the %d-token budget]\n", budget)
+	}
+	for _, wmsg := range res.Warnings {
+		fmt.Fprintf(stdout, "warning: %s\n", wmsg)
+	}
+	return 0
+}
+
+// plainShowBody renders the same body plain show renders — header plus every
+// declared section — without the machine-state note or the warnings tail, so
+// the no-match fallback stays a pure function of the manifest.
+func plainShowBody(m *manifest.Manifest) string {
+	var b strings.Builder
+	renderShowText(m, nil, "", &b)
+	return b.String()
+}
+
+// renderTaskSections renders only the declared sections as compact text, in
+// declaration order: one line per entry, no header, no why documentation, no
+// glob expansion — the slice is the cheap pointer; the full contract stays
+// one command away (plain show).
+func renderTaskSections(m *manifest.Manifest, sections []string) string {
+	var b strings.Builder
+	for _, sec := range sections {
+		renderTaskSection(&b, m, sec)
+	}
+	return b.String()
+}
+
+func renderTaskSection(b *strings.Builder, m *manifest.Manifest, sec string) {
+	switch {
+	case sec == "commands" || strings.HasPrefix(sec, "commands."):
+		keys := sortedKeys(m.Commands)
+		if key, ok := strings.CutPrefix(sec, "commands."); ok && key != "" {
+			// Existence was validated at decode (unknown_section).
+			keys = []string{key}
+		}
+		for _, k := range keys {
+			c := m.Commands[k]
+			if c == nil {
+				continue
+			}
+			fmt.Fprintf(b, "commands.%s: %s\n", k, commandString(c))
+		}
+	case sec == "services":
+		for _, s := range m.Services {
+			fmt.Fprintf(b, "services.%s: %s (ready: %s)\n", s.Name, s.Cmd, readinessDetail(s.Readiness))
+		}
+	case sec == "boundaries":
+		if bd := m.Boundaries; bd != nil {
+			renderListLine(b, "boundaries.deny_paths", bd.DenyPaths)
+			renderListLine(b, "boundaries.deny_commands", bd.DenyCommands)
+			renderListLine(b, "boundaries.deny_classes", bd.DenyClasses)
+			renderListLine(b, "boundaries.protected_paths", bd.ProtectedPaths)
+		}
+	case sec == "tooling":
+		if t := m.Tooling; t != nil {
+			renderListLine(b, "tooling.skills", t.Skills)
+			for _, s := range t.MCP {
+				fmt.Fprintf(b, "tooling.mcp: %s (%s)\n", s.Name, s.Transport)
+			}
+			for _, sa := range t.Subagents {
+				fmt.Fprintf(b, "tooling.subagents: %s (%s)\n", sa.Name, sa.Path)
+			}
+			if t.Permissions != nil {
+				renderListLine(b, "tooling.permissions.allow", t.Permissions.Allow)
+				renderListLine(b, "tooling.permissions.deny", t.Permissions.Deny)
+			}
+			if t.Model != nil && t.Model.Hint != "" {
+				fmt.Fprintf(b, "tooling.model: %s\n", t.Model.Hint)
+			}
+		}
+	case sec == "tools":
+		// T7: the tools allowlist travels inside a task slice's budget as one
+		// compact line per side — name with cost and when, no why prose.
+		if t := m.Tools; t != nil {
+			var allowed []string
+			for _, e := range t.Allowed {
+				s := e.Name
+				if e.Cost != "" || e.When != "" {
+					inner := e.Cost
+					if e.When != "" {
+						if inner != "" {
+							inner += ", "
+						}
+						inner += "when " + e.When
+					}
+					s += " (" + inner + ")"
+				}
+				allowed = append(allowed, s)
+			}
+			renderListLine(b, "tools.allowed", allowed)
+			renderListLine(b, "tools.denied", t.Denied)
+		}
+	case sec == "context":
+		if ctx := m.Context; ctx != nil {
+			renderListLine(b, "context.docs", ctx.Docs)
+			for _, l := range ctx.Links {
+				fmt.Fprintf(b, "context.links: %s (%s)\n", l.Title, l.URL)
+			}
+		}
+	case sec == "environment":
+		if s := m.Setup; s != nil {
+			var deps []string
+			if s.Dependencies.Language != "" {
+				deps = append(deps, s.Dependencies.Language)
+			}
+			if s.Dependencies.Version != "" {
+				deps = append(deps, s.Dependencies.Version)
+			}
+			if len(deps) > 0 {
+				line := strings.Join(deps, " ")
+				if s.Dependencies.PackageManager != "" {
+					line += " (" + s.Dependencies.PackageManager + ")"
+				}
+				fmt.Fprintf(b, "environment.dependencies: %s\n", line)
+			}
+			for _, e := range s.Environment {
+				fmt.Fprintf(b, "environment: %s\n", e)
+			}
+		}
+	}
+}
+
+func renderListLine(b *strings.Builder, label string, items []string) {
+	if len(items) > 0 {
+		fmt.Fprintf(b, "%s: %s\n", label, strings.Join(items, ", "))
+	}
+}
+
+// estimateTokens approximates a token count as one token per four characters
+// (runes): deterministic, dependency-free and stable across faust versions —
+// the documented approximation the budget is measured against (SPEC §3.3).
+func estimateTokens(s string) int {
+	return (utf8.RuneCountInString(s) + 3) / 4
+}
+
+// truncateToBudget cuts s to the documented budget (one token per four
+// characters), at the last line boundary within the budget when there is one,
+// so the slice never ends mid-line and never exceeds the budget.
+func truncateToBudget(s string, budget int) string {
+	runes := []rune(s)
+	if len(runes) <= budget*4 {
+		return s
+	}
+	cut := budget * 4
+	for cut > 0 && runes[cut-1] != '\n' {
+		cut--
+	}
+	if cut == 0 {
+		return string(runes[:budget*4])
+	}
+	return string(runes[:cut])
 }
 
 // agentsMD markers delimit the faust delivery block inside AGENTS.md
@@ -566,6 +985,96 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 		for _, p := range m.Boundaries.DenyPaths {
 			fmt.Fprintf(w, "- `%s`\n", p)
 		}
+	}
+	// T7: the tools allowlist and the handoff obligations, inlined in the
+	// compiled block so a harness can avoid injecting a full tool manifest.
+	// Both render only when declared with content: a manifest without them
+	// keeps the block it had before (byte-identical pin).
+	if t := m.Tools; t != nil && (len(t.Allowed) > 0 || len(t.Denied) > 0) {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Tools:")
+		for _, e := range t.Allowed {
+			line := fmt.Sprintf("- %s", agentsLineSafe(e.Name))
+			if e.Cost != "" || e.When != "" {
+				inner := agentsLineSafe(e.Cost)
+				if e.When != "" {
+					if inner != "" {
+						inner += ", "
+					}
+					inner += "when " + agentsLineSafe(e.When)
+				}
+				line += fmt.Sprintf(" (%s)", inner)
+			}
+			if e.Why != "" {
+				line += fmt.Sprintf(": %s", agentsLineSafe(e.Why))
+			}
+			fmt.Fprintln(w, line)
+		}
+		if len(t.Denied) > 0 {
+			fmt.Fprintln(w, "Denied tools:")
+			for _, d := range t.Denied {
+				fmt.Fprintf(w, "- `%s`\n", agentsLineSafe(d))
+			}
+		}
+	}
+	if h := m.Handoff; h != nil && len(h.MustReport) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Handoff (report every one at the end of every work unit):")
+		for _, item := range h.MustReport {
+			fmt.Fprintf(w, "- [ ] %s\n", agentsLineSafe(item))
+		}
+	}
+	fmt.Fprintln(w, agentsEndMarker)
+}
+
+// renderAgentsMDPointer renders the pointer-mode delivery block (T7): a
+// short block that names the contract and the commands that expand it
+// instead of inlining a copy — drift becomes impossible because there is no
+// copy to rot. The tools and handoff obligations appear as one line each
+// with the command that expands them. contractPath is the manifest path
+// relative to the repository root when that resolves cleanly.
+func renderAgentsMDPointer(m *manifest.Manifest, contractPath string, w io.Writer) {
+	fmt.Fprintln(w, agentsBeginMarker)
+	fmt.Fprintln(w, "## faust")
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Pointer mode: the contract of this repository is `%s`; no compiled copy lives here, so none can rot. Read the contract with the faust CLI, never paraphrase it from memory.\n",
+		agentsLineSafe(contractPath))
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Expand the contract with:")
+	fmt.Fprintln(w, "- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget")
+	fmt.Fprintln(w, "- `faust show` — the full contract in text")
+	if t := m.Tools; t != nil && (len(t.Allowed) > 0 || len(t.Denied) > 0) {
+		var parts []string
+		if len(t.Allowed) > 0 {
+			var names []string
+			for _, e := range t.Allowed {
+				s := agentsLineSafe(e.Name)
+				if e.Cost != "" || e.When != "" {
+					inner := agentsLineSafe(e.Cost)
+					if e.When != "" {
+						if inner != "" {
+							inner += ", "
+						}
+						inner += "when " + agentsLineSafe(e.When)
+					}
+					s += " (" + inner + ")"
+				}
+				names = append(names, s)
+			}
+			parts = append(parts, "allowed "+strings.Join(names, ", "))
+		}
+		if len(t.Denied) > 0 {
+			var denied []string
+			for _, d := range t.Denied {
+				denied = append(denied, agentsLineSafe(d))
+			}
+			parts = append(parts, "denied "+strings.Join(denied, ", "))
+		}
+		fmt.Fprintf(w, "Tools: %s — expand: `faust show`\n", strings.Join(parts, "; "))
+	}
+	if h := m.Handoff; h != nil && len(h.MustReport) > 0 {
+		fmt.Fprintf(w, "Handoff obligations: %s — report every one at the end of every work unit; expand: `faust show`\n",
+			strings.Join(h.MustReport, ", "))
 	}
 	fmt.Fprintln(w, agentsEndMarker)
 }

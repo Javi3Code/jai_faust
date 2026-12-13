@@ -34,8 +34,38 @@ improvement batch.** The Go module ships the full command surface: v1
 v2 (`up`, `down`, `status`, `guard` incl. the `--hook git|ci` script
 generator and the `--stage pre-tool` lexical pre-execution gate that judges
 both `boundaries` sides for one command line and serves a deterministic
-allow/deny verdict — never a sandbox, never a process wrapper), v3 (`suite plan|apply|check|lock`), v4 (`grant`, `mcp`), and
-failure attribution (`baseline`, `check`, `delta`). The S11 batch adds the
+allow/deny verdict — never a sandbox, never a process wrapper; every
+violation carries a stable rule id and a failure-as-instruction reason, and
+`boundaries` entries accept an optional `why:` rendered by `show`), v3 (`suite plan|apply|check|lock`), v4 (`grant`, `mcp`), and
+failure attribution (`baseline`, `check`, `delta`). The agent-toolbox batch adds
+`receipt verify` (read-only validation of a committed work-unit receipt,
+`faust-receipt.json`: strict contract plus a proof cross-check against
+`faust.yml`, never executing anything recorded in it) and `diff check` (the
+working-tree diff — tracked modifications plus untracked paths — judged against
+`deny_paths`, the declarative `deny_classes` boundary classes (git hooks, CI
+workflows, lifecycle scripts, shell startup, agent config),
+`protected_paths`, and lifecycle script keys read statically from changed
+`package.json`/`deno.json`, never executed). The same batch adds
+`show --task <s>`: the `context.tasks` routes map a task string to the
+contract sections it needs, rendered as a compact slice measured against a
+token budget (over-budget slices are truncated and say so, never silently; a
+task matching no route falls back to the full render, marked `route: none`).
+The same batch adds the declarative `tools` allowlist and `handoff`
+obligations to the contract — rendered by `show` and the AGENTS.md block,
+never executed — and `show --agents-md --mode pointer`, which names the
+contract and the commands that expand it instead of inlining a copy that can
+rot. Grants now carry expiry and provenance (`expires_at`, `granted_by`) and a
+proposal/disposition split: an agent may propose a grant (`grant --propose`,
+listed by `grant --pending`), only the human disposes of it (`grant --allow
+[--expires-in <dur>] [--from-proposal]`); an expired grant is refused at
+every consumption point with exit 5 `grant_expired` — a static check, never a
+daemon — and nothing auto-renews it.
+The same batch adds `guard --suite [path]`: a repo commits its own guard policy
+suite (`faust-guard-suite.json`, `faust/guard-suite/v1` — expected decisions
+plus the red-team corpus faust itself keeps in `testdata/guard-redteam.json`,
+schema in SPEC 3.7) and runs it in CI, so a rule change that frees an incident
+case or denies a benign command fails loudly instead of silently.
+The S11 batch adds the
 `setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`
 output-liveness gate. No release yet.

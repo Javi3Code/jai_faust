@@ -79,6 +79,12 @@ type flags struct {
 	Index    string
 	State    string
 
+	// show-only flag (rejected by every other command, SPEC §4.3)
+	Task    string // --task <s>: render the contract slice context.tasks routes to the task
+	HasTask bool
+	Mode    string // --mode pointer|compiled: AGENTS.md delivery mode of show --agents-md (T7)
+	HasMode bool
+
 	// scan-only flags (rejected by every other command, SPEC §4.3)
 	ScanRoots []string
 	ScanDepth int
@@ -117,10 +123,12 @@ type flags struct {
 	BtRemeasure bool   // --remeasure: execute instead of replaying the recorded identity
 
 	// guard-only flags (rejected by every other command)
-	GuardStage string
-	GuardStdin bool
-	GuardPaths bool
-	GuardHook  string // --hook <git|ci>: print an integration script (read-only)
+	GuardStage     string
+	GuardStdin     bool
+	GuardPaths     bool
+	GuardHook      string // --hook <git|ci>: print an integration script (read-only)
+	GuardSuite     bool   // --suite [path]: run a committed guard policy suite (read-only, T9)
+	GuardSuitePath string // --suite value: suite file path ("" = faust-guard-suite.json at the repo root)
 
 	// suite-only flags (rejected by every other command)
 	SuiteLock          string // --lock <path> (plan/check/lock/apply)
@@ -135,6 +143,15 @@ type flags struct {
 	GrantConfirm bool     // --confirm
 	GrantAll     bool     // --all (grant)
 	GrantList    bool     // --list (grant)
+
+	// grant T8/S7 flags (proposal -> disposition split, expiry, provenance)
+	GrantPropose      []string // --propose <cap> (repeatable): write a pending proposal (agent may write; grants nothing)
+	GrantPending      bool     // --pending: list pending proposals (read)
+	GrantFromProposal bool     // --from-proposal: consume the pending proposal for the allowed capability (owner's act)
+	GrantExpiresIn    string   // --expires-in <dur>: stamp expires_at = now + dur on the granted entry
+	GrantedBy         string   // --granted-by <actor>: record the granting actor on the grant entry
+	RequestedBy       string   // --requested-by <actor>: who requested (proposal field)
+	GrantContext      string   // --context <text>: proposing context (proposal field)
 
 	// mcp-only flags (rejected by every other command)
 	McpList  bool // --list (mcp)
@@ -169,6 +186,9 @@ Commands:
   down [service...]            stop running services
   status                       show service status
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
+  diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
+                               deny_paths, deny_classes, protected_paths and lifecycle script keys (read-only)
+  receipt verify [path]        validate a committed work-unit receipt (read-only; exit 0/2/3)
   baseline                     measure and record every check faust.yml already declares
   check                        measure the declared checks now and attribute them in one invocation
   delta                        attribute the current tree against the recorded baseline
@@ -207,6 +227,10 @@ Add/edit/rm flags:
   --yes              rm: required to remove a whole section
   --if-exists        rm: exit 0 with no write when the key is absent
 
+Show flags:
+  --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget; a task matching no route falls back to the full render, marked route: none (read-only)
+  --mode <pointer|compiled>  show --agents-md: pointer emits a short block naming the contract and the commands that expand it (no compiled copy to rot); compiled is the default and the full delivery block (read-only)
+
 Scan flags:
   --root <dir>       workspace root to scan (repeatable; default: configured roots, then $HOME)
   --depth <n>        directory levels below each root to descend (default 3, minimum 1)
@@ -232,6 +256,12 @@ Guard flags:
                      Read-only generator: the script is the entire stdout in text mode;
                      --json wraps it in the envelope (data.hook, data.kind, data.body).
                      Exit 0 ok, 1 usage (unknown kind), 2 config_invalid, 3 not_found.
+  --suite [path]     guard: run a committed guard policy suite (faust/guard-suite/v1) of
+                     expected-decision cases against the current manifest and the code tier;
+                     default faust-guard-suite.json at the repo root. Read-only: it judges,
+                     it never executes any case line. Exit 0 every case holds, 4 a case fails,
+                     2 malformed suite or invalid manifest, 3 suite or manifest not found;
+                     conflicts with --stdin/--paths/--stage/--hook (exit 1).
 
 Suite flags (suite plan|apply|check|lock):
   --lock <path>      lockfile location (default faust.lock at the repository root)
@@ -240,11 +270,24 @@ Suite flags (suite plan|apply|check|lock):
   --require-grants   check: also verify grants; missing grant exits 5, drift exits 2
 
 Grant flags:
-  --list              list grants with status
+  --list              list grants with status (expired grants show status expired)
   --add [--confirm]   present capabilities, --confirm writes or piped YAML must match
   --allow <cap>       grant one capability by id (repeatable)
+                      [--expires-in <dur>] stamps expires_at (a positive duration,
+                      e.g. 720h); [--from-proposal] consumes the agent's pending
+                      proposal for that capability (the owner's disposition)
   --all               grant all capabilities
   --revoke <fp>       revoke a grant by fingerprint (repeatable)
+  --propose <cap>     write a pending grant proposal in the state dir (agent may
+                      write; it grants nothing; repeatable)
+                      [--requested-by <actor>] [--context <text>]
+  --pending           list pending proposals (read-only, --json)
+  --granted-by <actor> record the granting actor on the granted entry
+
+An expired grant (expires_at in the past) is not valid: every consuming
+command exits 5 with error.code grant_expired naming the capability and the
+expiry. Expiry is a static check at consumption time — no daemon, no
+background reaper. A grant without expires_at stays valid indefinitely.
 
 Baseline/check/delta flags:
   --ref <rev>        measure the identity against this commit instead of HEAD
@@ -267,7 +310,9 @@ Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 
 validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime), guard (advisory boundary check, plus the --hook git|ci script generator), suite plan|check|lock|apply (v3 expander), and grant, mcp (v4 grant boundary), plus baseline and delta (failure attribution:
 measure the declared checks, record them under (sha, tree_hash, diff_hash, dirty)
 in the state dir, and attribute a later run against that record; check does both
-in one invocation). Other commands
+in one invocation), and diff check (the working-tree diff judged against
+deny_paths, deny_classes, protected_paths and lifecycle script keys, read-only).
+Other commands
 exit 1 (usage).
 `
 
@@ -324,6 +369,9 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		if f.AgentsMD && f.JSON {
 			return usageError(prog, f, "flags --agents-md and --json are mutually exclusive", cmdName, stdout, stderr)
 		}
+		if f.AgentsMD && f.HasTask {
+			return usageError(prog, f, "flags --agents-md and --task are mutually exclusive", cmdName, stdout, stderr)
+		}
 		return runShow(f, positional[1:], stdout, stderr)
 	case "init":
 		if len(positional) > 1 {
@@ -353,6 +401,10 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
 		}
 		return runGuard(f, prog, stdout, stderr)
+	case "diff":
+		return runDiff(f, prog, stdout, stderr, positional)
+	case "receipt":
+		return runReceipt(f, prog, stdout, stderr, positional)
 	case "suite":
 		return runSuite(f, prog, stdout, stderr, positional)
 	case "grant":
@@ -377,7 +429,7 @@ var valueFlagNames = map[string]bool{
 	"--root": true, "--depth": true, "--set": true, "--unset": true,
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
 	"--stage": true, "--lock": true, "--allow": true, "--revoke": true,
-	"--hook": true, "--ref": true, "--only": true,
+	"--hook": true, "--ref": true, "--only": true, "--task": true, "--mode": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -452,6 +504,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	baselineCmd := cmdName == "baseline"
 	checkCmd := cmdName == "check"
 	deltaCmd := cmdName == "delta"
+	showCmd := cmdName == "show"
 	suiteSub := suiteSubcommand(args)
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
@@ -579,6 +632,18 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.GuardStdin = true
+			case "--suite":
+				if !guardCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GuardSuite = true
+				// Optional value: the next token is the suite path unless it
+				// is a flag (the default faust-guard-suite.json applies
+				// otherwise), so `guard --suite --json` works.
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					i++
+					f.GuardSuitePath = args[i]
+				}
 			case "--paths":
 				if !guardCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
@@ -610,6 +675,26 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				f.Verbose = true
 			case "--agents-md":
 				f.AgentsMD = true
+			case "--task":
+				if !showCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.Task = args[i]
+				f.HasTask = true
+			case "--mode":
+				if !showCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.Mode = args[i]
+				f.HasMode = true
 			case "--strict":
 				f.Strict = true
 			case "--root":
@@ -648,6 +733,61 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				}
 				i++
 				f.GrantAllow = append(f.GrantAllow, args[i])
+			case "--propose":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.GrantPropose = append(f.GrantPropose, args[i])
+			case "--pending":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GrantPending = true
+			case "--from-proposal":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GrantFromProposal = true
+			case "--expires-in":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.GrantExpiresIn = args[i]
+			case "--granted-by":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.GrantedBy = args[i]
+			case "--requested-by":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.RequestedBy = args[i]
+			case "--context":
+				if !grantCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.GrantContext = args[i]
 			case "--revoke":
 				if !grantCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)

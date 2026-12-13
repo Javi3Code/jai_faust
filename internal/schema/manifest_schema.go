@@ -1,5 +1,11 @@
 package schema
 
+import (
+	"fmt"
+
+	"github.com/Javi3Code/faust/internal/manifest"
+)
+
 // manifestSchema is the JSON Schema (draft 2020-12) of faust.yml. It describes
 // the schema as implemented by internal/manifest's strict decoder and stays
 // honest with it: additionalProperties false at every level, version enum [1],
@@ -125,19 +131,111 @@ func manifestSchema() map[string]any {
 		},
 	}
 
+	// boundaryItem is the entry union of a boundaries list (T1): a bare
+	// string (the pattern, the existing form) or an object {pattern, why}
+	// whose keys are closed. The why is optional pure documentation: faust
+	// renders it in `show` and carries it in guard verdict reasons; it never
+	// changes matching.
+	boundaryItem := map[string]any{
+		"oneOf": []any{
+			map[string]any{"type": "string", "description": "The pattern: repo-relative globs (deny_paths) or command-token prefixes (deny_commands)."},
+			map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"required":             []string{"pattern"},
+				"properties": map[string]any{
+					"pattern": map[string]any{"type": "string", "description": "The pattern, as the bare-string form."},
+					"why":     map[string]any{"type": "string", "description": "Optional documentation of why the boundary exists. Pure text: rendered by `faust show` and carried in guard verdict reasons; it never changes matching."},
+				},
+			},
+		},
+	}
+
 	boundariesSchema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]any{
 			"deny_paths": map[string]any{
-				"type":  "array",
-				"items": map[string]any{"type": "string", "description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5). Also judged by `faust guard --stage pre-tool`, which matches the lexical path tokens a command line names against these globs."},
+				"type":        "array",
+				"items":       boundaryItem,
+				"description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5). Entries are bare strings or {pattern, why} objects (T1). Also judged by `faust guard --stage pre-tool`, which matches the lexical path tokens a command line names against these globs, and by `faust diff check`, which judges the working-tree diff.",
 			},
 			"deny_commands": map[string]any{
-				"type":  "array",
-				"items": map[string]any{"type": "string", "description": "Command-token prefixes matched against whitespace-normalized token sequences; advisory (faust guard). `faust guard --stage pre-tool` judges one command line against both sides: this token-prefix rule and deny_paths against the path tokens the line names."},
+				"type":        "array",
+				"items":       boundaryItem,
+				"description": "Command-token prefixes matched against whitespace-normalized token sequences; advisory (faust guard). Entries are bare strings or {pattern, why} objects (T1). `faust guard --stage pre-tool` judges one command line against both sides: this token-prefix rule and deny_paths against the path tokens the line names.",
+			},
+			// T5 additions (additive): boundary classes and protected/generated paths.
+			"deny_classes": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "string",
+					// The enum is derived from the code table (internal/manifest) so
+					// the served schema cannot drift from the expansion.
+					"enum": manifest.BoundaryClassOrder,
+				},
+				"description": "Boundary class ids (T5): families of self-executing files that expand to documented repo-relative globs, so a repo can name a whole family instead of listing every path. git_hooks = .git/hooks/** (plus any configured core.hooksPath, resolved repo-relative by `faust diff check`); ci_workflows = .github/workflows/**, .gitlab-ci.yml, .circleci/**, azure-pipelines.yml; lifecycle_scripts = Makefile, Taskfile*, justfile, *.mk (package.json/deno.json lifecycle keys live in a file and are judged statically by `faust diff check`); shell_startup = .envrc, .bashrc, .zshrc, .profile, .config/fish/**; agent_config = .claude/**, .cursor/**, .agents/**, AGENTS.md, CLAUDE.md, faust.yml. The table lives in code: a manifest can use a class, never define or extend one (an unknown id is unknown_class, exit 2). Judged by `faust diff check` and reported by `faust show` with the expansion.",
+			},
+			"protected_paths": map[string]any{
+				"type":        "array",
+				"items":       boundaryItem,
+				"description": "Protected/generated paths (T5): repo-relative globs with the same entry union as deny_paths, declaring paths that must not change in the working-tree diff. `faust diff check` reports every changed path matching one, with the rule/reason pair and the exact manifest field (boundaries.protected_paths[i]).",
 			},
 		},
+	}
+
+	// toolsSchema and handoffSchema (T7): the declarative tools allowlist and
+	// the work-unit reporting obligations. Both are closed objects with
+	// enums derived from the code tables (manifest.ToolCostOrder,
+	// manifest.HandoffItemOrder) so the served schema cannot drift from the
+	// strict decoder. Nothing here is executable: the sections name tools and
+	// obligations, faust never resolves a tool to a path nor runs one.
+	toolsSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"allowed": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"name"},
+					"properties": map[string]any{
+						"name": map[string]any{"type": "string", "description": "The sanctioned tool; required and unique within tools.allowed (tool_name_dup). Never resolved to a binary path: declarative knowledge only."},
+						"why":  map[string]any{"type": "string", "description": "Optional but recommended: why the tool is sanctioned. Pure documentation, rendered by `faust show`."},
+						"cost": map[string]any{
+							"type": "string",
+							"enum": manifest.ToolCostOrder,
+							"description": "Optional budget class so an agent can weigh the call: cheap, moderate or expensive. An outside value is unknown_tool_cost (exit 2, fail-closed at decode).",
+						},
+						"when": map[string]any{"type": "string", "description": "Optional free string naming the condition under which the tool is used (e.g. services)."},
+					},
+				},
+				"description": "The sanctioned tools for this repository. Declarative knowledge an agent reads so it does not guess from training data or carry a full tool manifest in its window; faust never executes or path-resolves these names.",
+			},
+			"denied": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Tool names this repository does not sanction.",
+			},
+		},
+		"description": "Optional declarative tools allowlist (T7): which tools the repo sanctions, with why/cost/when. Rendered by `faust show` (text, --json), the AGENTS.md block, and a `--task` slice via the tools section; never executed, never resolved to a binary path.",
+	}
+
+	handoffSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"must_report": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "string",
+					"enum": manifest.HandoffItemOrder,
+				},
+				"description": "What a work unit must report at its end: changed_files, proof, assumptions, open_loops. An item outside the vocabulary is unknown_handoff_item (exit 2, fail-closed at decode). Required and non-empty when the section is declared.",
+			},
+		},
+		"description": "Optional handoff obligations (T7): what a work unit must report at the end. Rendered declaratively as a checklist by `faust show` and the AGENTS.md block; the receipt cross-check belongs to `faust receipt verify`, which stays untouched.",
 	}
 
 	toolingSchema := map[string]any{
@@ -217,6 +315,42 @@ func manifestSchema() map[string]any {
 				"type":  "array",
 				"items": map[string]any{"type": "string", "description": "Repo-relative paths an agent should read first (containment_violation, §3.5)."},
 			},
+			// tasks: the additive T6 routing surface. The section vocabulary
+			// and the budget rules are validate rules a JSON Schema cannot
+			// express (SPEC §3.5), named in the descriptions like the rest of
+			// the document: unknown_section, task_id_dup, invalid_budget_tokens.
+			"tasks": map[string]any{
+				"type":        "array",
+				"description": "Route declarations for `faust show --task <s>` (T6/S4): each entry maps task triggers (lowercase substrings matched against the task string) to the contract sections it renders, under a measured token budget. Optional: a context without tasks behaves byte-identically everywhere.",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"id", "triggers", "sections"},
+					"properties": map[string]any{
+						"id": map[string]any{
+							"type":        "string",
+							"description": "Stable route id, unique within the section (task_id_dup).",
+						},
+						"triggers": map[string]any{
+							"type":        "array",
+							"minItems":    1,
+							"items":       map[string]any{"type": "string", "minLength": 1},
+							"description": "Lowercase substrings matched against the task string (both sides lowercased at match time); at least one, none empty.",
+						},
+						"sections": map[string]any{
+							"type":     "array",
+							"minItems": 1,
+							"items":    map[string]any{"type": "string"},
+							"description": "Contract sections the route renders, in order: commands, commands.<key> (a declared command key), services, boundaries, tooling, tools, context, environment. An unknown section is unknown_section (exit 2, fail-closed at decode).",
+						},
+						"budget_tokens": map[string]any{
+							"type":        "integer",
+							"minimum":     float64(manifest.ContextTaskBudgetFloor),
+							"description": fmt.Sprintf("Measured budget in approximate tokens (one token per four characters); defaults to %d, floor %d (invalid_budget_tokens below it). A slice over the budget is truncated and reported (truncated:true), never silent.", manifest.ContextTaskBudgetDefault, manifest.ContextTaskBudgetFloor),
+						},
+					},
+				},
+			},
 		},
 	}
 
@@ -288,6 +422,8 @@ func manifestSchema() map[string]any {
 			"services":     servicesSchema,
 			"boundaries":   boundariesSchema,
 			"tooling":      toolingSchema,
+			"tools":        toolsSchema,
+			"handoff":      handoffSchema,
 			"context":      contextSchema,
 			"setup":        setupSchema,
 			"verification": verificationSchema,

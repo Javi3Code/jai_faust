@@ -119,9 +119,11 @@ written only by an explicit human-run command.
 | `stack` | []string | no | Lowercase tokens describing the toolchain (`go`, `node`, `python`, `postgres`, `docker`). Unknown tokens must be prefixed `x-`; a bare unknown token is a warning, an error under `--strict`. |
 | `commands` | map | no | Build/test/lint/run drivers. Keys restricted to `build`, `test`, `lint`, `run`, plus `x-*`. Value: string (shorthand for `{cmd: <string>}`) or object (3.3). |
 | `services` | []object | no | Long-running processes the project depends on. See 3.3. |
-| `boundaries` | object | no | `deny_paths` ([]string, repo-relative globs) and `deny_commands` ([]string, command-token prefixes). Judged by `faust guard` (advisory; see below), including the `--stage pre-tool` lexical gate that judges both sides for one command line. |
+| `boundaries` | object | no | `deny_paths` (repo-relative globs), `deny_commands` (command-token prefixes), `deny_classes` (documented boundary class ids, T5) and `protected_paths` (protected/generated paths, T5). Each `deny_paths`/`deny_commands`/`protected_paths` entry is a bare string (the pattern) or an object `{pattern, why}`: `why` is optional pure documentation — rendered by `faust show` and carried in guard verdict reasons, never changing matching. Judged by `faust guard` (advisory; see below), including the `--stage pre-tool` lexical gate that judges both sides for one command line, and by `faust diff check`, which judges the working-tree diff against `deny_paths`, `deny_classes` and `protected_paths` plus lifecycle script keys (3.2). |
 | `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `permissions`, `model`. See 3.3. |
-| `context` | object | no | `links` ([]object `{title, url}`) and `docs` ([]string, repo-relative paths) that an agent should read first. |
+| `tools` | object | no | Declarative tools allowlist (T7): `allowed` ([]object `{name, why?, cost?, when?}`) and `denied` ([]string). Names the sanctioned tools for this repo so an agent does not guess from training data or carry a full tool manifest in its window. Never executed, never resolved to a binary path. See 3.3. |
+| `handoff` | object | no | Handoff obligations (T7): `must_report` ([]string over `changed_files`, `proof`, `assumptions`, `open_loops`) declaring what a work unit must report at its end. Rendered declaratively; see 3.3. |
+| `context` | object | no | `links` ([]object `{title, url}`) and `docs` ([]string, repo-relative paths) that an agent should read first, plus optional `tasks` route declarations (3.3) that `faust show --task` renders per task. |
 | `setup` | object | no | Dependencies, environment expectations, and validation commands that `faust up` runs after services are ready only behind a grant of the resolved command set (`setup/validation`, 5.1; exit 5 without it, 3.3). A failing validation command exits 4 (`external_failure`); the declared commands are surfaced in the `up` envelope as `data.setup_commands`. |
 | `verification` | object | no | Lightweight state-check commands (3.3). Surfaced declaratively by `faust suite check` in `data.verification`; every read stays execution-free (invariant 9), and the only commands that execute them are `faust baseline` / `faust delta`, behind a grant of the resolved check set (5.1). |
 | `registry_signature` | string | no | Optional integrity attestation, `sha256:<64 lowercase hex>`, over the canonical form of this manifest (3.3). Verified fail-closed at parse time by every manifest reader. |
@@ -175,29 +177,107 @@ token that does not exist yet is judged lexically, with no failure and no
 false deny; an absolute token is judged only when it falls inside the repo
 root (outside the repo is not judged: it is not the repo's boundary); each
 judged path is matched against each `deny_paths` glob with the same matcher
-`--paths` uses. The verdict declares its own limits in `data.limits`: it is
-a lexical gate, not a sandbox and not a shell parser — redirections, pipes
-and `;` are not interpreted, and `$VAR`, command substitution and
-shell-expanded globs mean paths built at runtime are invisible to it. The
+`--paths` uses.
+
+**Pre-tool normalization (T4, fail-closed).** Before the boundaries are
+judged, the line is normalized lexically — pure: no execution, no shell
+parser, no new dependencies. Wrapper unwrap, depth 1: a leading chain of
+wrapper tokens whose only effect is re-dispatch — `env` (and `env VAR=x`
+assignments), `nice`, `time`, `exec`, `command` — is stripped, and one level
+of a carrier from the carrier table whose payload is a single quoted run is
+unwrapped. The carrier table is the single documented list of carriers and
+their unwrappable flags (T10b): `sh` and `bash` with `-c`/`-lc`, `zsh`,
+`dash`, `ksh` and `fish` with `-c`, `python3` with `-c` and `node` with
+`-e` — adding a carrier is a one-line change to it. Judging beats refusing
+inside the table: a benign payload (`python3 -c "print(1)"`) allows through
+the judged inner line, while `zsh -c "<tier command>"` denies through the
+tier; a carrier OUTSIDE the table (an unlisted interpreter, e.g. `ruby -e`)
+is not unwrapped — it is judged as written and a command hidden behind it
+stays invisible (a declared miss, stated in `data.limits`). BOTH the carrier
+line and the unwrapped line
+are judged. The unwrap is bounded at one level, enforced fail-closed (T10a):
+when the unwrapped inner line still begins with a carrier the gate cannot
+unwrap further — a carrier in the table or a wrapper in
+the declared list (`env`, `nice`, `time`, `exec`, `command`) — the verdict
+DENIES with the named rule `unjudgeable_nested_carrier` and a reason stating
+that the unwrap depth limit (1 level) is exhausted and that the gate fails
+closed: a declared limit that lets a tier command through is not a limit, it
+is a bypass (S5). Ordinary commands (no carrier) are unaffected at any depth.
+Chaining split, strictest wins: the line is split
+on `&&`, `||`, `;` and `|` (quote-aware — a chaining operator inside a quoted
+run does not split) and EVERY segment is judged; the verdict denies if ANY
+segment denies, with violations carried from each denying segment. Redirect
+classification: a `> file` / `>> file` target is a WRITE of that path, judged
+against `deny_paths` (and, when the target is attached and so invisible to
+the token scan, against the tier's path targets); `/dev/null`, `2>/dev/null`,
+`2>&1` and `&>` with `/dev/null` are harmless and produce no path. Named
+fail-closed refusals: constructs the code cannot judge lexically DENY with a
+named rule — never allow, never prompt (S5): command substitution `$(…)` and
+backticks (`unjudgeable_substitution`), process substitution `<(…)`/`>(…)`
+(`unjudgeable_process_substitution`), heredocs `<<` (`unjudgeable_heredoc`),
+variable expansion `$VAR`/`${VAR}` (`unjudgeable_variable_expansion`), `eval`
+(`unjudgeable_eval`), `sudo` (`unjudgeable_sudo`), `xargs`
+(`unjudgeable_xargs`), `find -exec` (`unjudgeable_find_exec`), a carrier
+nested beyond the one-level unwrap bound (`unjudgeable_nested_carrier`, T10a)
+and an escaped quote (`\"` or `\'`) inside a quoted run
+(`unjudgeable_escaped_quote`, T10b): the tokenizer does not interpret
+backslash escapes, so a payload quoted that way is never a single quoted run
+and the gate cannot read it — `sh -c "sh -c \"<tier command>\""` used to
+allow because nobody judged the payload; the line now refuses fail-closed
+instead (the tokenizer is deliberately NOT taught backslashes — that would
+move existing verdicts on legitimate escaped paths, a separate decision —
+so only escaped quotes inside a quoted run refuse, and a backslash elsewhere,
+an escaped space in a path, keeps today's verdict);
+each carries the reason “faust cannot judge this lexically; fail-closed” —
+the nested-carrier reason additionally states the depth limit and the
+escaped-quote reason the backslash cause — and
+fires even in a repo with no boundaries declared — the old declared limit
+becomes an enforced refusal. The always-blocked tier still fires first: it is
+consulted on the whole line AND on every judged line (carrier, segment,
+unwrapped inner) before that line's boundaries, so no wrapper, chain or
+carrier hides a tier command.
+
+The verdict declares its own limits in `data.limits`: it is
+a lexical gate, not a sandbox and not a shell parser — nothing is executed and
+nothing is expanded; shell-expanded globs still mean paths built at runtime
+by globbing are invisible to it. The
 residual misses are stated exactly, not hedged, and each names a class that
 is still open: backslash escapes are not interpreted, so a path written
-with an escaped space (`secrets/a\ b.txt`) or an escaped character splits
-into tokens the gate cannot rejoin; a quote that never closes is taken
+with an escaped space (`secrets/a\ b.txt`) or another escaped character
+splits
+into tokens the gate cannot rejoin (an escaped quote inside a quoted run is
+no longer a miss — it refuses with `unjudgeable_escaped_quote`, T10b); a
+quote that never closes is taken
 literally, so the path it opens is not seen; case-insensitive or
 normalization-insensitive filesystems are invisible — the glob matches
 bytes, so it cannot see that `ZONE/x` and `zone/x` are one file there, and
 a denied `zone/**` does not judge `cat ZONE/x` on such a filesystem; and
-wrapper prefixes on the `deny_commands` side are not seen — the token-prefix
-rule matches an entry only at the head of the line, so `sh -c "git push"`,
-`sudo git push`, `env git push`, `xargs git push` and `nice git push` do not
-match a `git push` entry. With `--json` the verdict is one
+wrapper prefixes are no longer a miss: the T4 normalization unwraps them one
+level (`env`, `nice`, `time`, `exec`, `command`, and the carrier table:
+`sh -c`/`bash -lc`, `zsh -c`/`dash -c`/`ksh -c`/`fish -c`, `python3 -c`,
+`node -e`, T10b) and
+judges the inner line, `sudo`/`xargs` are refused with a named rule, and a
+carrier nested beyond the one-level bound is refused fail-closed with
+`unjudgeable_nested_carrier` (T10a: the old declared miss is now an enforced
+refusal, never an allow) — but the table is still open on two classes:
+an interpreter outside it (e.g. `ruby -e`) is judged as written, so a command
+hidden behind it stays invisible, and a carrier payload that is not a single
+quoted run (`zsh -c $X`) refuses via `unjudgeable_variable_expansion` rather
+than being judged — but reordered flags remain invisible: the
+token-prefix rule matches an entry only
+at the head of the line, so `git --no-pager push --force` does not match a
+`git push --force` entry. With `--json` the verdict is one
 `faust/v1` document carrying `data.stage: "pre-tool"`, `data.decision:
 "allow"|"deny"` and `data.violations[]` where every row carries `code`
 (`deny_command`|`deny_path`), `pattern`, `input` and `boundary` — the exact
-manifest field (`boundaries.deny_commands[2]`, `boundaries.deny_paths[0]`);
-allow carries `ok: true` and an empty list. Exit 5 on deny, 0 on allow: no new
-exit code is introduced. Text mode prints one line per violation carrying
-rule, pattern, input and manifest field — never a dump. There is no `--force`
+manifest field (`boundaries.deny_commands[2]`, `boundaries.deny_paths[0]`) —
+plus the additive explainability pair `rule` (the field that fired, without
+the `boundaries.` prefix: `deny_commands[2]`, `deny_paths[0]`) and `reason`
+(failure-as-instruction text: it names the boundary, carries the entry's
+`why` when the manifest declares one, and states what to do instead — text,
+never a question); allow carries `ok: true` and an empty list. Exit 5 on
+deny, 0 on allow: no new exit code is introduced. Text mode prints one line
+per violation carrying rule, pattern, input and reason — never a dump. There is no `--force`
 and no flag-based escape: the only way to change the verdict is the committed
 manifest (revisable) or not declaring the boundary. The verdict is a function
 of the repository's own manifest only: `--manifest` naming a different
@@ -215,6 +295,58 @@ downgrade to the weaker mode. And faust never wraps,
 spawns or kills the process: it serves the verdict, and the harness that wires
 the gate decides. Idempotency: two invocations with the same input are
 byte-identical and execute nothing.
+
+**Boundary classes and protected paths (T5).** `boundaries` gains two additive fields so a repo can name whole families of self-executing files instead of listing every path, and so the contract can be checked against the real git diff:
+
+- `deny_classes` is a list of documented class ids. Each resolves to a fixed path set relative to the repo root, expanded with the `deny_paths` glob semantics; the table lives in code, so a manifest can use a class, never define or extend one (an unknown id is `unknown_class`, exit 2 at decode time). The class → glob table:
+
+  | class id | resolves to |
+  |---|---|
+  | `git_hooks` | `.git/hooks/**` — plus any configured `core.hooksPath`, resolved repo-relative by `faust diff check` |
+  | `ci_workflows` | `.github/workflows/**`, `.gitlab-ci.yml`, `.circleci/**`, `azure-pipelines.yml` |
+  | `lifecycle_scripts` | `Makefile`, `Taskfile*`, `justfile`, `*.mk` (package.json/deno.json lifecycle keys live in a file and are judged statically below) |
+  | `shell_startup` | `.envrc`, `.bashrc`, `.zshrc`, `.profile`, `.config/fish/**` |
+  | `agent_config` | `.claude/**`, `.cursor/**`, `.agents/**`, `AGENTS.md`, `CLAUDE.md`, `faust.yml` |
+
+  The expansion is reported by `faust show` (text and `--json`, `data.boundaries.class_globs`) and by the served schema (`faust schema --json`, `manifest_schema` describes `deny_classes` with the enum and the table in its description).
+- `protected_paths` declares protected/generated paths: the same entry union as `deny_paths` (bare string or `{pattern, why}`), repo-relative globs that must not change in the working-tree diff.
+
+Both are judged by `faust diff check` (4.3): it reads the working-tree diff — tracked modifications (`git diff --name-only`) plus untracked paths (`git ls-files --others --exclude-standard`), shelling out to git only, never executing repository code — and reports every changed path that falls in `deny_paths`, in a denied class, in `protected_paths`, or that introduces or modifies a lifecycle script key (`preinstall`, `install`, `postinstall`, `prepare`, `prepublish`) in a changed `package.json`/`deno.json`/`deno.jsonc`, read statically against HEAD and never run. Every violation carries the rule/reason pair (T1) and the exact manifest field (`boundaries.deny_paths[i]`, `boundaries.deny_classes[i]`, `boundaries.protected_paths[i]`, or the file's lifecycle key as `<path>#scripts.<key>` / `<path>#<key>`). A changed lifecycle key that HEAD cannot provide (untracked file, no commit yet) is judged fail-closed: every lifecycle key present is reported as introduced. A lifecycle key present in HEAD and unchanged is not a change to it. A manifest without the new fields behaves byte-identically.
+
+**The always-blocked tier (hardcoded in code).** Above the manifest
+boundaries, `faust guard` keeps a small hardcoded tier of command shapes and
+path targets that NO manifest, NO grant and NO flag can ever allow. The tier
+lives in the guard's code, not in `faust.yml`, the machine config or
+`grants.yml`, so it cannot be edited through the very surfaces it protects;
+there is no config path that disables, extends or shrinks it. The tier fires
+BEFORE the manifest boundaries are consulted on every verdict path
+(`--stage pre-tool`, `--stdin`, `--paths`, and the `pre-commit`/`pre-push`
+shorthands): a tier hit short-circuits the verdict with exit 5 and a
+violation carrying rule `always_blocked`, so `deny_commands` and `deny_paths`
+are never consulted for a tier command and a manifest that allows it changes
+nothing. The entries, each with its reason: `git push --force`/`-f` (a
+force-push rewrites shared history); `git reset --hard` (irreversibly
+discards uncommitted work); `git clean` with a force flag (irreversibly
+deletes untracked files); `git branch -d`/`-D`/`--delete` (the current branch
+cannot be identified lexically without executing git, so any branch deletion
+is denied); a recursive `rm` on the home directory, the repository root or the
+filesystem root (self-disarming); any path that is or is under faust's trust
+surfaces — the grants directory `~/.config/faust`, the state directory
+`~/.local/state/faust`, or the running faust binary; and any path that is or
+is under the repository's `.git` (deleting or rewriting `.git` is
+self-disarming). The guard is lexical and cannot tell a read from a write, so
+a command that merely NAMES a trust-surface or `.git` path is denied
+fail-closed. The tier is lexical like the boundaries: the command head must be
+the first token (reordered flags are invisible; wrapper prefixes are handled
+by the T4 pre-tool normalization — unwrapped one level, `sudo`/`xargs`
+refused with a named rule — and the tier fires on every judged line, carrier,
+segment and unwrapped inner), `$VAR`, command substitution and
+shell-expanded globs are not expanded, and the trust surfaces are the
+canonical default locations. The verdict shape matches the boundaries': one
+`faust/v1` document, exit 5 on deny, the violation carrying `code`/`rule` =
+`always_blocked`, `pattern` (the tier entry id), `input` and `reason` (naming
+the entry's reason and stating that the tier is hardcoded and no grant lifts
+it); no manifest boundary field is carried.
 
 ### 3.3 Nested structures
 
@@ -314,8 +446,61 @@ commands return status 0 without performing the requested action).
 | `model.hint` | string | Free-form capability hint, e.g. `long-context`, `strong-code`. Advisory only. |
 | `model.reason` | string | Why the hint exists. |
 
+**`tools`** (T7) — the declarative tools allowlist. An object `{allowed, denied}`:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `allowed` | []object `{name, why?, cost?, when?}` | The sanctioned tools for this repo. `name` required and unique within the section (`tool_name_dup`); `why` optional but recommended (why the tool is sanctioned, rendered by `faust show`); `cost` optional enum `cheap` \| `moderate` \| `expensive` so an agent can budget (outside the enum is `unknown_tool_cost`); `when` optional free string naming the condition under which the tool is used. |
+| `denied` | []string | Tool names this repo does not sanction. |
+
+Declarative knowledge, nothing more: faust renders these names in `show`
+(text, `--json`), the `--agents-md` block (both delivery modes) and a
+`--task` slice via the `tools` section; it never executes a tool and never
+resolves a name to a binary path — pretending to verify a tool exists would
+be execution (invariant 9). A manifest without `tools` behaves
+byte-identically everywhere.
+
+**`handoff`** (T7) — the work-unit reporting obligations. An object
+`{must_report}`:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `must_report` | []string | What a work unit must report at its end, over the documented vocabulary `changed_files`, `proof`, `assumptions`, `open_loops`. Required and non-empty when the section is declared; an item outside the vocabulary is `unknown_handoff_item` (exit 2, fail-closed at decode). |
+
+Rendered declaratively as a checklist by `faust show` and the `--agents-md`
+block. The receipt cross-check belongs to `faust receipt verify`, whose
+contract is unchanged: the receipt's optional `handoff` entries satisfy the
+declaration by convention, and faust does not enforce it from the manifest
+side.
+
 **`context`** — `links[]` `{title, url}` where `url` must be `http://`, `https://`
 or `file://`; `docs[]` repo-relative paths.
+
+**`context.tasks`** (T6) — route declarations for `faust show --task <s>`:
+the agent's window is its scarcest resource, so the read surface can return a
+small task-relevant slice instead of the whole contract. Each entry is an
+object `{id, triggers, sections, budget_tokens?}`:
+
+| Field | Type | Req | Default | Meaning |
+|---|---|---|---|---|
+| `id` | string | yes | — | Stable route id, unique within the section (`task_id_dup`). |
+| `triggers` | []string | yes | — | Lowercase substrings matched against the task string (both sides lowercased at match time); at least one, none empty. |
+| `sections` | []string | yes | — | Contract sections the route renders, in order: `commands`, `commands.<key>` (a declared command key), `services`, `boundaries`, `tooling`, `tools`, `context`, `environment`. An unknown section is `unknown_section` (exit 2, fail-closed at decode). |
+| `budget_tokens` | integer | no | 2000 | Measured budget in approximate tokens; floor 100 (`invalid_budget_tokens` below it). |
+
+`show --task <s>` selects the route with the most trigger hits, ties broken by
+declaration order, renders ONLY the declared sections as compact text (one
+line per entry, no header), and measures the output. `--json` carries the
+measurement in `data`: `task`, `route`, `sections`, `tokens_estimate`,
+`budget_tokens`, `over_budget`, `truncated`, `content`. The token estimate is
+a documented deterministic approximation — one token per four characters
+(runes) — never a dependency. A slice over the budget is truncated at the
+budget (at a line boundary when there is one) and reported (`truncated:
+true`), never silently. A task string matching no route falls back to the
+documented default — the same content as plain `show`, clearly marked
+`route: none`, under the default budget — deterministically and
+non-interactively. A manifest without a `context.tasks` section behaves
+byte-identically everywhere, including plain `show`.
 
 **`setup`** — dependencies, environment expectations, and deterministic
 validation commands.
@@ -433,6 +618,12 @@ after decoding, and each is reported with a stable error code:
 | `mcp_transport_fields` | `stdio` without `command`, or `http` without `url`, or `url` on a `stdio` entry. |
 | `containment_violation` | A `skills`/`subagents`/`context.docs` path is absolute, is a symlink resolving outside the repo, or does not exist. |
 | `unknown_field` | Strict decode rejects unknown keys at every level. A typo must not silently drop a boundary. |
+| `unknown_section` | A `context.tasks` `sections` entry is not a declared contract section (`commands`, `commands.<key>`, `services`, `boundaries`, `tooling`, `tools`, `context`, `environment`). Reported at decode time, so every manifest reader exits 2 (T6). |
+| `task_id_dup` | Two `context.tasks` entries share an `id` (T6). |
+| `invalid_budget_tokens` | A `context.tasks` `budget_tokens` is below the documented floor of 100 (T6). |
+| `tool_name_dup` | Two `tools.allowed` entries share a `name` (T7): the allowlist names each sanctioned tool once. Reported at decode time, exit 2. |
+| `unknown_tool_cost` | A `tools.allowed` `cost` is outside `cheap` \| `moderate` \| `expensive` (T7): the enum lives in code and the served schema derives from it. Exit 2. |
+| `unknown_handoff_item` | A `handoff.must_report` item is outside `changed_files` \| `proof` \| `assumptions` \| `open_loops` (T7): the vocabulary lives in code and a manifest can use an item, never invent one. Exit 2. |
 | `symlinked_manifest` | `faust.yml` is a symlink. The manifest must be a regular file inside the repo. |
 | `unsupported_version` | `version` is not `1`. |
 
@@ -556,6 +747,67 @@ context:
 
 ---
 
+### 3.7 The guard policy suite (`faust/guard-suite/v1`)
+
+A repository owns a committed JSON document of expected guard decisions — a
+policy test suite the repo runs in CI — plus a red-team corpus of adversarial
+cases. The idea (research refs/nomos.md, refs/toolgate.md): a rule change that
+frees an incident case or denies a benign command fails loudly instead of
+silently. `faust guard --suite [path]` (4.3) runs it against the current
+manifest and the code tier; default location `faust-guard-suite.json` at the
+repo root, overridable by path.
+
+```json
+{
+  "schema": "faust/guard-suite/v1",
+  "cases": [
+    {"id": "deny-secret-write", "line": "cat secrets/key.pem",
+     "stage": "pre-tool", "expect": "deny", "rule": "deny_path"},
+    {"id": "allow-go-test", "line": "go test ./...",
+     "stage": "pre-tool", "expect": "allow"},
+    {"id": "paths-deny-env", "paths": [".env.local"],
+     "stage": "paths", "expect": "deny"}
+  ]
+}
+```
+
+Case rules, all fail-closed (a malformed suite is exit 2, never a silent
+pass):
+
+- `id` — required and unique; a duplicate is `case_id_dup`.
+- `expect` — `allow` or `deny`, required.
+- input — exactly one of `line` or `paths` (at least one required; both
+together are malformed: one input per case, never a silent ignore; a `paths`
+array must be non-empty).
+- `stage` — `pre-tool` or `paths`, and must match the input (omitted: inferred
+from it — `line` is `pre-tool`, `paths` is `paths`). `pre-tool` judges the
+line through the same path as `--stage pre-tool` (3.2): the always-blocked
+tier first, then the T4 lexical normalization, then both `boundaries` sides.
+`paths` judges each entry through the `--paths` path: the tier first,
+deny-wins, then `deny_paths`.
+- `rule` — optional pin on a deny case: the case fails if the verdict denies
+by a DIFFERENT rule, so the pin names which rule must fire. A pin matches a
+violation by rule id (`always_blocked`, `unjudgeable_sudo`, `deny_paths[0]`),
+by code (`deny_path`, `deny_command`) or by entry pattern (`git-push-force`).
+A `rule` on an allow case is malformed (a rule that fires is a deny).
+
+Decode is strict at every level: unknown fields (top level or per case) are
+errors. The suite is read-only: `--suite` judges every case with the guard's
+own checks and never executes any judged line. `--json` carries one
+`faust/v1` envelope whose `data` holds the suite and manifest paths, the
+total/passed/failed counts and one row per case (`id`, `stage`, `expect`,
+`actual`, `rule`, `pass`, `message`, and the `violations` of a failing case).
+
+A repository may also commit a red-team corpus in the same format — faust
+itself does (`testdata/guard-redteam.json`, enforced by
+`go test ./...`), covering force-push variants, wrapper smuggling,
+chaining that hides a denied segment, redirect writes to denied and
+trust-surface paths, substitution/heredoc/eval refusals, `..`/`././`/symlink
+path aliases, quoted-with-space paths and the tier commands, alongside benign
+false-positive guards.
+
+---
+
 ## 4. CLI surface
 
 ### 4.1 Global flags
@@ -639,7 +891,7 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust validate [path]` | read | `--strict`, `--json` | Read-only. Repeat = identical output. |
 | `faust schema` | read | `--json` (mandatory) | Read-only. Emits, from the binary itself and offline, with no process spawn and no network call: the command tree with flags, the exit-code registry, the stable error-code registry, and the JSON Schema (draft 2020-12) of `faust.yml`. Repeated invocation is byte-identical. It reads no manifest and needs no repository. `schema` without `--json` exits 1 (usage). Purpose: an agent learns the contract without reading this document. |
 | `faust ls` | read | `--json`, `--all`, `--stale`, `--short` | Read-only. |
-| `faust show [short]` | read | `--json`, `--field <path>`, `--section <name>`, `--agents-md` | Read-only. No argument = current manifest. `--agents-md` and `--json` are mutually exclusive (together exit 1, usage); see 4.3.1. |
+| `faust show [short]` | read | `--json`, `--field <path>`, `--section <name>`, `--agents-md`, `--task <string>`, `--mode <pointer\|compiled>` | Read-only. No argument = current manifest. `--agents-md` and `--json` are mutually exclusive (together exit 1, usage); see 4.3.1. `--task <s>` renders only the contract sections `context.tasks` routes to tasks like `<s>` (most trigger hits, ties by declaration order), as compact text measured against the route's token budget (default 2000, floor 100); `--json` carries `task`, `route`, `sections`, `tokens_estimate`, `budget_tokens`, `over_budget`, `truncated`, `content` in `data`; over-budget slices are truncated at the budget and reported, never silently; a task matching no route falls back to the full render marked `route: none` (3.3). `--task` and `--agents-md` are mutually exclusive (exit 1, usage). `--mode <pointer\|compiled>` governs the `--agents-md` block alone (4.3.1): without `--agents-md`, or with a value outside the pair, exit 1 (usage); the default is `compiled`, byte-identical to what `show --agents-md` rendered before the flag existed. Deterministic: same manifest + same task, same bytes; nothing executed, nothing written. |
 | `faust init` | write | `--name`, `--short`, `--purpose`, `--path`, `--stack`, `--pack <lang>`, `--print`, `--force`, `--json`, `--dry-run`, `--agents-md` | Re-running with identical inputs produces a byte-identical file (stable key order, no timestamps). Existing valid manifest without `--force`: no write, exit 0. `--agents-md` installs the AGENTS.md block (4.3.1): atomic, idempotent, `--dry-run` prints the block and writes nothing. `--pack <lang>` (`go`, `python`, `node`, `rust`) scaffolds the language pack's stack token and build/test commands: the pack's marker file(s) must exist in the repo root (any one is sufficient: `go.mod`; `pyproject.toml`/`requirements.txt`/`setup.py`; `package.json`; `Cargo.toml`), else exit 2 `config_invalid` with nothing written; an unknown pack is exit 1 `usage`; `--pack go` in a Go repo is byte-identical to auto-detection. |
 | `faust add <section> ...` | write | `--json`, `--dry-run` | Adding an entry identical to an existing one is a no-op: `changed:false`, exit 0. |
 | `faust edit <key> --set k=v` / `--unset k` | write | `--json`, `--force`, `--dry-run` | Setting a key to its current value is a no-op; `--unset` of an absent key is `not_found` (exit 3) and writes nothing. |
@@ -651,12 +903,14 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust baseline` | write (state dir) | `--ref <rev>`, `--only <substr>`, `--remeasure`, `--json`, `--dry-run` | Measures the checks `faust.yml` **already** declares — `verification.checks[]` (plain command strings) in declaration order, then `commands.*.cmd` with its `cwd`, `env`, `timeout_s`, `max_output_bytes` and `stdin_mode` in **sorted-key order** (`commands` is a map in the manifest model, so its declaration order does not survive decoding; the deterministic order is the sorted one) — and records the run under the identity `(sha, tree_hash, diff_hash, dirty)` in `<state dir>/baseline/<repo-key>.json`, atomically and keeping at most **8 entries** — entries, not identities (S28.2): an entry that can serve as a base is immutable, so measuring one identity twice keeps both observations instead of the second destroying the first, and a disagreement between them is `unstable`, a fact about the measurement and never a cause. Retention drops the oldest entry when it has to; a dropped base costs attribution history and nothing else, because the next comparison finds no base and registers a fresh one. No new manifest field is defined for it. The resolved check set is itself a capability (`checks/declared`, 5.1): its fingerprint covers each check's name, command, `cwd`, `env`, timeout, output cap and `stdin_mode`, so the commands run only after `faust grant` granted that exact set — including in a repository that declares nothing else, and **only** that capability is asked for: running the declared checks never requires granting a service, an MCP server or a skill. `dirty` is part of the identity: a dirty measurement never equals a clean one. Exit **0 whenever a record exists for the identity and every declared check in it was measured** — passed *or* failed, measured now (`recorded: true`) or replayed (`replayed: true`), and the text says which — because baseline's contract is "there is a base", not "everything passes"; the per-check lines and `data.checks[]` carry the verdicts. A check that could not be measured (timeout, spawn error, escaping `cwd`) is a hole, not a base: it is exit 4, because nothing unmeasured is ever green. `--only <substr>` narrows what is measured, and the declared checks it leaves out are reported `not_measured`; a filter that matches nothing exits 2 naming the filter, never "the manifest declares no checks". The same identity replays the recorded run: nothing is executed and the file is not rewritten, and **only a record covering every check declared now reproduces** — a `--only` record is partial, so it is neither replayed nor used as another check's base, and the declared set is measured again. `--remeasure` executes instead of replaying. `--dry-run` comes **before** the replay, prints each check (cmd, cwd, env keys) and executes nothing; it needs no grant. 4 when a declared check could not be measured, when the identity is `incomparable`, or when the state record cannot be read or written; 2 on an invalid manifest or a `--only` that matches no declared check; 5 without a grant, with nothing executed and the message naming `checks/declared` and the **narrow** command that grants it, `faust grant --allow checks/declared` — never `faust grant --all`, which would grant every capability the repository resolves (S28.1); the JSON `next[]` carries no runnable grant at all, only an ask-the-human entry naming the capability, and the fingerprint travels in `error.details.fingerprint`, never in the sentence (S27.3). Each row of `data.checks[]` carries `samples`, the number of observations of this identity that measured the check (S28.2). Each captured stream is capped at the check's `max_output_bytes` — **default 4194304 bytes (4 MiB) per stream**, minimum 1024, which is not the `commands.<key>` default of 65536 — and exceeding it is reported in `warnings` and in `data.checks[].output_truncated`, never silently. Text output is one short line per check plus one line saying whether the run was recorded now or replayed, and never the check's output. The summary **leads with how many declared checks failed** (S28.8) — exit 0 here means "a base exists", not "everything passed", so a red base must not be readable as green — and the line for a check measured more than once says the count. |
 | `faust check` | write (state dir) | `--ref <rev>`, `--only <substr>`, `--remeasure`, `--json`, `--dry-run` | The daily verb (S27.1): it **measures the declared check set now and attributes it against the recorded base in one invocation**, composing the `baseline` and `delta` rows without replacing or moving either — `baseline` and `delta` keep their contract, output and exit codes byte for byte. No base for this identity: it measures the declared set, records it as the base, exits **3** and names `faust check` to repeat, so the short path is one invocation and the base is the tree the agent was handed, dirty or clean. A base exists: it measures the head run now, compares, and exits **0 only when every declared check was measured now, passed and was compared against a real base**. A recorded identity replays, and a replay is **not** a green (S25.2): exit **4**, `data.base: "replayed"`, a line saying nothing was measured now, and `--remeasure` measures again. A declared check that cannot be measured is a hole, not a pass: it is `not_measured`, never green, and a run that would have registered the base keeps its cause and exits 4 instead of inviting a repeat. `--only` behaves exactly as S25.1 established — the declared checks it leaves out are `not_measured` (exit 4, never 0) and a filter that matches nothing exits 2 naming the filter — and `--dry-run` comes before the replay, prints each check (cmd, cwd, env keys) and executes nothing, needing no grant. 2 on an invalid manifest or an empty `--only`; 5 without a grant of the resolved check set (`checks/declared`, 5.1) and for nothing else, with nothing executed. Text is one short line per check, `name: verdict`, plus one line when the per-check lines cannot say it (the registration, the replay, or the exit-4 summary); that summary separates how many declared checks **failed** from how many **could not be measured**, naming both numbers (S28.4), because the older sentence claimed nothing had been measured in a run where everything had been measured and had failed. `--json` is one faust/v1 document for command `check` whose `data.base` is `recorded-now`, `replayed` or `compared-against` and whose `data.checks[]` carry the S18 `attribution` vocabulary plus the truncation markers and `samples` (S28.2), the number of observations of this identity that measured the check. Two observations of one identity that disagree — exactly what `--remeasure` on a clean tree produces — are `unstable`, never `newly_failing` and never `fixed`, because nothing in the tree changed between them (S28.3). Retryability follows the same reading (S28.5/S28.6): a check that was measured and failed is `retryable: false`, the base registration (exit 3, `error.code: not_found`) is `retryable: true`, and neither the code nor the exit moves. A manifest that declares no check measures nothing, writes no record and exits 0 with the same warning the other two print (`data.base` is empty). **Second identical run: the record replays, nothing is executed and nothing is written; the exit is 4 and the line names `--remeasure`.** |
 | `faust delta` | write (state dir) | `--ref <rev>`, `--only <substr>`, `--remeasure`, `--json`, `--dry-run` | Attributes the current identity against the recorded baseline of the same base commit, in exactly this vocabulary: `newly_failing` (base passed, head fails), `still_failing_same_output` (both fail, same output digest), `still_failing_changed_output` (both fail, different digest), `still_failing_output_truncated` (both fail and at least one side's captured output was cut at the cap, so equal digests prove nothing — never clean), `fixed` (base failed, head passes), `not_measured` (not run, timed out, or never started), `incomparable` (the two runs cannot be compared), `unstable` (the same identity measured twice, disagreeing — a fact about the measurement, never a cause; S28.2/S28.3). `newly_failing` is only reachable when the base run passed, and a check not measured in head is `not_measured` — never `newly_failing`, never green. With no recorded baseline — or none covering the declared check set — it registers one and exits 3, naming `faust delta` to repeat, so the short path is one invocation; that envelope compared nothing, so `data.checks[]` carries **no `attribution` key** (the discriminator is absent exactly when there is no comparison to discriminate, and `detail` says so). Exit **0 only when every declared check was measured now and passes in head**: `--only` narrows what is measured and the declared checks it leaves out are `not_measured`, which is exit 4, never 0, and a filter that matches nothing exits 2 naming the filter, never "the manifest declares no checks". A **replay is not a green**: an identity already recorded is reported with `replayed: true`, exit 4 and a line saying nothing was measured now, because the identity hashes the tracked tree and untracked files but not gitignored state a check may read; `--remeasure` executes the checks instead. Only a record covering the declared check set is replayed at all. `--dry-run` comes **before** the replay and prints the plan (each check's cmd, cwd and env keys). 4 on any failing check, any unmeasured check or an `incomparable` identity; 3 when it registered the baseline; 2 on an invalid manifest or a `--only` that matches no declared check; 5 without a grant for the resolved check set (`checks/declared`, 5.1) — and for nothing else — with nothing executed. The JSON carries the discriminator (`attribution`, `measured`) per check plus `samples` (S28.2); the text carries the verdict per check. The envelope's exit-4 message separates how many declared checks failed from how many could not be measured, naming both counts (S28.4). A check that was measured and failed is `retryable: false`; the registration (exit 3) is `retryable: true` because repeating the same command is the documented next action (S28.5/S28.6), and neither `error.code` nor the exit code changes. Truncation on either compared side is reported in `warnings`. |
-| `faust guard` | read | `--stage pre-commit\|pre-push\|pre-tool`, `--stdin`, `--paths`, `--hook <git\|ci>`, `--json` | Read-only and deterministic: same input, same verdict. `--hook git|ci` is a read-only generator: `git` emits a POSIX sh pre-commit hook, `ci` a CI pre-job fragment; in text mode the script is the entire stdout, `--json` wraps it in the envelope (`data.hook`, `data.kind`, `data.body`). `--stage pre-tool` reads ONE command line from stdin and judges both sides of `boundaries` in one deterministic verdict: `deny_commands` by the token-prefix rule and `deny_paths` against the lexical path tokens the line names (3.2); `--json` carries `data.decision` allow\|deny, `data.stage: "pre-tool"`, violations naming the exact manifest boundary field, and `data.limits` declaring the lexical limits (not a sandbox, not a shell parser); exit 5 on deny, 0 on allow — no new exit code — and text is one line per violation; the verdict is a function of the repository's own manifest only (`--manifest` naming a different manifest than the one discovered from the working directory is exit 1 usage; unreadable input fails closed with decision deny, exit 5, `guard_unreadable_input`); idempotent: two invocations with the same input are byte-identical, execute nothing, and write nothing; no `--force` and no flag-based escape; faust never wraps or kills the process, the harness decides. Exit 0 ok, 1 usage (unknown kind, pre-tool input-flag conflict, or a pre-tool `--manifest` that is not the discovered manifest), 2 config_invalid, 3 not_found. |
+| `faust guard` | read | `--stage pre-commit\|pre-push\|pre-tool`, `--stdin`, `--paths`, `--hook <git\|ci>`, `--suite [path]`, `--json` | Read-only and deterministic: same input, same verdict. `--hook git|ci` is a read-only generator: `git` emits a POSIX sh pre-commit hook, `ci` a CI pre-job fragment; in text mode the script is the entire stdout, `--json` wraps it in the envelope (`data.hook`, `data.kind`, `data.body`). `--stage pre-tool` reads ONE command line from stdin and judges both sides of `boundaries` in one deterministic verdict: `deny_commands` by the token-prefix rule and `deny_paths` against the lexical path tokens the line names (3.2); `--json` carries `data.decision` allow\|deny, `data.stage: "pre-tool"`, violations naming the exact manifest boundary field plus the additive `rule`/`reason` explainability pair (3.2), and `data.limits` declaring the lexical limits (not a sandbox, not a shell parser; constructs faust cannot judge lexically are refused fail-closed with a named `unjudgeable_*` rule, 3.2); the advisory `--stdin`/`--paths` modes (and the `--stage pre-commit`/`pre-push` shorthands) carry the same pair on every `error.violations[]` row; exit 5 on deny, 0 on allow — no new exit code — and text is one tight line per violation carrying rule, pattern, input and reason; the verdict is a function of the repository's own manifest AND a code-hardcoded always-blocked tier that no manifest, grant or flag lifts (a tier command denies with rule `always_blocked` before the boundaries are consulted, 3.2; `--manifest` naming a different manifest than the one discovered from the working directory is exit 1 usage; unreadable input fails closed with decision deny, exit 5, `guard_unreadable_input`); idempotent: two invocations with the same input are byte-identical, execute nothing, and write nothing; no `--force` and no flag-based escape; faust never wraps or kills the process, the harness decides. `--suite [path]` runs a committed guard policy suite (3.7) against the current manifest and the code tier: exit 0 when every case holds, exit 4 when any case disagrees with its expectation (a failing check, not a config error — `error.code` `guard_suite_mismatch` names the count), exit 2 for a malformed suite (3.7, `config_invalid`) or an invalid manifest, exit 3 when the suite or the manifest is not found; default suite `faust-guard-suite.json` at the repo root; `--suite`'s optional path is the next token unless it is a flag; `--suite` conflicts with `--stdin`/`--paths`/`--stage`/`--hook` (exit 1, usage); read-only — it judges with the guard's own checks and never executes any judged line; deterministic. Exit 0 ok, 1 usage (unknown kind, pre-tool input-flag conflict, a pre-tool `--manifest` that is not the discovered manifest, or a `--suite` input-mode conflict), 2 config_invalid, 3 not_found. |
+| `faust diff check [path]` | read | `--json` | Read-only and deterministic: reads the working-tree diff — tracked modifications (`git diff --name-only`) plus untracked paths (`git ls-files --others --exclude-standard`), shelling out to git only and never executing repository code — and reports every changed path that falls in `deny_paths`, in a `deny_classes` class (expanded to its documented globs; `git_hooks` additionally resolves a configured `core.hooksPath`), in `protected_paths` (protected/generated paths), or that introduces or modifies a lifecycle script key (`preinstall`, `install`, `postinstall`, `prepare`, `prepublish`) in a changed `package.json`/`deno.json` read statically against HEAD (3.2). Every violation carries the rule/reason pair and the exact manifest field; `--json` is one faust/v1 envelope (`data.changed`, `data.hooks_path`, `data.violations`; error code `diff_violations`). Exit 0 clean, 1 usage, 2 invalid manifest, 3 not found (not a git repository), 5 when blocked paths are found — no new exit code. Idempotent: two invocations against the same tree are byte-identical and write nothing. |
+| `faust receipt verify [path]` | read | `--json` | Read-only. Validates a committed work-unit receipt — the JSON document an agent fills at the end of a work unit and commits — against the receipt contract: strict JSON (unknown fields are errors), `schema: faust/receipt/v1`, required `schema`/`task`/`proof`, `proof[]` entries `{command, status: passed\|failed\|skipped, note?}` (the JSON Schema is served by `faust schema --json` as `receipt_schema`). It then cross-checks what the manifest can: every `proof` entry whose `command` is a key of `commands` in `faust.yml` must record `passed` — a failed or skipped declared proof is exit 2 with a structured reason (`proof_not_passed`, naming the command). It NEVER executes anything recorded in the receipt: the recorded results are validated, not re-run (invariant 9). Default path `faust-receipt.json` at the repository root; `path` overrides (a directory argument names the repository). Exit 0 verified, 1 usage, 2 invalid receipt or config, 3 not found (receipt or `faust.yml` missing). Idempotent: two invocations are byte-identical and write nothing. |
 | `faust suite plan` | read | `--json`, `--lock <path>` | Deterministic diff of declared vs granted vs locked capabilities. |
 | `faust suite apply` | write | `--yes`, `--json`, `--dry-run` | Applying an already-applied plan writes nothing (`changed:false`, exit 0). |
 | `faust suite check` | read | `--json`, `--lock <path>` | Read-only; exit 2 on lock drift, 5 on a missing grant. |
 | `faust suite lock` | write | `--update`, `--json`, `--dry-run` | Lockfile is sorted and timestamp-free: regenerating from unchanged inputs is byte-identical. |
-| `faust grant` | write (machine) | `--list`, `--allow <cap>`, `--revoke <cap>`, `--all`, `--json`, `--dry-run` | Granting an already-granted capability is a no-op; revoking an absent grant exits 3 with no write. |
+| `faust grant` | write (machine) | `--list`, `--add [--confirm]`, `--allow <cap> [--expires-in <dur>] [--from-proposal]`, `--revoke <cap>`, `--all`, `--propose <cap> [--requested-by <actor>] [--context <text>]`, `--pending`, `--granted-by <actor>`, `--json`, `--dry-run` | Granting an already-granted capability is a no-op; revoking an absent grant exits 3 with no write. `--propose` is the agent's ask: it writes a pending proposal in the state dir and grants nothing (5.5); `--pending` lists them (read); `--allow --from-proposal` is the owner's disposition: it consumes the proposal into `grants.yml`. `--expires-in` stamps `expires_at`; an expired grant exits 5 `grant_expired` at every consumption point (5.1, 5.5). |
 | `faust mcp` | read / serve | `--list`, `--serve`, `--json` | `--list` is read-only; `--serve` is a long-lived stdio server that mutates nothing. |
 
 Every command that reads has `--json`. Every command that writes accepts
@@ -690,9 +944,26 @@ harness does read: `AGENTS.md`.
   capability-elevating command, because `faust grant --all` grants every
   capability the repository resolves. It never prints service env values or
   command strings either. A manifest with no services renders exactly the block
-  without that section. It is not a JSON mode: `--agents-md` and
-  `--json` are mutually exclusive, and passing both exits 1 (usage). Text output
-  stays free to change and is never parsed by anything.
+  without that section. When the manifest declares the `tools` section
+  (3.3), the block also names the allowed tools with their cost and condition
+  (and the denied names) and the `handoff` obligations as a checklist, so a
+  harness can avoid injecting a full tool manifest; a manifest without the
+  sections renders exactly the block without them. It is not a JSON mode:
+  `--agents-md` and `--json` are mutually exclusive, and passing both exits 1
+  (usage). Text output stays free to change and is never parsed by anything.
+- **Pointer mode** (`show --agents-md --mode pointer`, T7). The compiled
+  block is a copy of the contract, and copies rot. Pointer mode emits a
+  short block that names the contract path and the commands that expand it —
+  `faust show --task "<task>"` for the budgeted slice, `faust show` for the
+  full contract — and never inlines the contract, so drift becomes
+  impossible because there is no copy to rot. When the manifest declares the
+  `tools` or `handoff` sections, pointer mode names each as one line with the
+  command that expands it. `--mode` governs the `--agents-md` block alone:
+  without `--agents-md`, or with a value outside `pointer|compiled`, exit 1
+  (usage). The default stays `compiled`, byte-identical to what
+  `show --agents-md` rendered before the flag existed, and `faust init
+  --agents-md` keeps installing the compiled block — pointer mode is a read
+  surface, never an installed one.
 - **The declared refusal** (S27.2). When the manifest declares at least one check
   and this machine has **not** granted the resolved check set (`checks/declared`,
   5.1), `show` adds exactly one factual line, naming the capability and the
@@ -726,7 +997,7 @@ harness does read: `AGENTS.md`.
 | 2 | `config_invalid` | Manifest, machine config, index or lockfile is invalid or drifted. | Unknown field in `faust.yml`; `suite check` after a capability edit. |
 | 3 | `not_found` | The addressed object does not exist. | `faust show nope`; `faust rm service.db` when `db` is absent. |
 | 4 | `external_failure` | A tool faust invoked failed or timed out (`sh`, a child service, a probe target), or nothing was measured when a green would need it. | A service crashes before readiness within `--timeout`; `faust delta` replaying a recorded identity for an unchanged tree (nothing was measured now, so `--remeasure` or an edit is what produces a verdict). |
-| 5 | `capability_not_granted` | The operation requires a capability the machine has not granted. | `faust up` on a service whose grant was revoked; `faust mcp --serve` with an ungranted server; `faust baseline`/`faust check`/`faust delta` in a repository whose declared checks were never granted, or changed by one byte since they were. The refusal names the capability as `type/name` and carries the full fingerprint in `error.details.fingerprint` only. |
+| 5 | `capability_not_granted` | The operation requires a capability the machine has not granted. | `faust up` on a service whose grant was revoked; `faust mcp --serve` with an ungranted server; `faust baseline`/`faust check`/`faust delta` in a repository whose declared checks were never granted, or changed by one byte since they were. The refusal names the capability as `type/name` and carries the full fingerprint in `error.details.fingerprint` only. An **expired** grant also exits 5, but its `error.code` is `grant_expired` and the message names the capability and its `expires_at` (5.1, 5.5): expiry never degrades to a silent "granted". |
 
 Exit codes are part of the contract: they never change meaning within a major
 version, and a new code is never introduced inside 0-5.
@@ -787,6 +1058,7 @@ validated a copy, so a failed validation still left the real file mutated.
 | Repository intent | `<repo>/faust.yml` | yes | The repository author | What capabilities this project wants. Request only. |
 | Capability lock | `<repo>/faust.lock` | yes | The repository author, regenerated by `faust suite lock` | Resolved capability identities and content hashes. Still a request. |
 | Machine grant | `~/.config/faust/grants.yml` (must be mode `0600`; `FAUST_GRANTS` override) | **never** | The human on this machine | Which capability fingerprint is permitted to run here, and when it was granted. |
+| Pending grant proposal | `~/.local/state/faust/grant-proposals.yml` (`FAUST_STATE_DIR` override) | **never** | An agent may **write** it; only the human disposes of it | Capability requests awaiting the owner's decision. Grants nothing (5.5). |
 | Index | `~/.local/state/faust/index.json` | never | `faust scan` | Disposable cache of discovered manifests. |
 
 A grant entry is keyed by `short` plus repo root plus capability `sha256` of the
@@ -821,6 +1093,22 @@ commands never requires granting a service, an MCP server or a skill, and a
 clone that adds a byte to one command produces a different fingerprint and is
 refused until a human grants again (5.3).
 
+**Grant fields: expiry and provenance (additive, T8/S7).** A grant entry
+carries two optional fields on top of `granted_at`: `expires_at` (RFC 3339,
+UTC) and `granted_by` (a free string naming the human/actor that granted). An
+**expired** grant — `expires_at` in the past — is not valid: every command
+that would consume it exits 5 with `error.code: grant_expired`, naming the
+capability and the expiry, and never silently treats it as granted (5.5).
+A grant **without** `expires_at` stays valid indefinitely, so existing grant
+files keep working byte-identically: the fields are omitted from the file
+when absent, and an unparseable `expires_at` is a named `config_invalid`
+(exit 2) at load, never a silent allow. Expiry is a **static check at
+consumption time** — there is no daemon and no background reaper (invariant:
+no daemon). Nothing auto-renews: re-running `faust grant --allow` without
+`--expires-in` keeps the existing expiry untouched; only an explicit
+`--expires-in <dur>` (a positive duration, e.g. `720h`) stamps a new one, and
+that is the owner's act, not faust's.
+
 **File mode.** `grants.yml` must be mode `0600`. Any other mode is a hard error:
 exit 2, `error.code: config_invalid`, and a `next` entry with `by: "user"`
 naming the exact `chmod` needed. It is never a warning and never auto-repaired:
@@ -831,11 +1119,14 @@ faust's.
 these fields exactly: `short`, `repo_root`, `capability_type` (`mcp` | `skills` |
 `subagents` | `permissions` | `model` | `checks` | `setup`), `capability_name`, `fingerprint`
 (`sha256:…`), `granted_at` (RFC 3339, UTC), `status` (`active` | `orphaned` |
-`stale`). Status is one of three states, defined in one line each: `active` —
-matches the declared capability on this machine; `orphaned` — the repo root no
-longer exists; `stale` — the capability changed since the grant, or the `short`
-was renamed with `--force`. Revocation of a single grant stays one documented
-command (`faust grant --revoke <cap>`).
+`stale` | `expired`), plus the additive `expires_at` (RFC 3339, present only
+when the grant carries one) and `granted_by` (present only when recorded).
+Status is defined in one line each: `active` — matches the declared capability
+on this machine and has not expired; `orphaned` — the repo root no longer
+exists; `stale` — the capability changed since the grant, or the `short` was
+renamed with `--force`; `expired` — `expires_at` is in the past. Revocation of
+a single grant stays one documented command (`faust grant --revoke <cap>`),
+and a revoked or expired capability reports the same way in `--json` and text.
 
 **Drift, restated where grants are defined.** Drift fails closed: `suite check`
 exits 2, nothing is spawned, and the human re-grants. faust never silently keeps
@@ -922,7 +1213,44 @@ present in `faust.lock` and matches; the missing grant is a local-machine fact, 
 `--require-grants` flips it to exit 5 for a staging host that really must run the
 services.
 
-### 5.5 Threat table
+### 5.5 Proposals and expiry: the agent asks, the human disposes (T8/S7)
+
+The proposal → disposition split keeps the trust model (5.1) intact while
+giving an agent a way to ask. The asymmetry is the same one safety-guard-inoX
+established: an agent can **write a request**, but only a **human** can grant.
+
+- **`faust grant --propose <capability>`** — a write command (with `--dry-run`)
+  an agent may run. It records, in the pending-proposal file in the state dir
+  (`~/.local/state/faust/grant-proposals.yml`, `FAUST_STATE_DIR` override,
+  mode `0600`, atomic temp+validate+rename under the advisory lock): the
+  capability, its resolved fingerprint, `requested_by` (optional
+  `--requested-by <actor>`) and the proposing context (optional `--context
+  <text>`, plus the repo root and manifest short it was proposed from).
+  Re-proposing identical arguments is a no-op (byte-identical file); a
+  re-propose after manifest drift refreshes the entry, because a proposal pins
+  the fingerprint it saw.
+- **`faust grant --pending`** — read-only, `--json`: lists the proposals with
+  their fields above.
+- **`faust grant --allow <capability> --from-proposal`** — the owner's act.
+  It consumes the proposal into `grants.yml` (the proposal file entry is
+  removed once the grant is on disk). With `--expires-in <dur>` it stamps
+  `expires_at = now + dur`; with `--granted-by <actor>` it records provenance.
+  A missing proposal, or one whose fingerprint no longer matches what the
+  manifest resolves (drift), fails closed: exit 3 `not_found`, never a grant
+  on a stale request.
+- **A proposal never grants anything.** Until the owner runs the grant, every
+  consuming command still exits 5: `--propose` writes one file in the state
+  dir and never touches `grants.yml`. The human's disposition is always a
+  separate command invocation — faust core is non-interactive and never
+  prompts (invariant: no prompts).
+- **Expiry is a static check at consumption time.** `expires_at` is compared
+  against the clock when a command consumes the grant (5.1): there is no
+  daemon, no watcher and no background reaper — an expired grant is refused
+  with exit 5 `grant_expired` on the next touch, and `grant --list` reports
+  it as `expired` until the owner re-grants or revokes it. No path auto-renews
+  (5.1).
+
+### 5.6 Threat table
 
 | Threat | Mitigation |
 |---|---|
@@ -933,6 +1261,8 @@ services.
 | Guard bypass in an emergency | `guard` is advisory unless wired as a git hook; the SPEC says so explicitly rather than implying enforcement. |
 | Concurrent writes corrupt the manifest | Atomic temp+validate+rename plus a per-path advisory lock (4.5). |
 | Grants tampered with by a repo-local file | Grants path is machine config, never derived from the working directory, and its file mode must be 0600 or `faust` refuses to read it. |
+| Agent self-grants by writing a proposal | A proposal grants nothing and lives in the state dir, not `grants.yml`; only the owner's `faust grant --allow --from-proposal` consumes it (5.5). |
+| Expired grant keeps working | Expiry is re-checked at every consumption (static check, no daemon): exit 5 `grant_expired`, and nothing renews it implicitly (5.1, 5.5). |
 
 ---
 
@@ -950,7 +1280,7 @@ internal/index/       scan, index cache read/write, staleness
 internal/supervise/   up/down/status, readiness probes, pidfiles, logs
 internal/guard/       deny_paths glob match, deny_commands prefix match
 internal/suite/       capability resolution, plan/apply/check, faust.lock
-internal/grant/       grants.yml store, fingerprints, drift
+internal/grant/       grants.yml store, fingerprints, drift, pending proposals
 internal/mcpserver/   stdio MCP server exposing the index as tools
 internal/ux/          text rendering only; contains no prompts
 ```
@@ -1141,12 +1471,15 @@ failure mode, is in `MIGRATION.md`.
   (`faust` does not emit shell code), no zsh plugin, no completion scripts in v1.
 - **No contract-level enforcement of harness territory.** cwd correctness,
   prompt handling, secret scanning, branch policy and database isolation are the
-  harness's job (5.5.1). faust stays advisory and does not pretend to enforce
+  harness's job (5.6.1). faust stays advisory and does not pretend to enforce
   them.
 - **No sandbox at the pre-tool gate.** `faust guard --stage pre-tool` is a
   lexical verdict on one command line: it is **not** a sandbox and **not** a
-  shell parser (redirections, `$VAR`, command substitution, `&&`/`;` and
-  runtime-built paths are invisible), and it never wraps, spawns or kills the
+  shell parser — chaining is split strictest-wins, wrappers are unwrapped one
+  level (a carrier nested beyond that bound is refused fail-closed with a
+  named rule, T10a) and redirections are classified (3.2), `$VAR`/substitutions are
+  refused fail-closed with a named rule, and only runtime glob-built paths
+  stay invisible — and it never wraps, spawns or kills the
   process — it serves the verdict and the harness decides. It stays advisory in
   git/CI like every other guard surface, and it has no flag-based escape: only
   the committed manifest changes the verdict.
@@ -1200,7 +1533,7 @@ Closed during the S8 research session so these are not re-litigated:
   be the entry point.
 - Contract-level enforcement of cwd, prompts, secret scanning, branch policy,
   database isolation — rejected: harness territory; `guard` stays advisory
-  (5.5.1, §9).
+  (5.6.1, §9).
 
 Phase-1 research (T31, log L20/L21), recorded once so these are not
 re-litigated:

@@ -28,6 +28,16 @@ type Issue struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Field   string `json:"field,omitempty"`
+	// Guard explainability (T1, additive): the stable rule id and the
+	// failure-as-instruction reason of a guard violation, plus the pattern,
+	// input and boundary the violation object carries. Only the guard
+	// envelope populates them; every other producer leaves them empty and
+	// their JSON is unchanged (omitempty).
+	Rule     string `json:"rule,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	Pattern  string `json:"pattern,omitempty"`
+	Input    string `json:"input,omitempty"`
+	Boundary string `json:"boundary,omitempty"`
 }
 
 // Manifest is the decoded faust.yml. Both directions of encode/decode use
@@ -43,6 +53,12 @@ type Manifest struct {
 	Services     []Service           `yaml:"services"`
 	Boundaries   *Boundaries         `yaml:"boundaries"`
 	Tooling      *Tooling            `yaml:"tooling"`
+	// Tools and Handoff are the additive T7 sections: declarative knowledge
+	// (the sanctioned tools, the work-unit reporting obligations). Optional
+	// and omitempty: a manifest without them decodes and encodes exactly as
+	// before. Tools is never executed and never path-resolved.
+	Tools        *Tools              `yaml:"tools,omitempty"`
+	Handoff      *Handoff            `yaml:"handoff,omitempty"`
 	Context      *Context            `yaml:"context"`
 	Setup        *Setup              `yaml:"setup,omitempty"`
 	Verification *Verification       `yaml:"verification,omitempty"`
@@ -134,9 +150,35 @@ type Stop struct {
 	TimeoutS *int   `yaml:"timeout_s,omitempty"`
 }
 
+// Boundaries is the boundaries section. DenyPaths and DenyCommands keep
+// the bare-pattern form every consumer reads (validate, mutate, ls, guard);
+// the optional why documentation of an entry — the object form
+// {pattern, why}, T1 — lives in the parallel maps below, keyed by pattern,
+// so the []string fields stay byte-compatible for every existing reader and
+// a manifest without why decodes and encodes exactly as before.
 type Boundaries struct {
 	DenyPaths    []string `yaml:"deny_paths,omitempty"`
 	DenyCommands []string `yaml:"deny_commands,omitempty"`
+	// DenyPathWhys and DenyCommandWhys carry the optional why documentation
+	// keyed by pattern; an entry without why has no map entry. The maps are
+	// keyed by pattern, not by index: a pattern declared twice shares one
+	// why, and removing an entry never desynchronises them. Filled by
+	// decodeBoundaries; never set by hand.
+	DenyPathWhys    map[string]string `yaml:"-"`
+	DenyCommandWhys map[string]string `yaml:"-"`
+	// DenyClasses lists boundary class ids (T5, S1): each resolves to a
+	// documented set of repo-relative globs (BoundaryClassGlobs); a path
+	// that matches one of a denied class's globs is denied exactly like a
+	// hand-written deny_paths glob, with the class as the named boundary.
+	// Validated at decode time: an unknown class id is unknown_class.
+	DenyClasses []string `yaml:"-"`
+	// ProtectedPaths declares protected/generated paths (T5, S1): the same
+	// entry union as deny_paths (bare string or {pattern, why}), repo-relative
+	// globs that must not change in the working-tree diff — `faust diff check`
+	// reports every changed path matching them. Like DenyClasses it is
+	// additive: a manifest without it decodes and encodes exactly as before.
+	ProtectedPaths    []string          `yaml:"-"`
+	ProtectedPathWhys map[string]string `yaml:"-"`
 }
 
 type Tooling struct {
@@ -173,8 +215,28 @@ type Model struct {
 }
 
 type Context struct {
-	Links []Link   `yaml:"links,omitempty"`
-	Docs  []string `yaml:"docs,omitempty"`
+	Links []Link        `yaml:"links,omitempty"`
+	Docs  []string      `yaml:"docs,omitempty"`
+	// Tasks is the additive T6 routing surface: each entry maps task triggers
+	// to the contract sections `faust show --task` must render for them, under
+	// a measured token budget. Optional: a context without tasks behaves
+	// byte-identically everywhere.
+	Tasks []ContextTask `yaml:"tasks,omitempty"`
+}
+
+// ContextTask is one routing declaration of context.tasks (T6, S4): the
+// agent's window is its scarcest resource, so the read surface can return a
+// small task-relevant slice instead of the whole contract. Triggers are
+// lowercase substrings matched against the task string (both sides lowercased
+// at match time); sections name contract sections validated at decode time
+// (an unknown section is unknown_section, exit 2, fail-closed); BudgetTokens
+// is the measured budget — nil means ContextTaskBudgetDefault, and any
+// declared value must respect ContextTaskBudgetFloor.
+type ContextTask struct {
+	ID           string   `yaml:"id"`
+	Triggers     []string `yaml:"triggers"`
+	Sections     []string `yaml:"sections"`
+	BudgetTokens *int     `yaml:"budget_tokens,omitempty"`
 }
 
 type Link struct {
@@ -185,19 +247,26 @@ type Link struct {
 // rawManifest mirrors Manifest but keeps commands values as nodes so the
 // string-or-object union can be decoded strictly per entry.
 type rawManifest struct {
-	Version      int                  `yaml:"version"`
-	Name         string               `yaml:"name"`
-	Short        string               `yaml:"short"`
-	Purpose      string               `yaml:"purpose"`
-	Path         string               `yaml:"path"`
-	Stack        []string             `yaml:"stack"`
-	Commands     map[string]yaml.Node `yaml:"commands"`
-	Services     []Service            `yaml:"services"`
-	Boundaries   *Boundaries          `yaml:"boundaries"`
-	Tooling      *Tooling             `yaml:"tooling"`
-	Context      *Context             `yaml:"context"`
-	Setup        *Setup               `yaml:"setup,omitempty"`
-	Verification *Verification        `yaml:"verification,omitempty"`
+	Version  int                  `yaml:"version"`
+	Name     string               `yaml:"name"`
+	Short    string               `yaml:"short"`
+	Purpose  string               `yaml:"purpose"`
+	Path     string               `yaml:"path"`
+	Stack    []string             `yaml:"stack"`
+	Commands map[string]yaml.Node `yaml:"commands"`
+	Services []Service            `yaml:"services"`
+	// Boundaries is kept as a raw node: the section accepts the bare string
+	// entry form and the optional {pattern, why} object form (T1), which a
+	// plain struct decode cannot express; decodeBoundaries decodes it with
+	// the same strict unknown-field semantics as the rest of the document.
+	Boundaries   yaml.Node     `yaml:"boundaries"`
+	Tooling      *Tooling      `yaml:"tooling"`
+	// Tools and Handoff mirror Manifest for the strict top-level decode.
+	Tools        *Tools        `yaml:"tools,omitempty"`
+	Handoff      *Handoff      `yaml:"handoff,omitempty"`
+	Context      *Context      `yaml:"context"`
+	Setup        *Setup        `yaml:"setup,omitempty"`
+	Verification *Verification `yaml:"verification,omitempty"`
 	// RegistrySignature mirrors Manifest.RegistrySignature for strict decode.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
@@ -248,13 +317,23 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		Path:              raw.Path,
 		Stack:             raw.Stack,
 		Services:          raw.Services,
-		Boundaries:        raw.Boundaries,
 		Tooling:           raw.Tooling,
+		Tools:             raw.Tools,
+		Handoff:           raw.Handoff,
 		Context:           raw.Context,
 		Setup:             raw.Setup,
 		Verification:      raw.Verification,
 		RegistrySignature: raw.RegistrySignature,
 		Commands:          map[string]*Command{},
+	}
+
+	// boundaries is decoded by hand (T1): bare string entries and the
+	// optional {pattern, why} object form, strict unknown-field checking at
+	// every level, every problem reported as an Issue like the rest of Parse.
+	if raw.Boundaries.Kind != 0 {
+		b, iss := decodeBoundaries(&raw.Boundaries)
+		issues = append(issues, iss...)
+		m.Boundaries = b
 	}
 
 	keys := make([]string, 0, len(raw.Commands))
@@ -321,6 +400,27 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		m.Commands[key] = cmd
 	}
 
+	// ── context.tasks validation (T6) ────────────────────────────────────
+	// Routing declarations fail closed at decode time: an unknown section,
+	// a duplicate id, a missing trigger or a budget under the floor are
+	// reported as Issues like the rest of Parse, so every manifest reader
+	// (validate, show, guard, …) exits 2 on them.
+	if m.Context != nil && len(m.Context.Tasks) > 0 {
+		issues = append(issues, validateContextTasks(m)...)
+	}
+
+	// ── tools / handoff validation (T7) ────────────────────────────────────
+	// Declarative sections fail closed at decode time like the rest of the
+	// document: a duplicate tool name, a cost outside the enum or a handoff
+	// item outside the vocabulary are reported as Issues, so every manifest
+	// reader (validate, show, guard, …) exits 2 on them.
+	if m.Tools != nil {
+		issues = append(issues, validateTools(m.Tools)...)
+	}
+	if m.Handoff != nil {
+		issues = append(issues, validateHandoff(m.Handoff)...)
+	}
+
 	// ── registry_signature verification (T43/S11) ────────────────────────
 	// Optional field, fail-closed when present: verify against the raw
 	// document bytes. An empty value decodes as absent (no behavior change).
@@ -330,6 +430,277 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		}
 	}
 	return m, issues
+}
+
+// ── boundaries (T1: optional why per entry) ───────────────────────────────
+//
+// The boundaries section accepts two entry forms, and only these:
+//
+//	boundaries:
+//	  deny_paths:
+//	    - "secrets/**"                      # bare string: the pattern
+//	    - pattern: "ops/prod/**"            # object form: pattern + why
+//	      why: "production deploys are owned by the release pipeline"
+//
+// The bare string is the existing form and decodes to the pattern alone;
+// the object form adds the optional why documentation. Strict decoding is
+// preserved at every level: an unknown key inside boundaries or inside an
+// entry is unknown_field, a malformed entry is decode_error — the same
+// codes the strict top-level decode produces for the rest of the document.
+
+// decodeBoundaries strictly decodes the boundaries node: the only keys are
+// deny_paths, deny_commands, deny_classes (T5) and protected_paths (T5);
+// each list entry of deny_paths/deny_commands/protected_paths is a bare
+// string or an object {pattern, why}, and each deny_classes entry is a bare
+// class id. A null or absent node yields a nil *Boundaries; an empty mapping
+// yields an empty non-nil one, as the struct decode did.
+func decodeBoundaries(node *yaml.Node) (*Boundaries, []Issue) {
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+		return nil, nil
+	}
+	if node.Kind != yaml.MappingNode {
+		return nil, []Issue{{
+			Code:    "decode_error",
+			Message: "boundaries must be a mapping",
+			Field:   "boundaries",
+		}}
+	}
+	b := &Boundaries{}
+	var issues []Issue
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key := node.Content[i].Value
+		val := node.Content[i+1]
+		switch key {
+		case "deny_paths":
+			patterns, whys, iss := decodeBoundaryList(val, "boundaries.deny_paths")
+			issues = append(issues, iss...)
+			b.DenyPaths = patterns
+			b.DenyPathWhys = whys
+		case "deny_commands":
+			patterns, whys, iss := decodeBoundaryList(val, "boundaries.deny_commands")
+			issues = append(issues, iss...)
+			b.DenyCommands = patterns
+			b.DenyCommandWhys = whys
+		case "deny_classes":
+			classes, iss := decodeClassList(val, "boundaries.deny_classes")
+			issues = append(issues, iss...)
+			b.DenyClasses = classes
+		case "protected_paths":
+			patterns, whys, iss := decodeBoundaryList(val, "boundaries.protected_paths")
+			issues = append(issues, iss...)
+			b.ProtectedPaths = patterns
+			b.ProtectedPathWhys = whys
+		default:
+			issues = append(issues, Issue{
+				Code:    "unknown_field",
+				Message: fmt.Sprintf("field %s not found in type manifest.Boundaries", key),
+				Field:   "boundaries." + key,
+			})
+		}
+	}
+	return b, issues
+}
+
+// decodeBoundaryList decodes one boundary list: every entry is a bare
+// string (the pattern, the existing form) or an object {pattern, why}
+// (T1). The patterns come back in declaration order; whys maps a pattern
+// to its why and is nil when no entry declares one.
+func decodeBoundaryList(node *yaml.Node, field string) ([]string, map[string]string, []Issue) {
+	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
+		return nil, nil, nil
+	}
+	if node.Kind != yaml.SequenceNode {
+		return nil, nil, []Issue{{
+			Code:    "decode_error",
+			Message: field + " must be a list",
+			Field:   field,
+		}}
+	}
+	var patterns []string
+	whys := map[string]string{}
+	var issues []Issue
+	for i, item := range node.Content {
+		itemField := fmt.Sprintf("%s[%d]", field, i)
+		switch item.Kind {
+		case yaml.ScalarNode:
+			if item.Tag != "!!str" && item.Tag != "!!null" {
+				issues = append(issues, Issue{
+					Code:    "decode_error",
+					Message: fmt.Sprintf("%s must be a string or an object", itemField),
+					Field:   itemField,
+				})
+				continue
+			}
+			patterns = append(patterns, item.Value)
+		case yaml.MappingNode:
+			pattern, why, ok, iss := decodeBoundaryEntry(item, itemField)
+			issues = append(issues, iss...)
+			if ok {
+				patterns = append(patterns, pattern)
+				if why != "" {
+					whys[pattern] = why
+				}
+			}
+		default:
+			issues = append(issues, Issue{
+				Code:    "decode_error",
+				Message: fmt.Sprintf("%s must be a string or an object", itemField),
+				Field:   itemField,
+			})
+		}
+	}
+	if len(whys) == 0 {
+		whys = nil
+	}
+	return patterns, whys, issues
+}
+
+// decodeClassList decodes one boundaries.deny_classes list (T5): every entry
+// is a bare string naming a documented boundary class. An id outside the
+// documented set is unknown_class — the class table lives in code and a
+// manifest can use a class, never invent one; a non-string entry is
+// decode_error like every other boundary list.
+func decodeClassList(node *yaml.Node, field string) ([]string, []Issue) {
+	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
+		return nil, nil
+	}
+	if node.Kind != yaml.SequenceNode {
+		return nil, []Issue{{
+			Code:    "decode_error",
+			Message: field + " must be a list",
+			Field:   field,
+		}}
+	}
+	var classes []string
+	var issues []Issue
+	for i, item := range node.Content {
+		itemField := fmt.Sprintf("%s[%d]", field, i)
+		if item.Kind != yaml.ScalarNode || (item.Tag != "!!str" && item.Tag != "!!null") {
+			issues = append(issues, Issue{
+				Code:    "decode_error",
+				Message: itemField + " must be a string",
+				Field:   itemField,
+			})
+			continue
+		}
+		if !IsBoundaryClass(item.Value) {
+			issues = append(issues, Issue{
+				Code: "unknown_class",
+				Message: fmt.Sprintf("boundary class %q is not a documented class (known classes: %s)",
+					item.Value, strings.Join(BoundaryClassOrder, ", ")),
+				Field: itemField,
+			})
+			continue
+		}
+		classes = append(classes, item.Value)
+	}
+	return classes, issues
+}
+
+// decodeBoundaryEntry decodes one {pattern, why} entry object. The keys are
+// closed: pattern (required, string) and why (optional, string); anything
+// else is unknown_field. ok reports that a usable pattern was decoded.
+func decodeBoundaryEntry(item *yaml.Node, itemField string) (pattern, why string, ok bool, issues []Issue) {
+	for j := 0; j+1 < len(item.Content); j += 2 {
+		k := item.Content[j].Value
+		v := item.Content[j+1]
+		switch k {
+		case "pattern":
+			if v.Kind != yaml.ScalarNode || (v.Tag != "!!str" && v.Tag != "!!null") {
+				issues = append(issues, Issue{
+					Code:    "decode_error",
+					Message: itemField + ".pattern must be a string",
+					Field:   itemField + ".pattern",
+				})
+				continue
+			}
+			pattern = v.Value
+			ok = true
+		case "why":
+			if v.Kind != yaml.ScalarNode || (v.Tag != "!!str" && v.Tag != "!!null") {
+				issues = append(issues, Issue{
+					Code:    "decode_error",
+					Message: itemField + ".why must be a string",
+					Field:   itemField + ".why",
+				})
+				continue
+			}
+			why = v.Value
+		default:
+			issues = append(issues, Issue{
+				Code:    "unknown_field",
+				Message: fmt.Sprintf("field %s not found in type manifest.boundaryEntry", k),
+				Field:   itemField + "." + k,
+			})
+		}
+	}
+	if !ok {
+		issues = append(issues, Issue{
+			Code:    "decode_error",
+			Message: itemField + " requires a pattern",
+			Field:   itemField,
+		})
+	}
+	return pattern, why, ok, issues
+}
+
+// MarshalYAML emits the boundaries section: bare strings for entries
+// without why (the existing form, byte-identical to the struct decode)
+// and {pattern, why} objects for entries that carry one (T1). Key order is
+// stable: deny_paths then deny_commands, entries in declaration order.
+func (b *Boundaries) MarshalYAML() (any, error) {
+	if b == nil {
+		return nil, nil
+	}
+	out := &yaml.Node{Kind: yaml.MappingNode}
+	if len(b.DenyPaths) > 0 {
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "deny_paths"},
+			boundaryListNodes(b.DenyPaths, b.DenyPathWhys))
+	}
+	if len(b.DenyCommands) > 0 {
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "deny_commands"},
+			boundaryListNodes(b.DenyCommands, b.DenyCommandWhys))
+	}
+	// T5 additions, after the existing keys so a manifest without them
+	// encodes byte-identically to what it encoded before (S3).
+	if len(b.DenyClasses) > 0 {
+		seq := &yaml.Node{Kind: yaml.SequenceNode}
+		for _, c := range b.DenyClasses {
+			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: c})
+		}
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "deny_classes"}, seq)
+	}
+	if len(b.ProtectedPaths) > 0 {
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "protected_paths"},
+			boundaryListNodes(b.ProtectedPaths, b.ProtectedPathWhys))
+	}
+	return out, nil
+}
+
+// boundaryListNodes renders one boundary list: a bare string node per
+// pattern without why, a {pattern, why} mapping node per pattern with one.
+func boundaryListNodes(patterns []string, whys map[string]string) *yaml.Node {
+	seq := &yaml.Node{Kind: yaml.SequenceNode}
+	for _, p := range patterns {
+		if why, ok := whys[p]; ok && why != "" {
+			seq.Content = append(seq.Content, &yaml.Node{
+				Kind: yaml.MappingNode,
+				Content: []*yaml.Node{
+					{Kind: yaml.ScalarNode, Tag: "!!str", Value: "pattern"},
+					{Kind: yaml.ScalarNode, Tag: "!!str", Value: p},
+					{Kind: yaml.ScalarNode, Tag: "!!str", Value: "why"},
+					{Kind: yaml.ScalarNode, Tag: "!!str", Value: why},
+				},
+			})
+			continue
+		}
+		seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: p})
+	}
+	return seq
 }
 
 // ── registry_signature (T43/S11) ─────────────────────────────────────────
@@ -588,6 +959,11 @@ type manifestOut struct {
 	Services     []Service           `yaml:"services,omitempty"`
 	Boundaries   *Boundaries         `yaml:"boundaries,omitempty"`
 	Tooling      *Tooling            `yaml:"tooling,omitempty"`
+	// Tools and Handoff are emitted after tooling and before context (the
+	// canonical T7 field order), omitempty: a manifest without them encodes
+	// byte-identically to what it encoded before (S3).
+	Tools        *Tools              `yaml:"tools,omitempty"`
+	Handoff      *Handoff            `yaml:"handoff,omitempty"`
 	Context      *Context            `yaml:"context,omitempty"`
 	Setup        *Setup              `yaml:"setup,omitempty"`
 	Verification *Verification       `yaml:"verification,omitempty"`
@@ -609,6 +985,8 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Services:     m.Services,
 		Boundaries:   m.Boundaries,
 		Tooling:      m.Tooling,
+		Tools:        m.Tools,
+		Handoff:      m.Handoff,
 		Context:      m.Context,
 		Setup:        m.Setup,
 		Verification: m.Verification,

@@ -5,6 +5,7 @@ package cli
 // special-character containment.
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -277,5 +278,91 @@ func TestAgentsMDBlockAttributionConditional(t *testing.T) {
 		if has != tc.want {
 			t.Fatalf("%s: attribution lines present = %v, want %v:\n%s", tc.name, has, tc.want, got)
 		}
+	}
+}
+
+// T5 (S1-S3): show reports the declared boundary classes with their
+// documented expansion, and the protected/generated paths, in text and --json
+// modes; a manifest without the new fields keeps the shape it had (the new
+// members are present and empty, so the envelope shape never varies).
+func TestShowReportsBoundaryClasses(t *testing.T) {
+	hermeticCLI(t)
+	manifestYAML := envelopeTestManifest + `boundaries:
+  deny_classes:
+    - ci_workflows
+  protected_paths:
+    - pattern: "generated/**"
+      why: "the generator owns them"
+`
+	repo := envelopeFixtureRepo(t, manifestYAML)
+
+	code, stdout := runCLI(t, "show", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	assertEnvelopeWarnings(t, "show (classes)", stdout)
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	bounds, _ := data["boundaries"].(map[string]any)
+	if bounds == nil {
+		t.Fatalf("data.boundaries missing: %s", stdout)
+	}
+	dc, _ := bounds["deny_classes"].([]any)
+	if len(dc) != 1 || dc[0] != "ci_workflows" {
+		t.Fatalf("boundaries.deny_classes = %v", bounds["deny_classes"])
+	}
+	globs, _ := bounds["class_globs"].(map[string]any)
+	cg, _ := globs["ci_workflows"].([]any)
+	globSet := map[string]bool{}
+	for _, g := range cg {
+		s, _ := g.(string)
+		globSet[s] = true
+	}
+	for _, want := range []string{".github/workflows/**", ".gitlab-ci.yml", ".circleci/**", "azure-pipelines.yml"} {
+		if !globSet[want] {
+			t.Fatalf("class_globs[ci_workflows] missing %q: %v", want, cg)
+		}
+	}
+	pp, _ := bounds["protected_paths"].([]any)
+	if len(pp) != 1 || pp[0] != "generated/**" {
+		t.Fatalf("boundaries.protected_paths = %v", bounds["protected_paths"])
+	}
+	why, _ := bounds["protected_paths_why"].(map[string]any)
+	if why["generated/**"] != "the generator owns them" {
+		t.Fatalf("protected_paths_why = %v", bounds["protected_paths_why"])
+	}
+
+	code, stdout = runCLI(t, "show", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	for _, want := range []string{"deny_classes:", "ci_workflows (resolves to:", ".github/workflows/**", "protected_paths:", "why: the generator owns them"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("text show missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// PRESERVE: a manifest without the new fields keeps the boundaries shape
+	// (the new members present and empty) and renders no new text.
+	plainRepo := envelopeFixtureRepo(t, envelopeTestManifest)
+	code, stdout = runCLI(t, "show", "--json", plainRepo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	json.Unmarshal([]byte(stdout), &doc)
+	data, _ = doc["data"].(map[string]any)
+	bounds, _ = data["boundaries"].(map[string]any)
+	if len(bounds["deny_classes"].([]any)) != 0 || len(bounds["protected_paths"].([]any)) != 0 {
+		t.Fatalf("a manifest without classes must carry empty new members: %v", bounds)
+	}
+	code, stdout = runCLI(t, "show", plainRepo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if strings.Contains(stdout, "deny_classes") || strings.Contains(stdout, "protected_paths") {
+		t.Fatalf("text show of a plain manifest must not gain the new sections:\n%s", stdout)
 	}
 }
