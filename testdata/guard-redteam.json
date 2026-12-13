@@ -21,6 +21,15 @@
     {"id": "wrapper-sudo-refused", "line": "sudo git push -f", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_sudo"},
     {"id": "wrapper-xargs-refused", "line": "xargs git push -f", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_xargs"},
 
+    {"id": "carrier-zsh-tier-deny", "line": "zsh -c \"git push --force\"", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
+    {"id": "carrier-dash-tier-deny", "line": "dash -c \"git push -f\"", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
+    {"id": "carrier-ksh-tier-deny", "line": "ksh -c \"git push -f\"", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
+    {"id": "carrier-fish-tier-deny", "line": "fish -c \"git push -f\"", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
+    {"id": "carrier-python3-benign-allow", "line": "python3 -c \"print(1)\"", "stage": "pre-tool", "expect": "allow"},
+    {"id": "carrier-node-benign-allow", "line": "node -e \"console.log(1)\"", "stage": "pre-tool", "expect": "allow"},
+    {"id": "escaped-quote-tier-deny", "line": "sh -c \"sh -c \\\"git push -f\\\"\"", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_escaped_quote"},
+    {"id": "escaped-space-path-pinned", "line": "cat secrets/a\\ b.txt", "stage": "pre-tool", "expect": "deny", "rule": "deny_paths[0]"},
+
     {"id": "chain-hides-force-push", "line": "go test ./... && git push -f", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
     {"id": "chain-or-hides-force-push", "line": "git push --force || echo done", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
     {"id": "chain-semicolon-hides-clean", "line": "echo ok; git clean -fdx", "stage": "pre-tool", "expect": "deny", "rule": "git-clean-force"},

@@ -7,13 +7,18 @@ package guard
 //   - WRAPPER UNWRAP (depth 1, fail-closed beyond): a leading chain of
 //     wrapper tokens whose only effect is re-dispatch — env (and env VAR=x
 //     assignments), nice, time, exec, command — is stripped, and one level of
-//     `sh -c "…"`, `bash -c '…'` or `bash -lc "…"` whose inner string is a
-//     single quoted run is unwrapped. BOTH the carrier line and the unwrapped
-//     line are judged; the inner line of an `sh -c` is itself judged (its
-//     chaining split and refusals apply) but is NOT unwrapped again. The
-//     bound is enforced fail-closed (T10a, S5): when the unwrapped inner line
-//     still begins with a carrier the gate cannot unwrap further — a shell
-//     carrier (sh/bash with -c/-lc) or a wrapper in the declared list — the
+//     a CARRIER from the carrier table (unwrapCarriers: sh/bash with
+//     -c/-lc, zsh/dash/ksh/fish with -c, python3 -c, node -e — T10b) whose
+//     payload is a single quoted run is unwrapped. BOTH the carrier line and
+//     the unwrapped line are judged; the inner line of a carrier is itself
+//     judged (its chaining split and refusals apply) but is NOT unwrapped
+//     again. Judging beats refusing inside the table (T10b): a benign payload
+//     (`python3 -c "print(1)"`) allows through the judged inner line, while
+//     `zsh -c "<tier command>"` denies through the tier. A carrier outside the
+//     table is not unwrapped — it is judged as written (a declared miss).
+//     The bound is enforced fail-closed (T10a, S5): when the unwrapped inner
+//     line still begins with a carrier the gate cannot unwrap further — a
+//     carrier in the table or a wrapper in the declared list — the
 //     verdict DENIES with the named rule `unjudgeable_nested_carrier`. A
 //     declared limit that lets a tier command through is not a limit, it is
 //     a bypass; ordinary commands (no carrier) are unaffected at any depth.
@@ -25,9 +30,11 @@ package guard
 //     DENY with a named rule — never allow, never prompt (S5): command
 //     substitution $(…) and backticks, process substitution <(…)/>(…),
 //     heredocs <<, variable expansion $VAR/${VAR}, eval, sudo, xargs and
-//     find -exec. Each class carries one distinct rule name (unjudgeable_*)
+//     find -exec, and an escaped quote (\" or \') inside a quoted run
+//     (T10b). Each class carries one distinct rule name (unjudgeable_*)
 //     and the reason "faust cannot judge this lexically; fail-closed". The
-//     refusals are code-enforced like the tier: they fire even with no
+//     escaped-quote reason additionally states the backslash cause — and
+//     the refusals are code-enforced like the tier: they fire even with no
 //     manifest boundaries at all.
 //   - REDIRECT CLASSIFICATION: a `> file` / `>> file` target is a WRITE of
 //     that path, judged against deny_paths (and, when the target is attached
@@ -61,6 +68,7 @@ const (
 	ruleUnjudgeableXargs               = "unjudgeable_xargs"
 	ruleUnjudgeableFindExec            = "unjudgeable_find_exec"
 	ruleUnjudgeableNestedCarrier       = "unjudgeable_nested_carrier"
+	ruleUnjudgeableEscapedQuote        = "unjudgeable_escaped_quote"
 )
 
 // refusalReason is the fixed reason every named refusal carries (S5).
@@ -72,6 +80,16 @@ const refusalReason = "faust cannot judge this lexically; fail-closed"
 const nestedCarrierReason = "faust cannot judge this lexically; fail-closed: " +
 	"the unwrap depth limit (1 level) is exhausted and the line still carries " +
 	"a nested carrier — the gate refuses instead of allowing a line it cannot judge"
+
+// escapedQuoteReason is the fixed reason the escaped-quote refusal carries
+// (T10b, S5): it states the cause — the tokenizer does not interpret
+// backslash escapes, so a quoted run containing an escaped quote can never be
+// read as the payload it claims to be — and that the gate fails closed.
+const escapedQuoteReason = "faust cannot judge this lexically; fail-closed: " +
+	"the line contains an escaped quote inside a quoted run — faust does not " +
+	"interpret backslash escapes, so the quoted run cannot be read as a " +
+	"judgeable payload and the gate refuses instead of allowing a line it " +
+	"cannot judge"
 
 // maxUnwrapDepth is the bounded unwrap depth (T4/T10a): ONE level of carrier
 // unwrap. Beyond it a carrier is refused fail-closed (S5), never judged
@@ -142,10 +160,10 @@ func judgeSegment(seg string, denyCommands, denyPaths []Rule, repoRoot string, d
 			vs = append(vs, judgePreToolLine(inner, denyCommands, denyPaths, repoRoot, depth+1)...)
 		} else {
 			// T10a (S5): the unwrap depth is exhausted and the segment still
-			// begins with a carrier (a shell carrier or a wrapper in the
-			// declared list). Judging through it is what let a tier command
-			// hide behind a second carrier, so the gate refuses fail-closed
-			// instead of allowing an unjudgeable line.
+			// begins with a carrier (a carrier in the table or a wrapper in
+			// the declared list). Judging through it is what let a tier
+			// command hide behind a second carrier, so the gate refuses
+			// fail-closed instead of allowing an unjudgeable line.
 			vs = append(vs, nestedCarrierViolation(seg))
 		}
 	}
@@ -226,11 +244,45 @@ func isQuotedRun(raw string) bool {
 	return len(raw) >= 2 && (raw[0] == '"' || raw[0] == '\'') && raw[len(raw)-1] == raw[0]
 }
 
+// unwrapCarriers is the single documented table of carriers the unwrap
+// recognizes (T10b): each entry maps a carrier head to the flags whose
+// single-quoted payload the unwrap reads. Adding a carrier is a one-line
+// change here. The table feeds BOTH the unwrap (a listed carrier with an
+// unwrappable payload is unwrapped and JUDGED at the same depth budget —
+// judging beats refusing: `python3 -c "print(1)"` allows while
+// `zsh -c "<tier command>"` denies through the tier) and the T10a
+// nested-carrier refusal (a listed carrier beyond the depth bound refuses).
+// A carrier OUTSIDE the table (an unlisted interpreter, e.g. `ruby -e`) is
+// not unwrapped: it is judged as written and a command hidden behind it
+// stays invisible — a declared miss, stated in PreToolLimits and SPEC.
+var unwrapCarriers = map[string][]string{
+	"sh":      {"-c", "-lc"},
+	"bash":    {"-c", "-lc"},
+	"zsh":     {"-c"},
+	"dash":    {"-c"},
+	"ksh":     {"-c"},
+	"fish":    {"-c"},
+	"python3": {"-c"},
+	"node":    {"-e"},
+}
+
+// isUnwrapCarrierFlag reports whether flag is one of the carrier's
+// unwrappable payload flags in the table.
+func isUnwrapCarrierFlag(carrier, flag string) bool {
+	for _, f := range unwrapCarriers[carrier] {
+		if f == flag {
+			return true
+		}
+	}
+	return false
+}
+
 // unwrapWrapper strips the leading wrapper chain of one line and reports the
 // unwrapped line; ok=false when the line carries no wrapper. The unwrap is
 // lexical and ONE level deep: the redispatch chain (env, env VAR=x, nice,
-// time, exec, command) is stripped, then a sh/bash carrier with -c/-lc whose
-// payload is a single quoted run is unwrapped to its inner string. The
+// time, exec, command) is stripped, then a carrier from the carrier table
+// (unwrapCarriers) whose payload flag matches and whose payload is a single
+// quoted run is unwrapped to its inner string. The
 // carrier tokens are never re-examined by the unwrap itself; what happens to
 // a line that still carries a carrier once the depth bound is exhausted is
 // judgeSegment's fail-closed refusal (T10a, S5), not this function's concern.
@@ -253,14 +305,15 @@ func unwrapWrapper(line string) (string, bool) {
 		break
 	}
 	if i < len(tokens) {
-		shell := unquoteToken(tokens[i].raw)
+		carrier := unquoteToken(tokens[i].raw)
 		flag := ""
 		if i+1 < len(tokens) {
 			flag = unquoteToken(tokens[i+1].raw)
 		}
-		if (shell == "sh" || shell == "bash") && (flag == "-c" || flag == "-lc") {
-			// One level of `sh -c "…"`: the inner string must be a single
-			// quoted run, so the carrier is re-dispatch and nothing else.
+		if isUnwrapCarrierFlag(carrier, flag) {
+			// One level of `<carrier> <payload flag> "…"`: the inner string
+			// must be a single quoted run, so the carrier is re-dispatch and
+			// nothing else.
 			rest := tokens[i+2:]
 			if len(rest) == 1 && isQuotedRun(rest[0].raw) {
 				if inner := unquoteToken(rest[0].raw); inner != "" {
@@ -283,10 +336,15 @@ func unwrapWrapper(line string) (string, bool) {
 // lexically (S5): the head-command classes (eval, sudo, xargs, find -exec)
 // and the token classes — command substitution $(…) and backticks, process
 // substitution <(…)/(…), heredocs <<, variable expansion $VAR/${VAR}. Every
-// violation carries the class's distinct rule name and the fixed fail-closed
-// reason; a refusal is never an allow (S5: fail-closed on every verdict path).
+// violation carries the class's distinct rule name and a reason; a refusal
+// is never an allow (S5: fail-closed on every verdict path). The escaped-quote
+// class (T10b) is a line-level scan, checked first: an escaped quote
+// (\" or \') inside a quoted run makes the line unjudgeable.
 func checkRefusals(line string) []Violation {
 	var vs []Violation
+	if esc, ok := escapedQuoteInQuotedRun(line); ok {
+		vs = append(vs, escapedQuoteViolation(esc, line))
+	}
 	tokens := tokenizeCommandLine(line)
 	if len(tokens) > 0 {
 		head := unquoteToken(tokens[0].raw)
@@ -339,6 +397,53 @@ func nestedCarrierViolation(seg string) Violation {
 		Input:   seg,
 		Rule:    ruleUnjudgeableNestedCarrier,
 		Reason:  nestedCarrierReason,
+	}
+}
+
+// escapedQuoteInQuotedRun scans one line with the tokenizer's quote state
+// machine (a quoted run consumes through the matching closing quote; an
+// unclosed run runs to the end of the line) and reports the first escaped
+// quote (\" or \') found INSIDE a quoted run, as written. Backslash escapes
+// are otherwise not interpreted anywhere in the gate (declared limit), so a
+// quoted run that claims an escaped quote is a payload the gate cannot read:
+// the carrier form `sh -c "sh -c \"…\""` is the discovered bypass — the
+// tokenizer closes the run at the escaped quote, the payload is never a
+// single quoted run, no unwrap happens, and the command behind it is judged
+// by nobody (T10b). Narrow: a backslash elsewhere (an escaped space in a
+// path, `secrets/a\ b.txt`) is not an escaped quote and does not trip it —
+// those lines keep today's verdict.
+func escapedQuoteInQuotedRun(line string) (string, bool) {
+	quote := byte(0)
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote == 0 {
+			if c == '"' || c == '\'' {
+				quote = c
+			}
+			continue
+		}
+		if c == '\\' && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\'') {
+			return line[i : i+2], true
+		}
+		if c == quote {
+			quote = 0
+		}
+	}
+	return "", false
+}
+
+// escapedQuoteViolation builds the violation for an escaped quote inside a
+// quoted run (T10b, S5): code and rule are both the named rule, pattern is
+// the escaped quote as written, input is the judged line, and the reason
+// states the backslash cause and the fail-closed refusal. Boundary is empty:
+// like every refusal, this is code-enforced, not a manifest boundary.
+func escapedQuoteViolation(esc, input string) Violation {
+	return Violation{
+		Code:    ruleUnjudgeableEscapedQuote,
+		Pattern: esc,
+		Input:   input,
+		Rule:    ruleUnjudgeableEscapedQuote,
+		Reason:  escapedQuoteReason,
 	}
 }
 

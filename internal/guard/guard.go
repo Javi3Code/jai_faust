@@ -160,13 +160,15 @@ func CheckPaths(paths []string, denyPaths []Rule) []Violation {
 // The line is then judged through the T4 lexical normalization (pretool.go):
 // chaining split (strictest wins — every segment is judged, deny if ANY
 // segment denies), wrapper unwrap (depth 1: env/nice/time/exec/command and
-// one level of sh -c/bash -lc, both carrier and inner line judged; a carrier
-// nested beyond that bound is refused fail-closed, T10a), named fail-closed
-// refusals for the constructs the code cannot judge lexically
-// (unjudgeable_*), and redirect classification (> file targets are WRITEs of
-// that path; /dev/null and fd duplications are harmless). The tier fires on
-// every judged line — carrier, segment and unwrapped inner — before that
-// line's boundaries, so no wrapper, chain or carrier hides a tier command.
+// one level of a carrier from the carrier table — sh/bash -c/-lc,
+// zsh/dash/ksh/fish -c, python3 -c, node -e; both carrier and inner line
+// judged; a carrier nested beyond that bound is refused fail-closed, T10a),
+// named fail-closed refusals for the constructs the code cannot judge lexically
+// (unjudgeable_*, including the escaped-quote class of T10b), and redirect
+// classification (> file targets are WRITEs of that path; /dev/null and fd
+// duplications are harmless). The tier fires on every judged line — carrier,
+// segment and unwrapped inner — before that line's boundaries, so no wrapper,
+// chain or carrier hides a tier command.
 //
 // repoRoot is the repository the gate guards: relative tokens are judged
 // as repo-relative paths, and absolute tokens are judged only when they
@@ -498,10 +500,10 @@ func PreToolLimits() []string {
 		"not a shell parser: nothing is executed and nothing is expanded — constructs faust cannot judge lexically are refused with a named rule (unjudgeable_*) and never allowed (fail-closed)",
 		"variable expansion ($VAR, ${VAR}), command substitution $(...) and backticks are refused with a named rule, so a path built from a variable or a substitution is refused, not judged",
 		"shell-expanded globs are not expanded: a path built at runtime by globbing (ls sec*ets/key.pem) is invisible to the gate",
-		"backslash escapes are not interpreted: a path with an escaped space (secrets/a\\ b.txt) or escaped character splits into tokens the gate cannot rejoin",
+		"backslash escapes are not interpreted: an escaped quote inside a quoted run is refused with a named rule (unjudgeable_escaped_quote, T10b), but a path with an escaped space (secrets/a\\ b.txt) or another escaped character still splits into tokens the gate cannot rejoin",
 		"a quote that never closes is taken literally: the path it opens is not seen",
 		"case-insensitive or normalization-insensitive filesystems are invisible: the glob matches bytes, so it cannot see that ZONE/x and zone/x are one file there — a denied zone/** does not judge `cat ZONE/x` on such a filesystem",
-		"wrapper prefixes are unwrapped one level and judged (env, env VAR=x, nice, time, exec, command, and one level of sh -c/bash -lc); a carrier nested beyond that one-level bound is refused with a named rule (unjudgeable_nested_carrier) — fail-closed, never allowed; sudo and xargs are refused with a named rule; but reordered flags remain invisible: git --no-pager push --force does not match a `git push --force` entry",
+		"wrapper prefixes are unwrapped one level and judged (env, env VAR=x, nice, time, exec, command, and one level of a carrier from the table — sh -c/bash -lc, zsh -c/dash -c/ksh -c/fish -c, python3 -c, node -e); a carrier nested beyond that one-level bound is refused with a named rule (unjudgeable_nested_carrier) — fail-closed, never allowed; an interpreter outside the table (e.g. ruby -e) is not unwrapped: it is judged as written, so a command hidden behind it is invisible (a declared miss); sudo and xargs are refused with a named rule; but reordered flags remain invisible: git --no-pager push --force does not match a `git push --force` entry",
 		"command lines the reader cannot read (over the 1 MiB limit or a read error) fail closed: the verdict is decision deny and exit 5 — unknown never looks clean",
 		"faust serves the verdict only: it never wraps, spawns or kills the process — the harness that wires the gate decides",
 		"no flag-based escape: only the committed manifest (or not declaring the boundary) changes the verdict",

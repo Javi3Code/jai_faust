@@ -184,11 +184,20 @@ judged, the line is normalized lexically — pure: no execution, no shell
 parser, no new dependencies. Wrapper unwrap, depth 1: a leading chain of
 wrapper tokens whose only effect is re-dispatch — `env` (and `env VAR=x`
 assignments), `nice`, `time`, `exec`, `command` — is stripped, and one level
-of `sh -c "…"`, `bash -c '…'` or `bash -lc "…"` whose inner string is a
-single quoted run is unwrapped; BOTH the carrier line and the unwrapped line
+of a carrier from the carrier table whose payload is a single quoted run is
+unwrapped. The carrier table is the single documented list of carriers and
+their unwrappable flags (T10b): `sh` and `bash` with `-c`/`-lc`, `zsh`,
+`dash`, `ksh` and `fish` with `-c`, `python3` with `-c` and `node` with
+`-e` — adding a carrier is a one-line change to it. Judging beats refusing
+inside the table: a benign payload (`python3 -c "print(1)"`) allows through
+the judged inner line, while `zsh -c "<tier command>"` denies through the
+tier; a carrier OUTSIDE the table (an unlisted interpreter, e.g. `ruby -e`)
+is not unwrapped — it is judged as written and a command hidden behind it
+stays invisible (a declared miss, stated in `data.limits`). BOTH the carrier
+line and the unwrapped line
 are judged. The unwrap is bounded at one level, enforced fail-closed (T10a):
 when the unwrapped inner line still begins with a carrier the gate cannot
-unwrap further — a shell carrier (`sh`/`bash` with `-c`/`-lc`) or a wrapper in
+unwrap further — a carrier in the table or a wrapper in
 the declared list (`env`, `nice`, `time`, `exec`, `command`) — the verdict
 DENIES with the named rule `unjudgeable_nested_carrier` and a reason stating
 that the unwrap depth limit (1 level) is exhausted and that the gate fails
@@ -208,10 +217,20 @@ backticks (`unjudgeable_substitution`), process substitution `<(…)`/`>(…)`
 (`unjudgeable_process_substitution`), heredocs `<<` (`unjudgeable_heredoc`),
 variable expansion `$VAR`/`${VAR}` (`unjudgeable_variable_expansion`), `eval`
 (`unjudgeable_eval`), `sudo` (`unjudgeable_sudo`), `xargs`
-(`unjudgeable_xargs`), `find -exec` (`unjudgeable_find_exec`) and a carrier
-nested beyond the one-level unwrap bound (`unjudgeable_nested_carrier`, T10a);
+(`unjudgeable_xargs`), `find -exec` (`unjudgeable_find_exec`), a carrier
+nested beyond the one-level unwrap bound (`unjudgeable_nested_carrier`, T10a)
+and an escaped quote (`\"` or `\'`) inside a quoted run
+(`unjudgeable_escaped_quote`, T10b): the tokenizer does not interpret
+backslash escapes, so a payload quoted that way is never a single quoted run
+and the gate cannot read it — `sh -c "sh -c \"<tier command>\""` used to
+allow because nobody judged the payload; the line now refuses fail-closed
+instead (the tokenizer is deliberately NOT taught backslashes — that would
+move existing verdicts on legitimate escaped paths, a separate decision —
+so only escaped quotes inside a quoted run refuse, and a backslash elsewhere,
+an escaped space in a path, keeps today's verdict);
 each carries the reason “faust cannot judge this lexically; fail-closed” —
-the nested-carrier reason additionally states the depth limit — and
+the nested-carrier reason additionally states the depth limit and the
+escaped-quote reason the backslash cause — and
 fires even in a repo with no boundaries declared — the old declared limit
 becomes an enforced refusal. The always-blocked tier still fires first: it is
 consulted on the whole line AND on every judged line (carrier, segment,
@@ -224,18 +243,27 @@ nothing is expanded; shell-expanded globs still mean paths built at runtime
 by globbing are invisible to it. The
 residual misses are stated exactly, not hedged, and each names a class that
 is still open: backslash escapes are not interpreted, so a path written
-with an escaped space (`secrets/a\ b.txt`) or an escaped character splits
-into tokens the gate cannot rejoin; a quote that never closes is taken
+with an escaped space (`secrets/a\ b.txt`) or another escaped character
+splits
+into tokens the gate cannot rejoin (an escaped quote inside a quoted run is
+no longer a miss — it refuses with `unjudgeable_escaped_quote`, T10b); a
+quote that never closes is taken
 literally, so the path it opens is not seen; case-insensitive or
 normalization-insensitive filesystems are invisible — the glob matches
 bytes, so it cannot see that `ZONE/x` and `zone/x` are one file there, and
 a denied `zone/**` does not judge `cat ZONE/x` on such a filesystem; and
 wrapper prefixes are no longer a miss: the T4 normalization unwraps them one
-level (`env`, `nice`, `time`, `exec`, `command`, `sh -c`/`bash -lc`) and
+level (`env`, `nice`, `time`, `exec`, `command`, and the carrier table:
+`sh -c`/`bash -lc`, `zsh -c`/`dash -c`/`ksh -c`/`fish -c`, `python3 -c`,
+`node -e`, T10b) and
 judges the inner line, `sudo`/`xargs` are refused with a named rule, and a
 carrier nested beyond the one-level bound is refused fail-closed with
 `unjudgeable_nested_carrier` (T10a: the old declared miss is now an enforced
-refusal, never an allow) — but reordered flags remain invisible: the
+refusal, never an allow) — but the table is still open on two classes:
+an interpreter outside it (e.g. `ruby -e`) is judged as written, so a command
+hidden behind it stays invisible, and a carrier payload that is not a single
+quoted run (`zsh -c $X`) refuses via `unjudgeable_variable_expansion` rather
+than being judged — but reordered flags remain invisible: the
 token-prefix rule matches an entry only
 at the head of the line, so `git --no-pager push --force` does not match a
 `git push --force` entry. With `--json` the verdict is one

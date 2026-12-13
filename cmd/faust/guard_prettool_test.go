@@ -1657,3 +1657,255 @@ path: "."
 		t.Fatalf("expected the unjudgeable_sudo refusal, got %v", vs)
 	}
 }
+
+// ---- T10b (S5): the unwrap carrier table — broaden, do not refuse ----------
+//
+// The hole T10b closes: only sh/bash carriers unwrapped, so `zsh -c
+// "<tier command>"`, `dash -c`, `ksh -c` and `fish -c` reached the gate with
+// an unjudged payload and ALLOWED. The unwrap now carries a single documented
+// table of carriers and their unwrappable flags (sh/bash -c/-lc, zsh/dash/ksh/
+// fish -c, python3 -c, node -e): when the head is one of them and the payload
+// is a single quoted run, the payload is unwrapped and JUDGED at the same
+// depth budget. Judging beats refusing inside the table: a benign payload
+// (`python3 -c "print(1)"`) must stay allow while `zsh -c "<tier command>"`
+// must deny through the tier. A carrier with no unwrappable single quoted
+// payload (`zsh -c $X`) stays unjudgeable and refuses as it does today.
+
+func TestGuardPreToolCarrierTableTierPayloadDenies(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	for _, line := range []string{
+		`zsh -c "git push --force"`,
+		`dash -c "git push -f"`,
+		`ksh -c "git push -f"`,
+		`fish -c "git push -f"`,
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (the carrier payload must be unwrapped and judged through the tier): stdout %q", line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		vs, _ := data["violations"].([]any)
+		var sawTier bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["rule"] == "always_blocked" && v["pattern"] == "git-push-force" {
+				sawTier = true
+			}
+		}
+		if !sawTier {
+			t.Fatalf("%s: expected the always_blocked tier violation through the carrier, got %v", line, vs)
+		}
+	}
+}
+
+func TestGuardPreToolCarrierTableDenyCommandPayload(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	// A non-tier denied command behind a table carrier also denies through
+	// the manifest side of the judged inner line.
+	for _, line := range []string{
+		`zsh -c "kubectl apply -f deploy.yaml"`,
+		`dash -c "kubectl apply -f deploy.yaml"`,
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (the carrier payload must be judged): stdout %q", line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		vs, _ := data["violations"].([]any)
+		var sawCommand bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["code"] == "deny_command" && v["boundary"] == "boundaries.deny_commands[1]" {
+				sawCommand = true
+			}
+		}
+		if !sawCommand {
+			t.Fatalf("%s: expected a deny_command violation through the carrier, got %v", line, vs)
+		}
+	}
+}
+
+// T10b: judging beats refusing inside the table — a benign payload through a
+// table carrier must stay ALLOW (this is what separates the table from a
+// blanket refusal of every carrier).
+func TestGuardPreToolCarrierTableBenignAllows(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	for _, line := range []string{
+		`python3 -c "print(1)"`,
+		`node -e "console.log(1)"`,
+		`zsh -c "go build ./..."`,
+		`fish -c "go test ./..."`,
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 0 {
+			t.Fatalf("pre-tool %s exit = %d, want 0 (a benign carrier payload must stay allow): stdout %q", line, r.exit, r.stdout)
+		}
+	}
+}
+
+// T10b: a table carrier nested beyond the one-level unwrap bound is refused
+// fail-closed exactly like the sh/bash nested carrier (T10a) — the table
+// feeds both the unwrap and the nested-carrier refusal.
+func TestGuardPreToolNestedTableCarrierRefuses(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	for _, tc := range []struct{ line, head string }{
+		{`sh -c "zsh -c 'git branch -D feature-x'"`, "zsh"},
+		{`sh -c "python3 -c 'print(1)'"`, "python3"},
+	} {
+		r := runPreTool(t, bin, repo, env, tc.line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (a nested table carrier is refused fail-closed): stdout %q", tc.line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		vs, _ := data["violations"].([]any)
+		var sawRule bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["rule"] == "unjudgeable_nested_carrier" {
+				sawRule = true
+				if v["pattern"] != tc.head {
+					t.Fatalf("%s: nested-carrier pattern = %v, want the carrier head %q", tc.line, v["pattern"], tc.head)
+				}
+			}
+		}
+		if !sawRule {
+			t.Fatalf("%s: expected the unjudgeable_nested_carrier refusal, got %v", tc.line, vs)
+		}
+	}
+}
+
+// T10b: a carrier with no unwrappable single quoted payload stays
+// unjudgeable and refuses as it does today — the $ payload refuses with the
+// named variable-expansion rule, never with a carrier-specific new rule and
+// never an allow.
+func TestGuardPreToolCarrierWithoutQuotedPayloadKeepsRefusal(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	for _, tc := range []struct{ line, rule string }{
+		{`zsh -c $X`, "unjudgeable_variable_expansion"},
+		{`python3 -c "$X"`, "unjudgeable_variable_expansion"},
+	} {
+		r := runPreTool(t, bin, repo, env, tc.line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (an unjudgeable carrier payload refuses, never allows): stdout %q", tc.line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		vs, _ := data["violations"].([]any)
+		var sawRule bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["rule"] == tc.rule {
+				sawRule = true
+			}
+		}
+		if !sawRule {
+			t.Fatalf("%s: expected the %s refusal, got %v", tc.line, tc.rule, vs)
+		}
+	}
+}
+
+// ---- T10b (S5): an escaped quote inside a quoted run refuses fail-closed ---
+//
+// The hole T10b closes: `sh -c "sh -c \"<tier command>\""` allowed because the
+// tokenizer does not interpret backslash escapes, so the inner payload is
+// never a single quoted run and no unwrap happens — the tier command was
+// judged by nobody. The tokenizer is NOT taught backslashes (that would move
+// existing verdicts on legitimate escaped paths — a separate decision);
+// instead a line whose quoted run contains an escaped quote (`\"` or `\'`)
+// is unjudgeable and DENIES with the named rule `unjudgeable_escaped_quote`.
+// Narrow: a backslash elsewhere (an escaped space in a path) must not trip
+// it — those lines keep today's verdict.
+
+func TestGuardPreToolEscapedQuoteRefuses(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	for _, line := range []string{
+		// The discovered bypass: a tier command behind escaped quotes.
+		`sh -c "sh -c \"git push -f\""`,
+		// The same class without any carrier: an escaped quote inside a
+		// quoted run is unjudgeable on its own.
+		`echo "a\"b"`,
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (an escaped quote inside a quoted run is unjudgeable, never allowed): stdout %q", line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		if data["decision"] != "deny" {
+			t.Fatalf("%s: decision = %v, want deny", line, data["decision"])
+		}
+		vs, _ := data["violations"].([]any)
+		var sawRule bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["rule"] == "unjudgeable_escaped_quote" {
+				sawRule = true
+				// T1: every violation carries a rule AND a reason; the reason
+				// states why the line is unjudgeable.
+				reason, _ := v["reason"].(string)
+				if !strings.Contains(reason, "fail-closed") ||
+					!strings.Contains(reason, "backslash") {
+					t.Fatalf("%s: escaped-quote reason must state the fail-closed clause and the backslash cause: %q", line, reason)
+				}
+			}
+		}
+		if !sawRule {
+			t.Fatalf("%s: expected a violation with rule unjudgeable_escaped_quote, got %v", line, vs)
+		}
+	}
+}
+
+// T10b narrowness, pinned both ways: an escaped SPACE is not an escaped quote
+// — it must not trip the new rule. `cat secrets/a\ b.txt` keeps today's
+// verdict exactly (deny_paths on the split token), and a benign escaped space
+// keeps allowing.
+func TestGuardPreToolEscapedSpaceNotEscapedQuote(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	// Today's verdict, pinned: the escaped space splits the path and the
+	// first piece still denies through deny_paths — the rule is deny_paths,
+	// never unjudgeable_escaped_quote.
+	r := runPreTool(t, bin, repo, env, `cat secrets/a\ b.txt`, "--json")
+	if r.exit != 5 {
+		t.Fatalf("pre-tool escaped-space path exit = %d, want 5 (today's verdict is deny): stdout %q", r.exit, r.stdout)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	vs, _ := data["violations"].([]any)
+	if len(vs) != 1 {
+		t.Fatalf("escaped-space path: expected exactly today's 1 violation, got %d: %v", len(vs), vs)
+	}
+	v, _ := vs[0].(map[string]any)
+	if v["rule"] != "deny_paths[0]" || v["boundary"] != "boundaries.deny_paths[0]" {
+		t.Fatalf("escaped-space path: rule = %v, want deny_paths[0] (the escaped-quote rule must NOT fire on an escaped space)", v["rule"])
+	}
+
+	// A benign escaped space allows, as today.
+	r = runPreTool(t, bin, repo, env, `echo a\ b`, "--json")
+	if r.exit != 0 {
+		t.Fatalf("pre-tool benign escaped space exit = %d, want 0: stdout %q", r.exit, r.stdout)
+	}
+}

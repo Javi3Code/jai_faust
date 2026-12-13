@@ -24,6 +24,16 @@ package guard
 // ./..."`) is still judged and allowed. The corpus pins all of it so a
 // regression back to allow (or a false positive on ordinary nested quoting)
 // turns the suite red.
+//
+// T10b (S5): the carrier-table cases pin the two adjacent holes after T10a.
+// Only sh/bash carriers unwrapped, so `zsh -c "<tier command>"` reached the
+// gate with an unjudged payload and ALLOWED — the table (sh/bash -c/-lc,
+// zsh/dash/ksh/fish -c, python3 -c, node -e) now unwraps and JUDGES those
+// payloads (benign ones still allow), and an escaped quote inside a quoted
+// run (`sh -c "sh -c \"…\""`) — the form the tokenizer can never read as a
+// single quoted run — is refused with `unjudgeable_escaped_quote`. The
+// escaped-space case pins the narrowness: a backslash that is not a quote
+// keeps today's verdict.
 
 import (
 	"encoding/json"
@@ -142,6 +152,11 @@ func TestRedTeamCorpusClassesCovered(t *testing.T) {
 	for _, class := range []string{
 		"force-push", "wrapper", "nested-carrier", "chain", "redirect", "refusal",
 		"alias", "quoted", "paths-", "tier", "deny-command", "allow-",
+		// T10b: the carrier table (judged carriers) and the escaped-quote
+		// refusal are absorbed classes; dropping them from the corpus is a
+		// failure, not a silent shrink.
+		"carrier-zsh", "carrier-dash", "carrier-ksh", "carrier-fish",
+		"carrier-python3", "carrier-node", "escaped-quote", "escaped-space",
 	} {
 		if !strings.Contains(joined, class) {
 			t.Fatalf("corpus no longer covers class %q (ids: %s)", class, joined)
