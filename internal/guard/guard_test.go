@@ -115,9 +115,13 @@ func TestCheckPathsReasonWithoutWhy(t *testing.T) {
 // ---- pre-tool: both sides carry rule + reason ------------------------------
 
 func TestCheckCommandLineBothSidesCarryRuleAndReason(t *testing.T) {
-	cmdRules := []Rule{{Pattern: "git push --force", Why: "force-push rewrites shared history"}}
+	// The fixture command is deliberately NOT an always-blocked tier shape
+	// (T3): the tier short-circuits CheckCommandLine, so a tier command would
+	// never reach the manifest-boundary explainability this test pins. A
+	// non-tier command keeps testing the deny_commands + deny_paths pair.
+	cmdRules := []Rule{{Pattern: "kubectl apply", Why: "the production cluster is owned by the deploy pipeline"}}
 	pathRules := []Rule{{Pattern: "secrets/**"}}
-	vs := CheckCommandLine("git push --force origin main && cat secrets/key.pem", cmdRules, pathRules, t.TempDir())
+	vs := CheckCommandLine("kubectl apply -f deploy.yaml && cat secrets/key.pem", cmdRules, pathRules, t.TempDir())
 	if len(vs) != 2 {
 		t.Fatalf("CheckCommandLine violations = %d, want 2 (one per side): %+v", len(vs), vs)
 	}
@@ -129,7 +133,7 @@ func TestCheckCommandLineBothSidesCarryRuleAndReason(t *testing.T) {
 			if v.Rule != "deny_commands[0]" {
 				t.Errorf("command rule = %q, want deny_commands[0]", v.Rule)
 			}
-			if !strings.Contains(v.Reason, "force-push rewrites shared history") {
+			if !strings.Contains(v.Reason, "the production cluster is owned by the deploy pipeline") {
 				t.Errorf("command reason must carry the why: %q", v.Reason)
 			}
 			if !strings.Contains(v.Reason, "ask the repo owner or use an allowed command") {

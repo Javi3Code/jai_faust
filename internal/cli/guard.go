@@ -171,7 +171,16 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 			writeGuardSuccess(f, "guard", guardData{Path: mp, Violations: []guard.Violation{}}, warnings, stdout)
 			return 0
 		}
-		violations = guard.CheckCommands(cmdline, boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys))
+		// The always-blocked tier (T3, S5-S6) fires first and deny-wins: a
+		// tier command short-circuits with the tier violations, so the
+		// manifest boundaries are never consulted and no manifest content can
+		// allow it. The tier check reads no manifest beyond what this verdict
+		// path already loaded.
+		if tv := guard.CheckAlwaysBlockedCommand(cmdline, filepath.Dir(mp)); len(tv) > 0 {
+			violations = tv
+		} else {
+			violations = guard.CheckCommands(cmdline, boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys))
+		}
 
 	case "paths":
 		paths, err := readStdLines(os.Stdin)
@@ -182,7 +191,15 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 			writeGuardSuccess(f, "guard", guardData{Path: mp, Violations: []guard.Violation{}}, warnings, stdout)
 			return 0
 		}
-		violations = guard.CheckPaths(paths, boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys))
+		// The always-blocked tier (T3, S5-S6) fires first and deny-wins on the
+		// path side too: a tier path (faust trust surface, the repo .git) is
+		// judged before deny_paths, so no manifest content can allow it.
+		for _, p := range paths {
+			violations = append(violations, guard.CheckAlwaysBlockedPath(p, filepath.Dir(mp))...)
+		}
+		if len(violations) == 0 {
+			violations = guard.CheckPaths(paths, boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys))
+		}
 	}
 
 	data := guardData{Path: mp, Violations: violations}

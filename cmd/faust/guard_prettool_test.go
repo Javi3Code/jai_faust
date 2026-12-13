@@ -48,7 +48,12 @@ func TestGuardPreToolDenyCommandExit5(t *testing.T) {
 	repo := fixtureRepo(t, guardManifest)
 	env := runtimeEnv(t)
 
-	r := runPreTool(t, bin, repo, env, "git push --force origin main", "--json")
+	// The fixture command is a deny_commands entry that is NOT an
+	// always-blocked tier shape (T3): `git push --force` is in the tier and
+	// short-circuits with rule `always_blocked` (pinned by
+	// TestGuardPreToolTierShape below), so this test uses `kubectl apply`
+	// (deny_commands[1]) to keep testing the deny_commands violation shape.
+	r := runPreTool(t, bin, repo, env, "kubectl apply -f deploy.yaml", "--json")
 	if r.exit != 5 {
 		t.Fatalf("pre-tool deny_command exit = %d, want 5 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
@@ -77,15 +82,71 @@ func TestGuardPreToolDenyCommandExit5(t *testing.T) {
 	if v["code"] != "deny_command" {
 		t.Fatalf("violation code = %v, want deny_command", v["code"])
 	}
-	if v["pattern"] != "git push --force" {
+	if v["pattern"] != "kubectl apply" {
 		t.Fatalf("violation pattern = %v, want the deny_commands entry", v["pattern"])
 	}
-	if v["input"] != "git push --force origin main" {
+	if v["input"] != "kubectl apply -f deploy.yaml" {
 		t.Fatalf("violation input = %v, want the command line", v["input"])
 	}
 	// S51: boundary names the EXACT manifest field.
-	if v["boundary"] != "boundaries.deny_commands[0]" {
-		t.Fatalf("violation boundary = %v, want boundaries.deny_commands[0]", v["boundary"])
+	if v["boundary"] != "boundaries.deny_commands[1]" {
+		t.Fatalf("violation boundary = %v, want boundaries.deny_commands[1]", v["boundary"])
+	}
+	errObj, _ := doc["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "guard_violations" {
+		t.Fatalf("error code wrong: %v", doc["error"])
+	}
+	meta, _ := doc["meta"].(map[string]any)
+	if meta["exit_code"] != float64(5) {
+		t.Fatalf("meta.exit_code = %v, want 5", meta["exit_code"])
+	}
+}
+
+// ---- T3 (S5-S6): the always-blocked tier fires before deny_commands --------
+//
+// `git push --force origin main` is BOTH an always-blocked tier shape and a
+// deny_commands[0] entry of guardManifest. The tier fires first (deny-wins),
+// so the verdict carries exactly one violation with rule `always_blocked`
+// and no manifest boundary: deny_commands was never consulted, and no
+// manifest content can change that.
+
+func TestGuardPreToolTierShape(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	r := runPreTool(t, bin, repo, env, "git push --force origin main", "--json")
+	if r.exit != 5 {
+		t.Fatalf("pre-tool tier exit = %d, want 5 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	doc := preToolJSON(t, r)
+	if doc["ok"] != false {
+		t.Fatalf("ok = %v on deny, want false", doc["ok"])
+	}
+	data, _ := doc["data"].(map[string]any)
+	if data == nil || data["decision"] != "deny" {
+		t.Fatalf("verdict must carry data.decision deny: %v", doc)
+	}
+	vs, _ := data["violations"].([]any)
+	if len(vs) != 1 {
+		t.Fatalf("expected exactly 1 tier violation (tier short-circuits the boundaries), got %d: %v", len(vs), vs)
+	}
+	v, _ := vs[0].(map[string]any)
+	if v["code"] != "always_blocked" || v["rule"] != "always_blocked" {
+		t.Fatalf("tier violation shape wrong: %v", v)
+	}
+	if v["pattern"] != "git-push-force" {
+		t.Fatalf("tier pattern = %v, want git-push-force", v["pattern"])
+	}
+	if v["input"] != "git push --force origin main" {
+		t.Fatalf("tier input = %v, want the command line", v["input"])
+	}
+	if b, ok := v["boundary"]; ok && b != nil && b != "" {
+		t.Fatalf("tier violation must not carry a manifest boundary: %v", v)
+	}
+	reason, _ := v["reason"].(string)
+	if !strings.Contains(reason, "hardcoded") || !strings.Contains(reason, "no grant") {
+		t.Fatalf("reason must state it is a hardcoded tier no grant lifts: %q", reason)
 	}
 	errObj, _ := doc["error"].(map[string]any)
 	if errObj == nil || errObj["code"] != "guard_violations" {
@@ -439,8 +500,12 @@ func TestGuardPreToolDenyCommandWithCleanPaths(t *testing.T) {
 	repo := fixtureRepo(t, guardManifest)
 	env := runtimeEnv(t)
 
-	// origin/main name no denied path; the command side must still deny.
-	r := runPreTool(t, bin, repo, env, "git push --force origin main", "--json")
+	// kubectl apply (deny_commands[1]) names no denied path (docs/ is not
+	// denied); the command side must still deny. The fixture command is
+	// deliberately NOT an always-blocked tier shape (T3) so this keeps
+	// testing the deny_commands side; the tier shape is pinned by
+	// TestGuardPreToolTierShape.
+	r := runPreTool(t, bin, repo, env, "kubectl apply -f docs/app.yaml", "--json")
 	if r.exit != 5 {
 		t.Fatalf("exit = %d, want 5: stdout %q", r.exit, r.stdout)
 	}
@@ -451,7 +516,7 @@ func TestGuardPreToolDenyCommandWithCleanPaths(t *testing.T) {
 		t.Fatalf("expected exactly the command-side violation, got %d: %v", len(vs), vs)
 	}
 	v, _ := vs[0].(map[string]any)
-	if v["code"] != "deny_command" || v["boundary"] != "boundaries.deny_commands[0]" {
+	if v["code"] != "deny_command" || v["boundary"] != "boundaries.deny_commands[1]" {
 		t.Fatalf("violation wrong: %v", v)
 	}
 }
@@ -659,8 +724,11 @@ func TestGuardPreToolNoFlagEscape(t *testing.T) {
 	if r.exit != 1 {
 		t.Fatalf("--allow with pre-tool exit = %d, want 1 (usage; S53)", r.exit)
 	}
-	// The only way to change the verdict is the committed manifest: a repo
-	// without the boundary allows the same line.
+	// The committed manifest is no longer the ONLY way the verdict changes
+	// (T3, S6): the always-blocked tier is hardcoded in faust's code, so a
+	// repo without the boundary no longer allows a tier command. The tier
+	// denies `git push --force origin main` with rule `always_blocked` even
+	// with no boundaries at all.
 	openRepo := fixtureRepo(t, `version: 1
 name: demo
 short: demo
@@ -668,8 +736,18 @@ purpose: No boundaries.
 path: "."
 `)
 	r = runPreTool(t, bin, openRepo, env, "git push --force origin main", "--json")
-	if r.exit != 0 {
-		t.Fatalf("no-boundary repo exit = %d, want 0 (stdout: %q)", r.exit, r.stdout)
+	if r.exit != 5 {
+		t.Fatalf("no-boundary repo tier command exit = %d, want 5 (the tier is code-hardcoded; stdout: %q)", r.exit, r.stdout)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	vs, _ := data["violations"].([]any)
+	if len(vs) != 1 {
+		t.Fatalf("expected 1 tier violation, got %d: %v", len(vs), vs)
+	}
+	v, _ := vs[0].(map[string]any)
+	if v["rule"] != "always_blocked" {
+		t.Fatalf("no-boundary tier violation rule = %v, want always_blocked", v["rule"])
 	}
 }
 
@@ -856,8 +934,12 @@ path: "."
 	}
 
 	// --stdin + benign manifest: the line the committed manifest denies is
-	// allowed under the override, exactly as today.
-	r := runGuard(t, bin, repo, env, []string{"guard", "--stdin", "--manifest", benign}, "git push --force origin main")
+	// allowed under the override, exactly as today. The fixture command is a
+	// deny_commands entry that is NOT an always-blocked tier shape (T3): a
+	// tier command (e.g. `git push --force`) is denied by the code-hardcoded
+	// tier no matter which manifest is selected, so it cannot pin the
+	// --manifest override behavior; `kubectl apply` can.
+	r := runGuard(t, bin, repo, env, []string{"guard", "--stdin", "--manifest", benign}, "kubectl apply -f deploy.yaml")
 	if r.exit != 0 {
 		t.Fatalf("--stdin --manifest <benign> exit = %d, want 0 (other modes keep today's behavior): stdout %q", r.exit, r.stdout)
 	}

@@ -408,7 +408,13 @@ func TestGuardSpawnsNothingWritesNothing(t *testing.T) {
 	}
 }
 
-// ---- no boundaries in manifest (clean, exit 0) ----------------------------
+// ---- no boundaries in manifest (tier command still denies, benign clean) ---
+//
+// T3 (S5-S6): the always-blocked tier is hardcoded in faust's code, so a
+// manifest with NO boundaries no longer allows a tier command. This test used
+// to pin the pre-tier behavior (no boundaries -> exit 0 for `git push
+// --force`); the tier intentionally changes that. The benign command and the
+// non-tier path keep their old clean verdicts.
 
 func TestGuardNoBoundariesClean(t *testing.T) {
 	bin := faustBin(t)
@@ -421,15 +427,178 @@ path: "."
 	repo := fixtureRepo(t, manifest)
 	env := runtimeEnv(t)
 
-	r := runGuardStdin(t, bin, repo, env, "guard", "--stdin", "git push --force origin main")
-	if r.exit != 0 {
-		t.Fatalf("guard no boundaries exit = %d, want 0 (stdout: %q)", r.exit, r.stdout)
+	// A tier command denies even with no boundaries: the manifest cannot lift
+	// the tier. Exit 5, one violation carrying rule `always_blocked`.
+	r := runGuardStdin(t, bin, repo, env, "guard", "--stdin", "--json", "git push --force origin main")
+	if r.exit != 5 {
+		t.Fatalf("guard no-boundaries tier command exit = %d, want 5 (stdout: %q)", r.exit, r.stdout)
+	}
+	if !json.Valid([]byte(r.stdout)) {
+		t.Fatalf("guard stdout not JSON: %q", r.stdout)
+	}
+	var envDoc map[string]any
+	json.Unmarshal([]byte(r.stdout), &envDoc)
+	errObj, _ := envDoc["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "guard_violations" {
+		t.Fatalf("error code wrong: %v", envDoc["error"])
+	}
+	violations, _ := errObj["violations"].([]any)
+	if len(violations) != 1 {
+		t.Fatalf("expected 1 tier violation, got %d: %v", len(violations), violations)
+	}
+	v, _ := violations[0].(map[string]any)
+	if v["rule"] != "always_blocked" || v["code"] != "always_blocked" {
+		t.Fatalf("tier violation shape wrong: %v", v)
+	}
+	if v["boundary"] != nil && v["boundary"] != "" {
+		t.Fatalf("tier violation must not carry a manifest boundary: %v", v)
 	}
 
+	// A benign command with no boundaries is still clean (exit 0): the tier
+	// does not catch it and there is no manifest boundary either.
+	r = runGuardStdin(t, bin, repo, env, "guard", "--stdin", "go build ./...")
+	if r.exit != 0 {
+		t.Fatalf("guard no boundaries benign exit = %d, want 0 (stdout: %q)", r.exit, r.stdout)
+	}
+
+	// A path that is not a tier target with no boundaries is still clean.
 	r = runGuardStdin(t, bin, repo, env, "guard", "--paths", "secrets/key.pem")
 	if r.exit != 0 {
 		t.Fatalf("guard no boundaries paths exit = %d, want 0", r.exit)
 	}
+}
+
+// ---- T3 (S5-S6): the always-blocked tier fires on every verdict path ------
+
+// tierRuleInOutput asserts the stdout JSON carries a violation with rule
+// `always_blocked` — pre-tool carries it in data.violations, the advisory
+// --stdin/--paths modes (and the pre-commit/pre-push shorthands) in
+// error.violations.
+func tierRuleInOutput(t *testing.T, stdout string) {
+	t.Helper()
+	if !json.Valid([]byte(stdout)) {
+		t.Fatalf("stdout not JSON: %q", stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	var violations []any
+	if data, ok := doc["data"].(map[string]any); ok {
+		violations, _ = data["violations"].([]any)
+	}
+	if len(violations) == 0 {
+		if errObj, ok := doc["error"].(map[string]any); ok {
+			violations, _ = errObj["violations"].([]any)
+		}
+	}
+	if len(violations) == 0 {
+		t.Fatalf("expected a violation carrying rule always_blocked: %q", stdout)
+	}
+	v, _ := violations[0].(map[string]any)
+	if v["rule"] != "always_blocked" {
+		t.Fatalf("violation rule = %v, want always_blocked: %v", v["rule"], v)
+	}
+}
+
+func TestGuardTierAllStages(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	// Every guard verdict path denies a tier command with rule
+	// `always_blocked`: pre-tool and --stdin/pre-push judge command lines,
+	// pre-commit and --paths judge path lists.
+	cases := []struct {
+		name  string
+		argv  []string
+		stdin string
+	}{
+		{"pre-tool", []string{"guard", "--stage", "pre-tool", "--json"}, "git push --force origin main"},
+		{"stdin", []string{"guard", "--stdin", "--json"}, "git reset --hard"},
+		{"pre-push", []string{"guard", "--stage", "pre-push", "--json"}, "git clean -fdx"},
+		{"pre-commit", []string{"guard", "--stage", "pre-commit", "--json"}, ".git/config"},
+		{"paths", []string{"guard", "--paths", "--json"}, "~/.config/faust/grants.yml"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runGuard(t, bin, repo, env, tc.argv, tc.stdin)
+			if r.exit != 5 {
+				t.Fatalf("%s tier exit = %d, want 5 (stdout: %q)", tc.name, r.exit, r.stdout)
+			}
+			tierRuleInOutput(t, r.stdout)
+		})
+	}
+}
+
+func TestGuardTierBenignStagesAllow(t *testing.T) {
+	bin := faustBin(t)
+	// A silent manifest: the manifest side allows everything, so exit 0 here
+	// proves the tier did NOT catch the benign command (it fell through to
+	// the boundaries as before).
+	manifest := `version: 1
+name: demo
+short: demo
+purpose: Silent manifest for benign tier checks.
+path: "."
+`
+	repo := fixtureRepo(t, manifest)
+	env := runtimeEnv(t)
+
+	cases := []struct {
+		name  string
+		argv  []string
+		stdin string
+	}{
+		{"pre-tool", []string{"guard", "--stage", "pre-tool"}, "git status"},
+		{"stdin", []string{"guard", "--stdin"}, "go test ./..."},
+		{"pre-push", []string{"guard", "--stage", "pre-push"}, "git push origin main"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runGuard(t, bin, repo, env, tc.argv, tc.stdin)
+			if r.exit != 0 {
+				t.Fatalf("%s benign exit = %d, want 0 (stdout: %q)", tc.name, r.exit, r.stdout)
+			}
+		})
+	}
+}
+
+func TestGuardTierManifestFieldCannotLift(t *testing.T) {
+	bin := faustBin(t)
+	env := runtimeEnv(t)
+
+	// A hypothetical `allow: always_blocked` field under boundaries is not a
+	// manifest field: strict decode rejects it (exit 2), so it can never take
+	// effect and can never change the verdict for a tier command.
+	allowManifest := `version: 1
+name: demo
+short: demo
+purpose: Hypothetical allow field must not lift the tier.
+path: "."
+boundaries:
+  allow: always_blocked
+`
+	repo := fixtureRepo(t, allowManifest)
+	r := runGuardStdin(t, bin, repo, env, "guard", "--stdin", "git push --force origin main")
+	if r.exit != 2 {
+		t.Fatalf("manifest with allow field exit = %d, want 2 (strict decode rejects unknown boundary fields; stdout: %q)", r.exit, r.stdout)
+	}
+
+	// A valid manifest that is silent (no boundaries) still denies the tier
+	// command: the tier is code-hardcoded and no manifest content lifts it.
+	silent := `version: 1
+name: demo
+short: demo
+purpose: Silent manifest.
+path: "."
+`
+	repo2 := fixtureRepo(t, silent)
+	r = runGuardStdin(t, bin, repo2, env, "guard", "--stdin", "--json", "git push --force origin main")
+	if r.exit != 5 {
+		t.Fatalf("silent manifest tier command exit = %d, want 5 (stdout: %q)", r.exit, r.stdout)
+	}
+	tierRuleInOutput(t, r.stdout)
 }
 
 // ---- help documents guard flags -------------------------------------------

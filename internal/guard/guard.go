@@ -151,10 +151,19 @@ func CheckPaths(paths []string, denyPaths []Rule) []Violation {
 // network (invariant 9); the same bytes with the same manifest always
 // produce the same verdict.
 //
+// The always-blocked tier (T3, S5-S6) fires FIRST and deny-wins: a command
+// line matching a hardcoded tier shape short-circuits here with the tier
+// violations, so deny_commands and deny_paths are never consulted and no
+// manifest content can allow a tier command. The tier check reads no manifest
+// beyond what this verdict path already loaded.
+//
 // repoRoot is the repository the gate guards: relative tokens are judged
 // as repo-relative paths, and absolute tokens are judged only when they
 // fall inside repoRoot (outside the repo is not the repo's boundary).
 func CheckCommandLine(cmdline string, denyCommands, denyPaths []Rule, repoRoot string) []Violation {
+	if tv := CheckAlwaysBlockedCommand(cmdline, repoRoot); len(tv) > 0 {
+		return tv
+	}
 	violations := CheckCommands(cmdline, denyCommands)
 	violations = append(violations, CheckPaths(CommandLinePaths(cmdline, repoRoot), denyPaths)...)
 	return violations
