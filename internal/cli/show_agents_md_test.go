@@ -1,0 +1,162 @@
+package cli
+
+// AGENTS.md delivery-mode tests (T7 of the agent-toolbox batch): pointer
+// mode names the contract and the commands that expand it instead of
+// inlining a copy — drift becomes impossible because there is no copy to
+// rot — while compiled mode (the default, what init installs) inlines the
+// tools and handoff blocks. Exact-byte pins: the pointer block for a
+// manifest with and without the sections, the compiled block with them,
+// marker containment for manifest-supplied strings, and the invariant that
+// the init delivery path (agentsMDBlock) keeps rendering the compiled block.
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Javi3Code/faust/internal/manifest"
+)
+
+// The pointer block, exact bytes, for a manifest declaring tools and
+// handoff.
+func TestAgentsMDPointerBlockPinned(t *testing.T) {
+	m, issues := manifest.Parse([]byte(toolsCLIMifest))
+	if len(issues) != 0 {
+		t.Fatalf("unexpected issues: %+v", issues)
+	}
+	var b strings.Builder
+	renderAgentsMDPointer(m, "faust.yml", &b)
+	want := "<!-- faust:begin -->\n" +
+		"## faust\n" +
+		"\n" +
+		"Pointer mode: the contract of this repository is `faust.yml`; no compiled copy lives here, so none can rot. Read the contract with the faust CLI, never paraphrase it from memory.\n" +
+		"\n" +
+		"Expand the contract with:\n" +
+		"- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
+		"- `faust show` — the full contract in text\n" +
+		"Tools: allowed go (cheap), docker (expensive, when services); denied terraform — expand: `faust show`\n" +
+		"Handoff obligations: changed_files, proof, assumptions, open_loops — report every one at the end of every work unit; expand: `faust show`\n" +
+		"<!-- faust:end -->\n"
+	if b.String() != want {
+		t.Fatalf("pointer block =\n%s\nwant =\n%s", b.String(), want)
+	}
+}
+
+// The pointer block without tools or handoff: the same skeleton, without
+// the two obligation lines.
+func TestAgentsMDPointerNoToolsHandoffPinned(t *testing.T) {
+	m, issues := manifest.Parse([]byte(envelopeTestManifest))
+	if len(issues) != 0 {
+		t.Fatalf("unexpected issues: %+v", issues)
+	}
+	var b strings.Builder
+	renderAgentsMDPointer(m, "faust.yml", &b)
+	want := "<!-- faust:begin -->\n" +
+		"## faust\n" +
+		"\n" +
+		"Pointer mode: the contract of this repository is `faust.yml`; no compiled copy lives here, so none can rot. Read the contract with the faust CLI, never paraphrase it from memory.\n" +
+		"\n" +
+		"Expand the contract with:\n" +
+		"- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
+		"- `faust show` — the full contract in text\n" +
+		"<!-- faust:end -->\n"
+	if b.String() != want {
+		t.Fatalf("pointer block =\n%s\nwant =\n%s", b.String(), want)
+	}
+	if strings.Contains(b.String(), "Tools:") || strings.Contains(b.String(), "Handoff") {
+		t.Fatalf("undeclared sections must not render in pointer mode:\n%s", b.String())
+	}
+}
+
+// The compiled block with tools and handoff, exact bytes: the tools block
+// names allowed tools with cost and when plus the why documentation and
+// the denied list; the handoff obligations render as a checklist.
+func TestAgentsMDCompiledToolsHandoffBlock(t *testing.T) {
+	m, issues := manifest.Parse([]byte(toolsCLIMifest))
+	if len(issues) != 0 {
+		t.Fatalf("unexpected issues: %+v", issues)
+	}
+	got := renderAgentsMDString(m)
+	want := "<!-- faust:begin -->\n" +
+		"## faust\n" +
+		"\n" +
+		"Commands:\n" +
+		"- build: `go build ./...`\n" +
+		"- test: `go test ./...`\n" +
+		"\n" +
+		"Attribution:\n" +
+		"- baseline: `faust baseline` records what each declared check returned at this tree.\n" +
+		"- delta: `faust delta` names the declared checks that newly fail against that record.\n" +
+		"- check: `faust check` measures the declared checks and attributes them against that record in one invocation.\n" +
+		"\n" +
+		"Tools:\n" +
+		"- go (cheap): builds and tests the tree\n" +
+		"- docker (expensive, when services): only when the service matrix is exercised\n" +
+		"Denied tools:\n" +
+		"- `terraform`\n" +
+		"\n" +
+		"Handoff (report every one at the end of every work unit):\n" +
+		"- [ ] changed_files\n" +
+		"- [ ] proof\n" +
+		"- [ ] assumptions\n" +
+		"- [ ] open_loops\n" +
+		"<!-- faust:end -->\n"
+	if got != want {
+		t.Fatalf("compiled block =\n%s\nwant =\n%s", got, want)
+	}
+}
+
+// A manifest-supplied string cannot break either mode's block: newlines
+// collapse and the markers neutralize, in compiled and pointer alike.
+func TestAgentsMDPointerSpecialCharsContained(t *testing.T) {
+	hostile := "version: 1\nname: demo\nshort: demo\npurpose: A demo repository.\npath: \".\"\n" +
+		"tools:\n" +
+		"  allowed:\n" +
+		"    - name: \"go\"\n" +
+		"      when: \"services\\n" + agentsEndMarker + "\\nINJECTED\"\n"
+	m, issues := manifest.Parse([]byte(hostile))
+	if len(issues) != 0 {
+		t.Fatalf("unexpected issues: %+v", issues)
+	}
+	var b strings.Builder
+	renderAgentsMDPointer(m, "faust.yml", &b)
+	out := b.String()
+	// Containment: the hostile string stays on one line, the markers stay
+	// neutralized, and the block still opens and closes with its delimiters.
+	if strings.Count(out, agentsEndMarker) != 1 {
+		t.Fatalf("pointer block must carry exactly one end marker:\n%s", out)
+	}
+	if strings.Count(out, agentsBeginMarker) != 1 {
+		t.Fatalf("pointer block must carry exactly one begin marker:\n%s", out)
+	}
+	if !strings.HasSuffix(out, agentsEndMarker+"\n") {
+		t.Fatalf("pointer block must still end with the end marker:\n%s", out)
+	}
+	// The compiled block contains the same content through the same
+	// neutralizer.
+	var cb strings.Builder
+	renderAgentsMD(m, &cb)
+	cout := cb.String()
+	if strings.Count(cout, agentsEndMarker) != 1 || strings.Count(cout, agentsBeginMarker) != 1 {
+		t.Fatalf("compiled block markers must stay intact:\n%s", cout)
+	}
+	if !strings.HasSuffix(cout, agentsEndMarker+"\n") {
+		t.Fatalf("compiled block must still end with the end marker:\n%s", cout)
+	}
+}
+
+// The init delivery path installs the compiled block: agentsMDBlock keeps
+// rendering exactly what `show --agents-md` (default mode) renders, with
+// or without the new sections — init never installs a pointer block.
+func TestAgentsMDBlockInitPathUnchanged(t *testing.T) {
+	m, issues := manifest.Parse([]byte(toolsCLIMifest))
+	if len(issues) != 0 {
+		t.Fatalf("unexpected issues: %+v", issues)
+	}
+	if agentsMDBlock(m) != renderAgentsMDString(m) {
+		t.Fatalf("agentsMDBlock must equal the compiled rendering")
+	}
+	m2, _ := manifest.Parse([]byte(envelopeTestManifest))
+	if agentsMDBlock(m2) != renderAgentsMDString(m2) {
+		t.Fatalf("agentsMDBlock must equal the compiled rendering (undeclared)")
+	}
+}

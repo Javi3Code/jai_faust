@@ -50,6 +50,11 @@ workflows, lifecycle scripts, shell startup, agent config),
 contract sections it needs, rendered as a compact slice measured against a
 token budget (over-budget slices are truncated and say so, never silently; a
 task matching no route falls back to the full render, marked `route: none`).
+The same batch adds the declarative `tools` allowlist and `handoff`
+obligations to the contract — rendered by `show` and the AGENTS.md block,
+never executed — and `show --agents-md --mode pointer`, which names the
+contract and the commands that expand it instead of inlining a copy that can
+rot.
 The S11 batch adds the
 `setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`

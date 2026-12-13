@@ -53,6 +53,12 @@ type Manifest struct {
 	Services     []Service           `yaml:"services"`
 	Boundaries   *Boundaries         `yaml:"boundaries"`
 	Tooling      *Tooling            `yaml:"tooling"`
+	// Tools and Handoff are the additive T7 sections: declarative knowledge
+	// (the sanctioned tools, the work-unit reporting obligations). Optional
+	// and omitempty: a manifest without them decodes and encodes exactly as
+	// before. Tools is never executed and never path-resolved.
+	Tools        *Tools              `yaml:"tools,omitempty"`
+	Handoff      *Handoff            `yaml:"handoff,omitempty"`
 	Context      *Context            `yaml:"context"`
 	Setup        *Setup              `yaml:"setup,omitempty"`
 	Verification *Verification       `yaml:"verification,omitempty"`
@@ -255,6 +261,9 @@ type rawManifest struct {
 	// the same strict unknown-field semantics as the rest of the document.
 	Boundaries   yaml.Node     `yaml:"boundaries"`
 	Tooling      *Tooling      `yaml:"tooling"`
+	// Tools and Handoff mirror Manifest for the strict top-level decode.
+	Tools        *Tools        `yaml:"tools,omitempty"`
+	Handoff      *Handoff      `yaml:"handoff,omitempty"`
 	Context      *Context      `yaml:"context"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
@@ -309,6 +318,8 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		Stack:             raw.Stack,
 		Services:          raw.Services,
 		Tooling:           raw.Tooling,
+		Tools:             raw.Tools,
+		Handoff:           raw.Handoff,
 		Context:           raw.Context,
 		Setup:             raw.Setup,
 		Verification:      raw.Verification,
@@ -396,6 +407,18 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	// (validate, show, guard, …) exits 2 on them.
 	if m.Context != nil && len(m.Context.Tasks) > 0 {
 		issues = append(issues, validateContextTasks(m)...)
+	}
+
+	// ── tools / handoff validation (T7) ────────────────────────────────────
+	// Declarative sections fail closed at decode time like the rest of the
+	// document: a duplicate tool name, a cost outside the enum or a handoff
+	// item outside the vocabulary are reported as Issues, so every manifest
+	// reader (validate, show, guard, …) exits 2 on them.
+	if m.Tools != nil {
+		issues = append(issues, validateTools(m.Tools)...)
+	}
+	if m.Handoff != nil {
+		issues = append(issues, validateHandoff(m.Handoff)...)
 	}
 
 	// ── registry_signature verification (T43/S11) ────────────────────────
@@ -936,6 +959,11 @@ type manifestOut struct {
 	Services     []Service           `yaml:"services,omitempty"`
 	Boundaries   *Boundaries         `yaml:"boundaries,omitempty"`
 	Tooling      *Tooling            `yaml:"tooling,omitempty"`
+	// Tools and Handoff are emitted after tooling and before context (the
+	// canonical T7 field order), omitempty: a manifest without them encodes
+	// byte-identically to what it encoded before (S3).
+	Tools        *Tools              `yaml:"tools,omitempty"`
+	Handoff      *Handoff            `yaml:"handoff,omitempty"`
 	Context      *Context            `yaml:"context,omitempty"`
 	Setup        *Setup              `yaml:"setup,omitempty"`
 	Verification *Verification       `yaml:"verification,omitempty"`
@@ -957,6 +985,8 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Services:     m.Services,
 		Boundaries:   m.Boundaries,
 		Tooling:      m.Tooling,
+		Tools:        m.Tools,
+		Handoff:      m.Handoff,
 		Context:      m.Context,
 		Setup:        m.Setup,
 		Verification: m.Verification,

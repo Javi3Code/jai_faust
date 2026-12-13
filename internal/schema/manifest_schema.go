@@ -184,6 +184,60 @@ func manifestSchema() map[string]any {
 		},
 	}
 
+	// toolsSchema and handoffSchema (T7): the declarative tools allowlist and
+	// the work-unit reporting obligations. Both are closed objects with
+	// enums derived from the code tables (manifest.ToolCostOrder,
+	// manifest.HandoffItemOrder) so the served schema cannot drift from the
+	// strict decoder. Nothing here is executable: the sections name tools and
+	// obligations, faust never resolves a tool to a path nor runs one.
+	toolsSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"allowed": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"name"},
+					"properties": map[string]any{
+						"name": map[string]any{"type": "string", "description": "The sanctioned tool; required and unique within tools.allowed (tool_name_dup). Never resolved to a binary path: declarative knowledge only."},
+						"why":  map[string]any{"type": "string", "description": "Optional but recommended: why the tool is sanctioned. Pure documentation, rendered by `faust show`."},
+						"cost": map[string]any{
+							"type": "string",
+							"enum": manifest.ToolCostOrder,
+							"description": "Optional budget class so an agent can weigh the call: cheap, moderate or expensive. An outside value is unknown_tool_cost (exit 2, fail-closed at decode).",
+						},
+						"when": map[string]any{"type": "string", "description": "Optional free string naming the condition under which the tool is used (e.g. services)."},
+					},
+				},
+				"description": "The sanctioned tools for this repository. Declarative knowledge an agent reads so it does not guess from training data or carry a full tool manifest in its window; faust never executes or path-resolves these names.",
+			},
+			"denied": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Tool names this repository does not sanction.",
+			},
+		},
+		"description": "Optional declarative tools allowlist (T7): which tools the repo sanctions, with why/cost/when. Rendered by `faust show` (text, --json), the AGENTS.md block, and a `--task` slice via the tools section; never executed, never resolved to a binary path.",
+	}
+
+	handoffSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"must_report": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "string",
+					"enum": manifest.HandoffItemOrder,
+				},
+				"description": "What a work unit must report at its end: changed_files, proof, assumptions, open_loops. An item outside the vocabulary is unknown_handoff_item (exit 2, fail-closed at decode). Required and non-empty when the section is declared.",
+			},
+		},
+		"description": "Optional handoff obligations (T7): what a work unit must report at the end. Rendered declaratively as a checklist by `faust show` and the AGENTS.md block; the receipt cross-check belongs to `faust receipt verify`, which stays untouched.",
+	}
+
 	toolingSchema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
@@ -287,7 +341,7 @@ func manifestSchema() map[string]any {
 							"type":     "array",
 							"minItems": 1,
 							"items":    map[string]any{"type": "string"},
-							"description": "Contract sections the route renders, in order: commands, commands.<key> (a declared command key), services, boundaries, tooling, context, environment. An unknown section is unknown_section (exit 2, fail-closed at decode).",
+							"description": "Contract sections the route renders, in order: commands, commands.<key> (a declared command key), services, boundaries, tooling, tools, context, environment. An unknown section is unknown_section (exit 2, fail-closed at decode).",
 						},
 						"budget_tokens": map[string]any{
 							"type":        "integer",
@@ -368,6 +422,8 @@ func manifestSchema() map[string]any {
 			"services":     servicesSchema,
 			"boundaries":   boundariesSchema,
 			"tooling":      toolingSchema,
+			"tools":        toolsSchema,
+			"handoff":      handoffSchema,
 			"context":      contextSchema,
 			"setup":        setupSchema,
 			"verification": verificationSchema,

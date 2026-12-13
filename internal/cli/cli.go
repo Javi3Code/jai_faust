@@ -82,6 +82,8 @@ type flags struct {
 	// show-only flag (rejected by every other command, SPEC §4.3)
 	Task    string // --task <s>: render the contract slice context.tasks routes to the task
 	HasTask bool
+	Mode    string // --mode pointer|compiled: AGENTS.md delivery mode of show --agents-md (T7)
+	HasMode bool
 
 	// scan-only flags (rejected by every other command, SPEC §4.3)
 	ScanRoots []string
@@ -216,6 +218,7 @@ Add/edit/rm flags:
 
 Show flags:
   --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget; a task matching no route falls back to the full render, marked route: none (read-only)
+  --mode <pointer|compiled>  show --agents-md: pointer emits a short block naming the contract and the commands that expand it (no compiled copy to rot); compiled is the default and the full delivery block (read-only)
 
 Scan flags:
   --root <dir>       workspace root to scan (repeatable; default: configured roots, then $HOME)
@@ -396,7 +399,7 @@ var valueFlagNames = map[string]bool{
 	"--root": true, "--depth": true, "--set": true, "--unset": true,
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
 	"--stage": true, "--lock": true, "--allow": true, "--revoke": true,
-	"--hook": true, "--ref": true, "--only": true, "--task": true,
+	"--hook": true, "--ref": true, "--only": true, "--task": true, "--mode": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -640,6 +643,16 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				i++
 				f.Task = args[i]
 				f.HasTask = true
+			case "--mode":
+				if !showCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.Mode = args[i]
+				f.HasMode = true
 			case "--strict":
 				f.Strict = true
 			case "--root":

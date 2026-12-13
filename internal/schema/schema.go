@@ -88,8 +88,8 @@ func commandTree() []Command {
 			Flags:       []string{"--json", "--all", "--stale", "--short"},
 			Description: "list the contract surfaces of faust.yml"},
 		{Name: "show", Class: "read",
-			Flags:       []string{"--json", "--field <path>", "--section <name>", "--agents-md", "--task <s>"},
-			Description: "render faust.yml (text, --json, or the AGENTS.md delivery block); --agents-md and --json are mutually exclusive (exit 1); --task <s> renders only the contract sections context.tasks routes to tasks like <s>, measured against a token budget (task, route, sections, tokens_estimate, budget_tokens, over_budget, truncated, content in data); a task matching no route falls back to the full render marked route: none under the default budget; read-only, deterministic: same manifest + same task, same bytes"},
+			Flags:       []string{"--json", "--field <path>", "--section <name>", "--agents-md", "--task <s>", "--mode <pointer|compiled>"},
+			Description: "render faust.yml (text, --json, or the AGENTS.md delivery block); --agents-md and --json are mutually exclusive (exit 1); --task <s> renders only the contract sections context.tasks routes to tasks like <s>, measured against a token budget (task, route, sections, tokens_estimate, budget_tokens, over_budget, truncated, content in data); a task matching no route falls back to the full render marked route: none under the default budget; --mode <pointer|compiled> governs the --agents-md block alone (without --agents-md, or with a value outside the pair, exit 1): pointer emits a short block naming the contract and the commands that expand it — no compiled copy to rot — compiled is the default and the full delivery block; read-only, deterministic: same manifest + same task, same bytes"},
 		{Name: "init", Class: "write",
 			Flags:       []string{"--name", "--short", "--purpose", "--path", "--stack", "--pack", "--print", "--force", "--json", "--dry-run", "--agents-md"},
 			Description: "create faust.yml (and optionally the AGENTS.md block); atomic temp+validate+rename, idempotent, byte-identical on re-run with identical inputs; --pack <lang> generates scaffold from language pack templates (go, python, node, rust)"},
@@ -245,8 +245,12 @@ func violationCodes() map[string]string {
 		"receipt_invalid":  "A committed work-unit receipt fails the receipt contract (unknown field, missing required field, unsupported schema version, or a proof entry outside passed|failed|skipped): `faust receipt verify` exits 2 with the issue as a violation row.",
 		"proof_not_passed": "A receipt proof entry for a command faust.yml declares (a key of commands) records status failed or skipped: the receipt does not verify and `faust receipt verify` exits 2 until every declared command the receipt proves records passed.",
 		// T6 (agent-toolbox): task-routed context (context.tasks).
-		"unknown_section":       "A context.tasks sections entry is not a declared contract section (commands, commands.<key>, services, boundaries, tooling, context, environment): the vocabulary lives in code and a manifest can use a section, never invent one; reported at decode time, so validate exits 2 (T6).",
+		"unknown_section":       "A context.tasks sections entry is not a declared contract section (commands, commands.<key>, services, boundaries, tooling, tools, context, environment): the vocabulary lives in code and a manifest can use a section, never invent one; reported at decode time, so validate exits 2 (T6).",
 		"task_id_dup":           "Two context.tasks entries share an id (T6): route ids address routes, so they must be unique.",
 		"invalid_budget_tokens": "A context.tasks budget_tokens is below the documented floor of 100 (T6): a budget so small every slice truncates to noise is refused.",
+		// T7 (agent-toolbox): declarative tools allowlist and handoff obligations.
+		"tool_name_dup":        "Two tools.allowed entries share a name (T7): a sanctioned tool is named once, so the allowlist stays a list of facts, not a merge of duplicates.",
+		"unknown_tool_cost":    "A tools.allowed cost is outside the documented enum cheap|moderate|expensive (T7): the enum lives in code and the served schema derives from it, so a manifest can use a cost, never invent one.",
+		"unknown_handoff_item": "A handoff.must_report item is outside the documented vocabulary changed_files|proof|assumptions|open_loops (T7): the vocabulary lives in code and a manifest can use an item, never invent one.",
 	}
 }

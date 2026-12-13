@@ -30,6 +30,7 @@ var contextSectionNames = map[string]bool{
 	"services":    true,
 	"boundaries":  true,
 	"tooling":     true,
+	"tools":       true,
 	"context":     true,
 	"environment": true,
 }
@@ -106,7 +107,7 @@ func validateContextTasks(m *Manifest) []Issue {
 			if !knownContextSection(m, s) {
 				issues = append(issues, Issue{
 					Code: "unknown_section",
-					Message: fmt.Sprintf("context section %q is not a declared contract section: known sections are commands, commands.<key>, services, boundaries, tooling, context, environment", s),
+					Message: fmt.Sprintf("context section %q is not a declared contract section: known sections are commands, commands.<key>, services, boundaries, tooling, tools, context, environment", s),
 					Field:   fmt.Sprintf("context.tasks.%d.sections.%d", i, j),
 				})
 			}
