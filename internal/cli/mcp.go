@@ -96,6 +96,7 @@ func runMcpServe(f flags, prog string, stdout, stderr io.Writer, positional []st
 				writeJSON(stdout, Envelope{
 					Schema: "faust/v1", Command: "mcp --serve", OK: false,
 					Error: &EnvelopeError{Code: "config_invalid", Message: msg, Hint: fmt.Sprintf("chmod 0600 %s", grant.GrantsPath()), Retryable: false},
+					Warnings: []string{},
 					Meta:  Meta{ExitCode: 2}, Next: []NextEntry{{By: "user", Command: strPtr(fmt.Sprintf("chmod 0600 %s", grant.GrantsPath())), Description: "fix grants file permissions"}},
 				})
 			} else {
@@ -140,6 +141,7 @@ func grantNotGrantedError(f flags, cmd, capID string, stdout io.Writer) int {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmd, OK: false,
 			Error: &EnvelopeError{Code: "capability_not_granted", Message: "ungranted capability: " + capID, Retryable: false},
+			Warnings: []string{},
 			Meta:  Meta{ExitCode: 5}, Next: []NextEntry{{By: "user", Command: strPtr("faust grant --allow " + capID), Description: "grant the capability"}},
 		})
 	} else {

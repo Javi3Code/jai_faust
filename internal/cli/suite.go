@@ -464,6 +464,7 @@ func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
 				Schema: "faust/v1", Command: "suite check", OK: false,
 				Error: &EnvelopeError{Code: "capability_not_granted", Message: msg,
 					Hint: "run faust grant --allow <capability> for the capability you mean to enable", Retryable: false},
+				Warnings: []string{},
 				Meta:  Meta{ExitCode: 5},
 				Next: next,
 			})

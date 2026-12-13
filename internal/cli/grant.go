@@ -374,7 +374,7 @@ func grantLoadError(f flags, cmd string, err error, stdout io.Writer) int {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmd, OK: false,
 			Error: &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
-			Meta:  Meta{ExitCode: 2}, Next: []NextEntry{},
+			Warnings: []string{}, Meta: Meta{ExitCode: 2}, Next: []NextEntry{},
 		})
 	} else {
 		fmt.Fprintln(stdout, msg)
@@ -388,7 +388,7 @@ func grantWriteError(f flags, cmd string, err error, stdout io.Writer) int {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmd, OK: false,
 			Error: &EnvelopeError{Code: "external_failure", Message: msg, Retryable: false},
-			Meta:  Meta{ExitCode: 4}, Next: []NextEntry{},
+			Warnings: []string{}, Meta: Meta{ExitCode: 4}, Next: []NextEntry{},
 		})
 	} else {
 		fmt.Fprintln(stdout, msg)
@@ -401,7 +401,7 @@ func notFoundErrorExit(f flags, cmd, msg string, stdout io.Writer) int {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmd, OK: false,
 			Error: &EnvelopeError{Code: "not_found", Message: msg, Retryable: false},
-			Meta:  Meta{ExitCode: 3}, Next: []NextEntry{},
+			Warnings: []string{}, Meta: Meta{ExitCode: 3}, Next: []NextEntry{},
 		})
 	} else {
 		fmt.Fprintln(stdout, msg)
