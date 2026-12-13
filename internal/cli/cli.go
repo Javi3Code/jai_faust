@@ -169,6 +169,8 @@ Commands:
   down [service...]            stop running services
   status                       show service status
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
+  diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
+                               deny_paths, deny_classes, protected_paths and lifecycle script keys (read-only)
   receipt verify [path]        validate a committed work-unit receipt (read-only; exit 0/2/3)
   baseline                     measure and record every check faust.yml already declares
   check                        measure the declared checks now and attribute them in one invocation
@@ -268,7 +270,9 @@ Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 
 validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime), guard (advisory boundary check, plus the --hook git|ci script generator), suite plan|check|lock|apply (v3 expander), and grant, mcp (v4 grant boundary), plus baseline and delta (failure attribution:
 measure the declared checks, record them under (sha, tree_hash, diff_hash, dirty)
 in the state dir, and attribute a later run against that record; check does both
-in one invocation). Other commands
+in one invocation), and diff check (the working-tree diff judged against
+deny_paths, deny_classes, protected_paths and lifecycle script keys, read-only).
+Other commands
 exit 1 (usage).
 `
 
@@ -354,6 +358,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
 		}
 		return runGuard(f, prog, stdout, stderr)
+	case "diff":
+		return runDiff(f, prog, stdout, stderr, positional)
 	case "receipt":
 		return runReceipt(f, prog, stdout, stderr, positional)
 	case "suite":

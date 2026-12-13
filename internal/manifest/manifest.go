@@ -160,6 +160,19 @@ type Boundaries struct {
 	// decodeBoundaries; never set by hand.
 	DenyPathWhys    map[string]string `yaml:"-"`
 	DenyCommandWhys map[string]string `yaml:"-"`
+	// DenyClasses lists boundary class ids (T5, S1): each resolves to a
+	// documented set of repo-relative globs (BoundaryClassGlobs); a path
+	// that matches one of a denied class's globs is denied exactly like a
+	// hand-written deny_paths glob, with the class as the named boundary.
+	// Validated at decode time: an unknown class id is unknown_class.
+	DenyClasses []string `yaml:"-"`
+	// ProtectedPaths declares protected/generated paths (T5, S1): the same
+	// entry union as deny_paths (bare string or {pattern, why}), repo-relative
+	// globs that must not change in the working-tree diff — `faust diff check`
+	// reports every changed path matching them. Like DenyClasses it is
+	// additive: a manifest without it decodes and encodes exactly as before.
+	ProtectedPaths    []string          `yaml:"-"`
+	ProtectedPathWhys map[string]string `yaml:"-"`
 }
 
 type Tooling struct {
@@ -384,9 +397,11 @@ func Parse(data []byte) (*Manifest, []Issue) {
 // codes the strict top-level decode produces for the rest of the document.
 
 // decodeBoundaries strictly decodes the boundaries node: the only keys are
-// deny_paths and deny_commands; each list entry is a bare string or an
-// object {pattern, why}. A null or absent node yields a nil *Boundaries;
-// an empty mapping yields an empty non-nil one, as the struct decode did.
+// deny_paths, deny_commands, deny_classes (T5) and protected_paths (T5);
+// each list entry of deny_paths/deny_commands/protected_paths is a bare
+// string or an object {pattern, why}, and each deny_classes entry is a bare
+// class id. A null or absent node yields a nil *Boundaries; an empty mapping
+// yields an empty non-nil one, as the struct decode did.
 func decodeBoundaries(node *yaml.Node) (*Boundaries, []Issue) {
 	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
 		return nil, nil
@@ -414,6 +429,15 @@ func decodeBoundaries(node *yaml.Node) (*Boundaries, []Issue) {
 			issues = append(issues, iss...)
 			b.DenyCommands = patterns
 			b.DenyCommandWhys = whys
+		case "deny_classes":
+			classes, iss := decodeClassList(val, "boundaries.deny_classes")
+			issues = append(issues, iss...)
+			b.DenyClasses = classes
+		case "protected_paths":
+			patterns, whys, iss := decodeBoundaryList(val, "boundaries.protected_paths")
+			issues = append(issues, iss...)
+			b.ProtectedPaths = patterns
+			b.ProtectedPathWhys = whys
 		default:
 			issues = append(issues, Issue{
 				Code:    "unknown_field",
@@ -477,6 +501,48 @@ func decodeBoundaryList(node *yaml.Node, field string) ([]string, map[string]str
 		whys = nil
 	}
 	return patterns, whys, issues
+}
+
+// decodeClassList decodes one boundaries.deny_classes list (T5): every entry
+// is a bare string naming a documented boundary class. An id outside the
+// documented set is unknown_class — the class table lives in code and a
+// manifest can use a class, never invent one; a non-string entry is
+// decode_error like every other boundary list.
+func decodeClassList(node *yaml.Node, field string) ([]string, []Issue) {
+	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
+		return nil, nil
+	}
+	if node.Kind != yaml.SequenceNode {
+		return nil, []Issue{{
+			Code:    "decode_error",
+			Message: field + " must be a list",
+			Field:   field,
+		}}
+	}
+	var classes []string
+	var issues []Issue
+	for i, item := range node.Content {
+		itemField := fmt.Sprintf("%s[%d]", field, i)
+		if item.Kind != yaml.ScalarNode || (item.Tag != "!!str" && item.Tag != "!!null") {
+			issues = append(issues, Issue{
+				Code:    "decode_error",
+				Message: itemField + " must be a string",
+				Field:   itemField,
+			})
+			continue
+		}
+		if !IsBoundaryClass(item.Value) {
+			issues = append(issues, Issue{
+				Code: "unknown_class",
+				Message: fmt.Sprintf("boundary class %q is not a documented class (known classes: %s)",
+					item.Value, strings.Join(BoundaryClassOrder, ", ")),
+				Field: itemField,
+			})
+			continue
+		}
+		classes = append(classes, item.Value)
+	}
+	return classes, issues
 }
 
 // decodeBoundaryEntry decodes one {pattern, why} entry object. The keys are
@@ -544,6 +610,21 @@ func (b *Boundaries) MarshalYAML() (any, error) {
 		out.Content = append(out.Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "deny_commands"},
 			boundaryListNodes(b.DenyCommands, b.DenyCommandWhys))
+	}
+	// T5 additions, after the existing keys so a manifest without them
+	// encodes byte-identically to what it encoded before (S3).
+	if len(b.DenyClasses) > 0 {
+		seq := &yaml.Node{Kind: yaml.SequenceNode}
+		for _, c := range b.DenyClasses {
+			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: c})
+		}
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "deny_classes"}, seq)
+	}
+	if len(b.ProtectedPaths) > 0 {
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "protected_paths"},
+			boundaryListNodes(b.ProtectedPaths, b.ProtectedPathWhys))
 	}
 	return out, nil
 }

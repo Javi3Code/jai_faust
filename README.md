@@ -40,7 +40,12 @@ violation carries a stable rule id and a failure-as-instruction reason, and
 failure attribution (`baseline`, `check`, `delta`). The agent-toolbox batch adds
 `receipt verify` (read-only validation of a committed work-unit receipt,
 `faust-receipt.json`: strict contract plus a proof cross-check against
-`faust.yml`, never executing anything recorded in it). The S11 batch adds the
+`faust.yml`, never executing anything recorded in it) and `diff check` (the
+working-tree diff — tracked modifications plus untracked paths — judged against
+`deny_paths`, the declarative `deny_classes` boundary classes (git hooks, CI
+workflows, lifecycle scripts, shell startup, agent config),
+`protected_paths`, and lifecycle script keys read statically from changed
+`package.json`/`deno.json`, never executed). The S11 batch adds the
 `setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`
 output-liveness gate. No release yet.

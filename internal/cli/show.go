@@ -79,6 +79,12 @@ type showBoundaries struct {
 	// why documentation (T1, additive): empty when no entry declares one.
 	DenyPathWhy    map[string]string `json:"deny_paths_why"`
 	DenyCommandWhy map[string]string `json:"deny_commands_why"`
+	// T5 additions (additive): the declared boundary classes with their
+	// documented glob expansion, and the protected/generated paths.
+	DenyClasses       []string            `json:"deny_classes"`
+	ClassGlobs        map[string][]string `json:"class_globs"`
+	ProtectedPaths    []string            `json:"protected_paths"`
+	ProtectedPathsWhy map[string]string   `json:"protected_paths_why"`
 }
 
 type showTooling struct {
@@ -216,10 +222,14 @@ func buildShowData(res *validate.Result) showData {
 		Commands:     map[string]showCmd{},
 		Services:     []showSvc{},
 		Boundaries: showBoundaries{
-			DenyPaths:      []string{},
-			DenyCommands:   []string{},
-			DenyPathWhy:    map[string]string{},
-			DenyCommandWhy: map[string]string{},
+			DenyPaths:         []string{},
+			DenyCommands:      []string{},
+			DenyPathWhy:       map[string]string{},
+			DenyCommandWhy:    map[string]string{},
+			DenyClasses:       []string{},
+			ClassGlobs:        map[string][]string{},
+			ProtectedPaths:    []string{},
+			ProtectedPathsWhy: map[string]string{},
 		},
 		Tooling: &showTooling{
 			MCP:       []showMCP{},
@@ -278,6 +288,17 @@ func buildShowData(res *validate.Result) showData {
 		d.Boundaries.DenyCommands = nonNil(m.Boundaries.DenyCommands)
 		d.Boundaries.DenyPathWhy = nonNilMap(m.Boundaries.DenyPathWhys)
 		d.Boundaries.DenyCommandWhy = nonNilMap(m.Boundaries.DenyCommandWhys)
+		// T5: report the declared classes and their expansion, and the
+		// protected/generated paths (both empty when not declared, so a
+		// manifest without them renders exactly what it rendered before).
+		d.Boundaries.DenyClasses = nonNil(m.Boundaries.DenyClasses)
+		globs := map[string][]string{}
+		for _, id := range m.Boundaries.DenyClasses {
+			globs[id] = manifest.BoundaryClassGlobs(id)
+		}
+		d.Boundaries.ClassGlobs = globs
+		d.Boundaries.ProtectedPaths = nonNil(m.Boundaries.ProtectedPaths)
+		d.Boundaries.ProtectedPathsWhy = nonNilMap(m.Boundaries.ProtectedPathWhys)
 	}
 	if t := m.Tooling; t != nil {
 		for _, s := range t.MCP {
@@ -380,7 +401,8 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 			}
 		}
 	}
-	if m.Boundaries != nil && (len(m.Boundaries.DenyPaths) > 0 || len(m.Boundaries.DenyCommands) > 0) {
+	if m.Boundaries != nil && (len(m.Boundaries.DenyPaths) > 0 || len(m.Boundaries.DenyCommands) > 0 ||
+		len(m.Boundaries.DenyClasses) > 0 || len(m.Boundaries.ProtectedPaths) > 0) {
 		fmt.Fprintln(w, "\nboundaries:")
 		if len(m.Boundaries.DenyPaths) > 0 {
 			fmt.Fprintln(w, "  deny_paths:")
@@ -396,6 +418,23 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 			for _, c := range m.Boundaries.DenyCommands {
 				fmt.Fprintf(w, "    - %s\n", c)
 				if why := m.Boundaries.DenyCommandWhys[c]; why != "" {
+					fmt.Fprintf(w, "      why: %s\n", why)
+				}
+			}
+		}
+		// T5: classes render with their documented expansion; protected
+		// paths render like deny_paths, with their why.
+		if len(m.Boundaries.DenyClasses) > 0 {
+			fmt.Fprintln(w, "  deny_classes:")
+			for _, id := range m.Boundaries.DenyClasses {
+				fmt.Fprintf(w, "    - %s (resolves to: %s)\n", id, strings.Join(manifest.BoundaryClassGlobs(id), ", "))
+			}
+		}
+		if len(m.Boundaries.ProtectedPaths) > 0 {
+			fmt.Fprintln(w, "  protected_paths:")
+			for _, p := range m.Boundaries.ProtectedPaths {
+				fmt.Fprintf(w, "    - %s\n", p)
+				if why := m.Boundaries.ProtectedPathWhys[p]; why != "" {
 					fmt.Fprintf(w, "      why: %s\n", why)
 				}
 			}

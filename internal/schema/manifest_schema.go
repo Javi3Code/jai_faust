@@ -1,5 +1,9 @@
 package schema
 
+import (
+	"github.com/Javi3Code/faust/internal/manifest"
+)
+
 // manifestSchema is the JSON Schema (draft 2020-12) of faust.yml. It describes
 // the schema as implemented by internal/manifest's strict decoder and stays
 // honest with it: additionalProperties false at every level, version enum [1],
@@ -152,12 +156,28 @@ func manifestSchema() map[string]any {
 			"deny_paths": map[string]any{
 				"type":        "array",
 				"items":       boundaryItem,
-				"description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5). Entries are bare strings or {pattern, why} objects (T1). Also judged by `faust guard --stage pre-tool`, which matches the lexical path tokens a command line names against these globs.",
+				"description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5). Entries are bare strings or {pattern, why} objects (T1). Also judged by `faust guard --stage pre-tool`, which matches the lexical path tokens a command line names against these globs, and by `faust diff check`, which judges the working-tree diff.",
 			},
 			"deny_commands": map[string]any{
 				"type":        "array",
 				"items":       boundaryItem,
 				"description": "Command-token prefixes matched against whitespace-normalized token sequences; advisory (faust guard). Entries are bare strings or {pattern, why} objects (T1). `faust guard --stage pre-tool` judges one command line against both sides: this token-prefix rule and deny_paths against the path tokens the line names.",
+			},
+			// T5 additions (additive): boundary classes and protected/generated paths.
+			"deny_classes": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "string",
+					// The enum is derived from the code table (internal/manifest) so
+					// the served schema cannot drift from the expansion.
+					"enum": manifest.BoundaryClassOrder,
+				},
+				"description": "Boundary class ids (T5): families of self-executing files that expand to documented repo-relative globs, so a repo can name a whole family instead of listing every path. git_hooks = .git/hooks/** (plus any configured core.hooksPath, resolved repo-relative by `faust diff check`); ci_workflows = .github/workflows/**, .gitlab-ci.yml, .circleci/**, azure-pipelines.yml; lifecycle_scripts = Makefile, Taskfile*, justfile, *.mk (package.json/deno.json lifecycle keys live in a file and are judged statically by `faust diff check`); shell_startup = .envrc, .bashrc, .zshrc, .profile, .config/fish/**; agent_config = .claude/**, .cursor/**, .agents/**, AGENTS.md, CLAUDE.md, faust.yml. The table lives in code: a manifest can use a class, never define or extend one (an unknown id is unknown_class, exit 2). Judged by `faust diff check` and reported by `faust show` with the expansion.",
+			},
+			"protected_paths": map[string]any{
+				"type":        "array",
+				"items":       boundaryItem,
+				"description": "Protected/generated paths (T5): repo-relative globs with the same entry union as deny_paths, declaring paths that must not change in the working-tree diff. `faust diff check` reports every changed path matching one, with the rule/reason pair and the exact manifest field (boundaries.protected_paths[i]).",
 			},
 		},
 	}
