@@ -75,6 +75,10 @@ type showStop struct {
 type showBoundaries struct {
 	DenyPaths    []string `json:"deny_paths"`
 	DenyCommands []string `json:"deny_commands"`
+	// DenyPathWhy / DenyCommandWhy map a boundary pattern to its optional
+	// why documentation (T1, additive): empty when no entry declares one.
+	DenyPathWhy    map[string]string `json:"deny_paths_why"`
+	DenyCommandWhy map[string]string `json:"deny_commands_why"`
 }
 
 type showTooling struct {
@@ -212,8 +216,10 @@ func buildShowData(res *validate.Result) showData {
 		Commands:     map[string]showCmd{},
 		Services:     []showSvc{},
 		Boundaries: showBoundaries{
-			DenyPaths:    []string{},
-			DenyCommands: []string{},
+			DenyPaths:      []string{},
+			DenyCommands:   []string{},
+			DenyPathWhy:    map[string]string{},
+			DenyCommandWhy: map[string]string{},
 		},
 		Tooling: &showTooling{
 			MCP:       []showMCP{},
@@ -270,6 +276,8 @@ func buildShowData(res *validate.Result) showData {
 	if m.Boundaries != nil {
 		d.Boundaries.DenyPaths = nonNil(m.Boundaries.DenyPaths)
 		d.Boundaries.DenyCommands = nonNil(m.Boundaries.DenyCommands)
+		d.Boundaries.DenyPathWhy = nonNilMap(m.Boundaries.DenyPathWhys)
+		d.Boundaries.DenyCommandWhy = nonNilMap(m.Boundaries.DenyCommandWhys)
 	}
 	if t := m.Tooling; t != nil {
 		for _, s := range t.MCP {
@@ -378,12 +386,18 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 			fmt.Fprintln(w, "  deny_paths:")
 			for _, p := range m.Boundaries.DenyPaths {
 				fmt.Fprintf(w, "    - %s\n", p)
+				if why := m.Boundaries.DenyPathWhys[p]; why != "" {
+					fmt.Fprintf(w, "      why: %s\n", why)
+				}
 			}
 		}
 		if len(m.Boundaries.DenyCommands) > 0 {
 			fmt.Fprintln(w, "  deny_commands:")
 			for _, c := range m.Boundaries.DenyCommands {
 				fmt.Fprintf(w, "    - %s\n", c)
+				if why := m.Boundaries.DenyCommandWhys[c]; why != "" {
+					fmt.Fprintf(w, "      why: %s\n", why)
+				}
 			}
 		}
 	}

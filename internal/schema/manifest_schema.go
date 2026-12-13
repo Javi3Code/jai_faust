@@ -125,17 +125,39 @@ func manifestSchema() map[string]any {
 		},
 	}
 
+	// boundaryItem is the entry union of a boundaries list (T1): a bare
+	// string (the pattern, the existing form) or an object {pattern, why}
+	// whose keys are closed. The why is optional pure documentation: faust
+	// renders it in `show` and carries it in guard verdict reasons; it never
+	// changes matching.
+	boundaryItem := map[string]any{
+		"oneOf": []any{
+			map[string]any{"type": "string", "description": "The pattern: repo-relative globs (deny_paths) or command-token prefixes (deny_commands)."},
+			map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"required":             []string{"pattern"},
+				"properties": map[string]any{
+					"pattern": map[string]any{"type": "string", "description": "The pattern, as the bare-string form."},
+					"why":     map[string]any{"type": "string", "description": "Optional documentation of why the boundary exists. Pure text: rendered by `faust show` and carried in guard verdict reasons; it never changes matching."},
+				},
+			},
+		},
+	}
+
 	boundariesSchema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
 		"properties": map[string]any{
 			"deny_paths": map[string]any{
-				"type":  "array",
-				"items": map[string]any{"type": "string", "description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5). Also judged by `faust guard --stage pre-tool`, which matches the lexical path tokens a command line names against these globs."},
+				"type":        "array",
+				"items":       boundaryItem,
+				"description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5). Entries are bare strings or {pattern, why} objects (T1). Also judged by `faust guard --stage pre-tool`, which matches the lexical path tokens a command line names against these globs.",
 			},
 			"deny_commands": map[string]any{
-				"type":  "array",
-				"items": map[string]any{"type": "string", "description": "Command-token prefixes matched against whitespace-normalized token sequences; advisory (faust guard). `faust guard --stage pre-tool` judges one command line against both sides: this token-prefix rule and deny_paths against the path tokens the line names."},
+				"type":        "array",
+				"items":       boundaryItem,
+				"description": "Command-token prefixes matched against whitespace-normalized token sequences; advisory (faust guard). Entries are bare strings or {pattern, why} objects (T1). `faust guard --stage pre-tool` judges one command line against both sides: this token-prefix rule and deny_paths against the path tokens the line names.",
 			},
 		},
 	}

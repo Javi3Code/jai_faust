@@ -171,7 +171,7 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 			writeGuardSuccess(f, "guard", guardData{Path: mp, Violations: []guard.Violation{}}, warnings, stdout)
 			return 0
 		}
-		violations = guard.CheckCommands(cmdline, boundaries.DenyCommands)
+		violations = guard.CheckCommands(cmdline, boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys))
 
 	case "paths":
 		paths, err := readStdLines(os.Stdin)
@@ -182,7 +182,7 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 			writeGuardSuccess(f, "guard", guardData{Path: mp, Violations: []guard.Violation{}}, warnings, stdout)
 			return 0
 		}
-		violations = guard.CheckPaths(paths, boundaries.DenyPaths)
+		violations = guard.CheckPaths(paths, boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys))
 	}
 
 	data := guardData{Path: mp, Violations: violations}
@@ -229,7 +229,10 @@ func runGuardPreTool(f flags, prog string, manifestPath string, boundaries *mani
 		}, stdout)
 		return 0
 	}
-	violations := guard.CheckCommandLine(cmdline, boundaries.DenyCommands, boundaries.DenyPaths, filepath.Dir(manifestPath))
+	violations := guard.CheckCommandLine(cmdline,
+		boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys),
+		boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys),
+		filepath.Dir(manifestPath))
 	if len(violations) > 0 {
 		writePreToolVerdict(f, preToolData{
 			Stage:      "pre-tool",
@@ -331,8 +334,8 @@ func sameManifestFile(given, discovered string) bool {
 
 // writePreToolVerdict writes the pre-tool verdict envelope (JSON: one
 // faust/v1 document with data.decision/stage/violations/limits, S51) or,
-// in text mode, one line per violation carrying rule, pattern, input and
-// the exact manifest field (never a dump).
+// in text mode, one tight line per violation carrying rule, pattern, input
+// and the failure-as-instruction reason (never a dump, S4).
 func writePreToolVerdict(f flags, data preToolData, stdout io.Writer) {
 	if f.JSON {
 		env := Envelope{
@@ -368,8 +371,19 @@ func writePreToolVerdict(f flags, data preToolData, stdout io.Writer) {
 	}
 	fmt.Fprintf(stdout, "guard pre-tool: deny (%d violation(s))\n", len(data.Violations))
 	for _, v := range data.Violations {
-		fmt.Fprintf(stdout, "  %s: %s (pattern: %s, boundary: %s)\n", v.Code, v.Input, v.Pattern, v.Boundary)
+		fmt.Fprintln(stdout, v.TextLine())
 	}
+}
+
+// boundaryRules converts a manifest boundary list plus its optional why
+// documentation (T1) into the guard rules the checks judge. A pattern
+// without why carries an empty Why, which the reason text then omits.
+func boundaryRules(patterns []string, whys map[string]string) []guard.Rule {
+	rules := make([]guard.Rule, 0, len(patterns))
+	for _, p := range patterns {
+		rules = append(rules, guard.Rule{Pattern: p, Why: whys[p]})
+	}
+	return rules
 }
 
 // runGuardHook implements `faust guard --hook <git|ci>`: prints the
@@ -461,7 +475,7 @@ func writeGuardSuccess(f flags, cmdName string, data guardData, warnings []strin
 	// Should not reach here (violations go through writeGuardViolations),
 	// but handle gracefully.
 	for _, v := range data.Violations {
-		fmt.Fprintf(stdout, "%s: %s (pattern: %s, input: %s)\n", v.Code, v.Input, v.Pattern, v.Input)
+		fmt.Fprintln(stdout, v.TextLine())
 	}
 }
 
@@ -489,19 +503,27 @@ func writeGuardViolations(f flags, cmdName string, data guardData, stdout io.Wri
 	}
 	fmt.Fprintf(stdout, "guard: %d violation(s) detected (advisory)\n", len(data.Violations))
 	for _, v := range data.Violations {
-		fmt.Fprintf(stdout, "  %s: %s (pattern: %s)\n", v.Code, v.Input, v.Pattern)
+		fmt.Fprintln(stdout, v.TextLine())
 	}
 }
 
 // guardViolationsToIssues converts guard violations to manifest.Issue for
-// the envelope's violations array.
+// the envelope's violations array. The additive T1 fields (rule, reason,
+// pattern, input, boundary) ride along so every guard mode carries the
+// same explainability pair; code, message and field keep their existing
+// shape.
 func guardViolationsToIssues(vs []guard.Violation) []manifest.Issue {
 	issues := make([]manifest.Issue, 0, len(vs))
 	for _, v := range vs {
 		issues = append(issues, manifest.Issue{
-			Code:    v.Code,
-			Message: fmt.Sprintf("%s matched deny pattern %q (input: %s)", v.Code, v.Pattern, v.Input),
-			Field:   v.Pattern,
+			Code:     v.Code,
+			Message:  fmt.Sprintf("%s matched deny pattern %q (input: %s)", v.Code, v.Pattern, v.Input),
+			Field:    v.Pattern,
+			Rule:     v.Rule,
+			Reason:   v.Reason,
+			Pattern:  v.Pattern,
+			Input:    v.Input,
+			Boundary: v.Boundary,
 		})
 	}
 	return issues

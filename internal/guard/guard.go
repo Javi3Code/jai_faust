@@ -35,11 +35,58 @@ import (
 // Boundary names the exact manifest field the rule came from
 // (e.g. boundaries.deny_commands[0], boundaries.deny_paths[2]); it is
 // populated by every check and carried by the pre-tool verdict (S51).
+// Rule and Reason are the T1 explainability pair: Rule is the stable
+// identifier of the manifest field that fired without the boundaries.
+// prefix (deny_commands[2], deny_paths[0]); Reason is the
+// human/agent-readable explanation, failure-as-instruction text: it names
+// the boundary, carries the entry's why when the manifest declares one,
+// and states what to do instead. Both are additive (S3): existing fields
+// keep their names, types and semantics.
 type Violation struct {
 	Code     string `json:"code"`
 	Pattern  string `json:"pattern"`
 	Input    string `json:"input"`
 	Boundary string `json:"boundary,omitempty"`
+	Rule     string `json:"rule,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// Rule is one boundary rule as the guard judges it: the manifest pattern
+// plus the optional why documentation the manifest may carry for it (T1).
+// Why is pure documentation — it never changes matching, it only enriches
+// the reason of a violation.
+type Rule struct {
+	Pattern string
+	Why     string
+}
+
+// TextLine renders the violation as the one text line every guard mode
+// prints (S4): rule, input, pattern, then the reason. One tight line per
+// violation, never a dump.
+func (v Violation) TextLine() string {
+	return fmt.Sprintf("  %s: %s (pattern: %s): %s", v.Rule, v.Input, v.Pattern, v.Reason)
+}
+
+// commandReason is the failure-as-instruction reason for a deny_commands
+// violation: it names the exact manifest field, carries the entry's why
+// when the manifest declares one, and states what to do instead. It is
+// text, never a question (S2: the core never prompts).
+func commandReason(boundary, why string) string {
+	if why != "" {
+		return fmt.Sprintf("this command is denied by %s: %s; ask the repo owner or use an allowed command", boundary, why)
+	}
+	return fmt.Sprintf("this command is denied by %s; ask the repo owner or use an allowed command", boundary)
+}
+
+// pathReason is the failure-as-instruction reason for a deny_paths
+// violation: it names the exact manifest field, carries the entry's why
+// when the manifest declares one, and states what to do instead. It is
+// text, never a question (S2: the core never prompts).
+func pathReason(boundary, why string) string {
+	if why != "" {
+		return fmt.Sprintf("this path is denied by %s: %s; ask the repo owner or use an allowed path", boundary, why)
+	}
+	return fmt.Sprintf("this path is denied by %s; ask the repo owner or use an allowed path", boundary)
 }
 
 // CheckCommands checks a single command line against deny_commands entries.
@@ -49,21 +96,24 @@ type Violation struct {
 // This is not a shell parser and does not defeat reordered flags; it is
 // advisory against accidents and agent mistakes, not against a malicious
 // manifest author (SPEC §10, risk 2).
-func CheckCommands(cmdline string, denyCommands []string) []Violation {
+func CheckCommands(cmdline string, denyCommands []Rule) []Violation {
 	normalized := normalizeCommand(cmdline)
 	cmdTokens := strings.Fields(normalized)
 	var violations []Violation
-	for i, entry := range denyCommands {
-		entryTokens := strings.Fields(normalizeCommand(entry))
+	for i, rule := range denyCommands {
+		entryTokens := strings.Fields(normalizeCommand(rule.Pattern))
 		if len(entryTokens) == 0 {
 			continue
 		}
 		if tokenPrefixMatch(cmdTokens, entryTokens) {
+			boundary := fmt.Sprintf("boundaries.deny_commands[%d]", i)
 			violations = append(violations, Violation{
 				Code:     "deny_command",
-				Pattern:  entry,
+				Pattern:  rule.Pattern,
 				Input:    cmdline,
-				Boundary: fmt.Sprintf("boundaries.deny_commands[%d]", i),
+				Boundary: boundary,
+				Rule:     fmt.Sprintf("deny_commands[%d]", i),
+				Reason:   commandReason(boundary, rule.Why),
 			})
 		}
 	}
@@ -74,16 +124,19 @@ func CheckCommands(cmdline string, denyCommands []string) []Violation {
 // Each path is matched against each glob pattern. Patterns use standard
 // glob syntax: * matches within a path component, ** matches across
 // components, ? matches one character.
-func CheckPaths(paths []string, denyPaths []string) []Violation {
+func CheckPaths(paths []string, denyPaths []Rule) []Violation {
 	var violations []Violation
 	for _, p := range paths {
-		for j, pattern := range denyPaths {
-			if globMatch(pattern, p) {
+		for j, rule := range denyPaths {
+			if globMatch(rule.Pattern, p) {
+				boundary := fmt.Sprintf("boundaries.deny_paths[%d]", j)
 				violations = append(violations, Violation{
 					Code:     "deny_path",
-					Pattern:  pattern,
+					Pattern:  rule.Pattern,
 					Input:    p,
-					Boundary: fmt.Sprintf("boundaries.deny_paths[%d]", j),
+					Boundary: boundary,
+					Rule:     fmt.Sprintf("deny_paths[%d]", j),
+					Reason:   pathReason(boundary, rule.Why),
 				})
 			}
 		}
@@ -101,7 +154,7 @@ func CheckPaths(paths []string, denyPaths []string) []Violation {
 // repoRoot is the repository the gate guards: relative tokens are judged
 // as repo-relative paths, and absolute tokens are judged only when they
 // fall inside repoRoot (outside the repo is not the repo's boundary).
-func CheckCommandLine(cmdline string, denyCommands, denyPaths []string, repoRoot string) []Violation {
+func CheckCommandLine(cmdline string, denyCommands, denyPaths []Rule, repoRoot string) []Violation {
 	violations := CheckCommands(cmdline, denyCommands)
 	violations = append(violations, CheckPaths(CommandLinePaths(cmdline, repoRoot), denyPaths)...)
 	return violations
