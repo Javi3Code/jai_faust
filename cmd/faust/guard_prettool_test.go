@@ -1237,18 +1237,144 @@ func TestGuardPreToolTierSeesThroughWrappers(t *testing.T) {
 	}
 }
 
-// One level only, documented: an inner `sh -c` is NOT unwrapped again. The
-// nested carrier is judged as it stands (its quoted token still feeds the
-// path pieces), so the nested deny_commands side does not fire — the declared
-// depth limit.
-func TestGuardPreToolWrapperDepthOneOnly(t *testing.T) {
+// The unwrap is ONE level deep (T4/T10a): an inner `sh -c` is not unwrapped
+// again — and that bound is now enforced fail-closed (S5), not a declared
+// miss: when the unwrapped inner line still begins with a carrier the gate
+// cannot unwrap further (a shell carrier, or a wrapper in the declared list),
+// the verdict DENIES with the named rule `unjudgeable_nested_carrier`. The
+// old allow here was the bypass: `sh -c "sh -c 'git push -f'"` hid a tier
+// command from the tier (every judged line's head is a carrier, never `git`).
+func TestGuardPreToolNestedCarrierNotUnwrappedAgain(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, quotedTokenManifest)
 	env := runtimeEnv(t)
 
 	r := runPreTool(t, bin, repo, env, `sh -c "sh -c 'kubectl apply'"`, "--json")
-	if r.exit != 0 {
-		t.Fatalf("nested sh -c exit = %d, want 0 (unwrap is one level only, documented; the inner deny_commands head is sh): stdout %q", r.exit, r.stdout)
+	if r.exit != 5 {
+		t.Fatalf("nested sh -c exit = %d, want 5 (T10a: the depth bound is enforced fail-closed; the inner carrier is refused, never allowed): stdout %q", r.exit, r.stdout)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	vs, _ := data["violations"].([]any)
+	if len(vs) != 1 {
+		t.Fatalf("expected exactly the nested-carrier refusal, got %d: %v", len(vs), vs)
+	}
+	v, _ := vs[0].(map[string]any)
+	if v["rule"] != "unjudgeable_nested_carrier" || v["pattern"] != "sh" {
+		t.Fatalf("nested-carrier violation wrong: %v", v)
+	}
+}
+
+// ---- T10a (S5): a nested carrier beyond the one-level unwrap bound is
+// refused fail-closed, never allowed -----------------------------------------
+//
+// The gap T10a closes: the T4 unwrap is one level deep, so a SECOND carrier
+// inside the unwrapped line hid a tier command from the tier
+// (`sh -c "sh -c 'git push -f'"` used to allow). S5: a declared limit that
+// lets a tier command through is not a limit, it is a bypass. When the unwrap
+// depth is exhausted and the remaining line still begins with a carrier the
+// gate cannot unwrap further — a shell carrier (sh/bash with -c/-lc) or a
+// wrapper in the declared list (env/nice/time/exec/command) — the verdict is
+// DENY with the named rule `unjudgeable_nested_carrier` and a reason stating
+// the depth limit and that the gate fails closed. Ordinary commands (no
+// carrier) are unaffected at any depth.
+
+func TestGuardPreToolNestedCarrierRefusesFailClosed(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	for _, tc := range []struct{ line, head string }{
+		// The discovered bypass: a tier command behind a second carrier.
+		{`sh -c "sh -c 'git push -f'"`, "sh"},
+		// The pattern is the carrier head of the DEPTH-EXHAUSTED segment: the
+		// outer carrier unwraps to the inner one, whose head is the carrier
+		// that the bound refuses.
+		{`bash -lc "sh -c 'git push -f'"`, "sh"},
+		// A declared wrapper inside a carrier: the tier cannot see the tier
+		// command behind it either (the judged heads are sh/env), so the
+		// depth-exhausted refusal is the fail-closed verdict.
+		{`sh -c "env git push -f"`, "env"},
+	} {
+		r := runPreTool(t, bin, repo, env, tc.line, "--json")
+		if r.exit != 5 {
+			t.Fatalf("pre-tool %s exit = %d, want 5 (a nested carrier is refused fail-closed, never allowed): stdout %q", tc.line, r.exit, r.stdout)
+		}
+		doc := preToolJSON(t, r)
+		data, _ := doc["data"].(map[string]any)
+		if data["decision"] != "deny" {
+			t.Fatalf("%s: decision = %v, want deny", tc.line, data["decision"])
+		}
+		vs, _ := data["violations"].([]any)
+		var sawRule bool
+		for _, item := range vs {
+			v, _ := item.(map[string]any)
+			if v["rule"] == "unjudgeable_nested_carrier" {
+				sawRule = true
+				if v["pattern"] != tc.head {
+					t.Fatalf("%s: nested-carrier pattern = %v, want the carrier head %q", tc.line, v["pattern"], tc.head)
+				}
+				reason, _ := v["reason"].(string)
+				// T1: every violation carries a rule AND a reason; the reason
+				// must state the depth limit and that the gate fails closed.
+				if !strings.Contains(reason, "fail-closed") ||
+					!strings.Contains(reason, "1 level") ||
+					!strings.Contains(reason, "refuses") {
+					t.Fatalf("%s: nested-carrier reason must state the depth limit and fail-closed: %q", tc.line, reason)
+				}
+			}
+		}
+		if !sawRule {
+			t.Fatalf("%s: expected a violation with rule unjudgeable_nested_carrier, got %v", tc.line, vs)
+		}
+	}
+}
+
+// T10a: the refusal is fail-closed even when the nested carrier is BENIGN —
+// the gate refuses the depth-exhausted carrier instead of judging through it
+// (a bounded second unwrap is not declared; judging through it is what let
+// the bypass through).
+func TestGuardPreToolDepthExhaustedBenignRefuses(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	r := runPreTool(t, bin, repo, env, `sh -c "sh -c 'go test ./...'"`, "--json")
+	if r.exit != 5 {
+		t.Fatalf("benign nested carrier exit = %d, want 5 (depth exhausted: refuse, do not allow): stdout %q", r.exit, r.stdout)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	vs, _ := data["violations"].([]any)
+	var sawRule bool
+	for _, item := range vs {
+		v, _ := item.(map[string]any)
+		if v["rule"] == "unjudgeable_nested_carrier" {
+			sawRule = true
+		}
+	}
+	if !sawRule {
+		t.Fatalf("expected the unjudgeable_nested_carrier refusal, got %v", vs)
+	}
+}
+
+// T10a PRESERVE: ordinary nested QUOTING is not a nested carrier. A single
+// carrier whose payload is judged normally (chaining inside, wrapper around)
+// must still ALLOW — the refusal names carriers, not quoting.
+func TestGuardPreToolNestedQuotingBenignAllows(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, quotedTokenManifest)
+	env := runtimeEnv(t)
+
+	for _, line := range []string{
+		`bash -lc "cd x && go test ./..."`,
+		`sh -c "go build ./... && echo ok"`,
+		`env sh -c "go test ./..."`,
+	} {
+		r := runPreTool(t, bin, repo, env, line, "--json")
+		if r.exit != 0 {
+			t.Fatalf("pre-tool %s exit = %d, want 0 (ordinary nested quoting must not be refused): stdout %q", line, r.exit, r.stdout)
+		}
 	}
 }
 

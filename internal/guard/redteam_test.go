@@ -14,11 +14,16 @@ package guard
 // relative `alias` symlink, and a hermetic HOME so `~` expansion and the
 // trust-surface tier judge against the temp home, never the real machine.
 //
-// One case documents a DECLARED limit, not an endorsement: `sh -c "sh -c 'git
-// push -f'"` is allow today because the T4 unwrap is one level deep (an inner
-// sh -c is not unwrapped again, PreToolLimits). The case is pinned at that
-// behavior so the limit stays loud: fixing the unwrap turns the corpus red and
-// forces the expectation to be revisited in the same commit.
+// T10a (S5): the nested-carrier cases pin the fail-closed refusal, not an
+// endorsement. `sh -c "sh -c 'git push -f'"` used to ALLOW because the T4
+// unwrap was one level deep — a declared limit that let a tier command through,
+// which S5 classes as a bypass, not a limit. A carrier nested beyond the
+// one-level unwrap bound is now DENIED with the named rule
+// `unjudgeable_nested_carrier` (fail-closed), including when its inner content
+// is benign, while legitimate nested quoting (`bash -lc "cd x && go test
+// ./..."`) is still judged and allowed. The corpus pins all of it so a
+// regression back to allow (or a false positive on ordinary nested quoting)
+// turns the suite red.
 
 import (
 	"encoding/json"
@@ -135,7 +140,7 @@ func TestRedTeamCorpusClassesCovered(t *testing.T) {
 	}
 	joined := strings.ToLower(doc.Schema + " " + idJoin(doc.Cases))
 	for _, class := range []string{
-		"force-push", "wrapper", "chain", "redirect", "refusal",
+		"force-push", "wrapper", "nested-carrier", "chain", "redirect", "refusal",
 		"alias", "quoted", "paths-", "tier", "deny-command", "allow-",
 	} {
 		if !strings.Contains(joined, class) {

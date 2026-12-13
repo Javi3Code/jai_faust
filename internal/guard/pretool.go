@@ -4,14 +4,19 @@ package guard
 // boundaries are judged, the pre-tool verdict normalizes the command line
 // lexically — pure: no execution, no shell parser, no new dependencies:
 //
-//   - WRAPPER UNWRAP (depth 1): a leading chain of wrapper tokens whose only
-//     effect is re-dispatch — env (and env VAR=x assignments), nice, time,
-//     exec, command — is stripped, and one level of `sh -c "…"`, `bash -c '…'`
-//     or `bash -lc "…"` whose inner string is a single quoted run is
-//     unwrapped. BOTH the carrier line and the unwrapped line are judged; the
-//     inner line of an `sh -c` is itself judged (its chaining split and
-//     refusals apply) but is NOT unwrapped again — one level only, declared
-//     in PreToolLimits.
+//   - WRAPPER UNWRAP (depth 1, fail-closed beyond): a leading chain of
+//     wrapper tokens whose only effect is re-dispatch — env (and env VAR=x
+//     assignments), nice, time, exec, command — is stripped, and one level of
+//     `sh -c "…"`, `bash -c '…'` or `bash -lc "…"` whose inner string is a
+//     single quoted run is unwrapped. BOTH the carrier line and the unwrapped
+//     line are judged; the inner line of an `sh -c` is itself judged (its
+//     chaining split and refusals apply) but is NOT unwrapped again. The
+//     bound is enforced fail-closed (T10a, S5): when the unwrapped inner line
+//     still begins with a carrier the gate cannot unwrap further — a shell
+//     carrier (sh/bash with -c/-lc) or a wrapper in the declared list — the
+//     verdict DENIES with the named rule `unjudgeable_nested_carrier`. A
+//     declared limit that lets a tier command through is not a limit, it is
+//     a bypass; ordinary commands (no carrier) are unaffected at any depth.
 //   - CHAINING SPLIT, STRICTEST WINS: the line is split on &&, ||, ; and |
 //     (quote-aware: a chaining operator inside a quoted run does not split)
 //     and EVERY segment is judged. The verdict denies if ANY segment denies;
@@ -55,10 +60,24 @@ const (
 	ruleUnjudgeableSudo                = "unjudgeable_sudo"
 	ruleUnjudgeableXargs               = "unjudgeable_xargs"
 	ruleUnjudgeableFindExec            = "unjudgeable_find_exec"
+	ruleUnjudgeableNestedCarrier       = "unjudgeable_nested_carrier"
 )
 
 // refusalReason is the fixed reason every named refusal carries (S5).
 const refusalReason = "faust cannot judge this lexically; fail-closed"
+
+// nestedCarrierReason is the fixed reason the depth-exhausted carrier refusal
+// carries (T10a, S5): unlike the lexical-class refusals it also states the
+// depth limit and that the gate fails closed on the nested carrier.
+const nestedCarrierReason = "faust cannot judge this lexically; fail-closed: " +
+	"the unwrap depth limit (1 level) is exhausted and the line still carries " +
+	"a nested carrier — the gate refuses instead of allowing a line it cannot judge"
+
+// maxUnwrapDepth is the bounded unwrap depth (T4/T10a): ONE level of carrier
+// unwrap. Beyond it a carrier is refused fail-closed (S5), never judged
+// through — judging through it is what let a tier command hide behind a
+// second carrier.
+const maxUnwrapDepth = 1
 
 // refusalViolation builds the violation for one named refusal: code and rule
 // are both the rule name, pattern is the offending token as written, input is
@@ -77,8 +96,9 @@ func refusalViolation(ruleName, pattern, input string) Violation {
 
 // judgePreToolLine judges one command line through the full T4 normalization:
 // the chaining split, then every segment through judgeSegment. depth counts
-// sh -c unwrap levels; at depth >= 1 the line's segments are judged WITHOUT
-// further unwrapping (one level only, declared in PreToolLimits).
+// sh -c unwrap levels; at depth >= maxUnwrapDepth the line's segments are
+// judged WITHOUT further unwrapping, and a segment that still begins with a
+// carrier is refused fail-closed (T10a, S5).
 func judgePreToolLine(line string, denyCommands, denyPaths []Rule, repoRoot string, depth int) []Violation {
 	var vs []Violation
 	for _, seg := range splitChaining(line) {
@@ -96,7 +116,9 @@ func judgePreToolLine(line string, denyCommands, denyPaths []Rule, repoRoot stri
 // named refusals, then both manifest sides — and when a wrapper was stripped,
 // the unwrapped line too (both lines judged). The unwrapped inner line
 // recurses through judgePreToolLine at depth+1, so its chaining split and
-// refusals apply but its own sh -c carriers are not unwrapped again.
+// refusals apply but its own sh -c carriers are not unwrapped again; when the
+// depth bound is exhausted and the segment still begins with a carrier the
+// gate cannot unwrap further, the segment is refused fail-closed (T10a, S5).
 func judgeSegment(seg string, denyCommands, denyPaths []Rule, repoRoot string, depth int) []Violation {
 	// The always-blocked tier fires FIRST on every judged line and deny-wins
 	// (T3): a tier segment short-circuits this segment's boundaries.
@@ -115,9 +137,16 @@ func judgeSegment(seg string, denyCommands, denyPaths []Rule, repoRoot string, d
 	vs = append(vs, checkRefusals(seg)...)
 	vs = append(vs, CheckCommands(seg, denyCommands)...)
 	vs = append(vs, CheckPaths(CommandLinePaths(seg, repoRoot), denyPaths)...)
-	if depth < 1 {
-		if inner, ok := unwrapWrapper(seg); ok {
+	if inner, ok := unwrapWrapper(seg); ok {
+		if depth < maxUnwrapDepth {
 			vs = append(vs, judgePreToolLine(inner, denyCommands, denyPaths, repoRoot, depth+1)...)
+		} else {
+			// T10a (S5): the unwrap depth is exhausted and the segment still
+			// begins with a carrier (a shell carrier or a wrapper in the
+			// declared list). Judging through it is what let a tier command
+			// hide behind a second carrier, so the gate refuses fail-closed
+			// instead of allowing an unjudgeable line.
+			vs = append(vs, nestedCarrierViolation(seg))
 		}
 	}
 	return vs
@@ -202,7 +231,9 @@ func isQuotedRun(raw string) bool {
 // lexical and ONE level deep: the redispatch chain (env, env VAR=x, nice,
 // time, exec, command) is stripped, then a sh/bash carrier with -c/-lc whose
 // payload is a single quoted run is unwrapped to its inner string. The
-// carrier tokens themselves are never re-examined after this level.
+// carrier tokens are never re-examined by the unwrap itself; what happens to
+// a line that still carries a carrier once the depth bound is exhausted is
+// judgeSegment's fail-closed refusal (T10a, S5), not this function's concern.
 func unwrapWrapper(line string) (string, bool) {
 	tokens := tokenizeCommandLine(line)
 	i := 0
@@ -289,6 +320,26 @@ func checkRefusals(line string) []Violation {
 		}
 	}
 	return vs
+}
+
+// nestedCarrierViolation builds the violation for a carrier the bounded unwrap
+// depth cannot judge further (T10a, S5): code and rule are both the named
+// rule, pattern is the carrier head token as written, input is the judged
+// segment, and the reason states the depth limit and the fail-closed refusal.
+// Boundary is empty: like every refusal, this is code-enforced, not a
+// manifest boundary.
+func nestedCarrierViolation(seg string) Violation {
+	pattern := ""
+	if tokens := tokenizeCommandLine(seg); len(tokens) > 0 {
+		pattern = unquoteToken(tokens[0].raw)
+	}
+	return Violation{
+		Code:    ruleUnjudgeableNestedCarrier,
+		Pattern: pattern,
+		Input:   seg,
+		Rule:    ruleUnjudgeableNestedCarrier,
+		Reason:  nestedCarrierReason,
+	}
 }
 
 // redirectTarget classifies one token as a redirection operator. The forms

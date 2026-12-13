@@ -160,8 +160,9 @@ func CheckPaths(paths []string, denyPaths []Rule) []Violation {
 // The line is then judged through the T4 lexical normalization (pretool.go):
 // chaining split (strictest wins — every segment is judged, deny if ANY
 // segment denies), wrapper unwrap (depth 1: env/nice/time/exec/command and
-// one level of sh -c/bash -lc, both carrier and inner line judged), named
-// fail-closed refusals for the constructs the code cannot judge lexically
+// one level of sh -c/bash -lc, both carrier and inner line judged; a carrier
+// nested beyond that bound is refused fail-closed, T10a), named fail-closed
+// refusals for the constructs the code cannot judge lexically
 // (unjudgeable_*), and redirect classification (> file targets are WRITEs of
 // that path; /dev/null and fd duplications are harmless). The tier fires on
 // every judged line — carrier, segment and unwrapped inner — before that
@@ -500,7 +501,7 @@ func PreToolLimits() []string {
 		"backslash escapes are not interpreted: a path with an escaped space (secrets/a\\ b.txt) or escaped character splits into tokens the gate cannot rejoin",
 		"a quote that never closes is taken literally: the path it opens is not seen",
 		"case-insensitive or normalization-insensitive filesystems are invisible: the glob matches bytes, so it cannot see that ZONE/x and zone/x are one file there — a denied zone/** does not judge `cat ZONE/x` on such a filesystem",
-		"wrapper prefixes are unwrapped one level and judged (env, env VAR=x, nice, time, exec, command, and one level of sh -c/bash -lc — an inner sh -c is not unwrapped again); sudo and xargs are refused with a named rule; but reordered flags remain invisible: git --no-pager push --force does not match a `git push --force` entry",
+		"wrapper prefixes are unwrapped one level and judged (env, env VAR=x, nice, time, exec, command, and one level of sh -c/bash -lc); a carrier nested beyond that one-level bound is refused with a named rule (unjudgeable_nested_carrier) — fail-closed, never allowed; sudo and xargs are refused with a named rule; but reordered flags remain invisible: git --no-pager push --force does not match a `git push --force` entry",
 		"command lines the reader cannot read (over the 1 MiB limit or a read error) fail closed: the verdict is decision deny and exit 5 — unknown never looks clean",
 		"faust serves the verdict only: it never wraps, spawns or kills the process — the harness that wires the gate decides",
 		"no flag-based escape: only the committed manifest (or not declaring the boundary) changes the verdict",

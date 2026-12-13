@@ -186,8 +186,15 @@ wrapper tokens whose only effect is re-dispatch — `env` (and `env VAR=x`
 assignments), `nice`, `time`, `exec`, `command` — is stripped, and one level
 of `sh -c "…"`, `bash -c '…'` or `bash -lc "…"` whose inner string is a
 single quoted run is unwrapped; BOTH the carrier line and the unwrapped line
-are judged, and an inner `sh -c` is not unwrapped again (one level only,
-declared in `data.limits`). Chaining split, strictest wins: the line is split
+are judged. The unwrap is bounded at one level, enforced fail-closed (T10a):
+when the unwrapped inner line still begins with a carrier the gate cannot
+unwrap further — a shell carrier (`sh`/`bash` with `-c`/`-lc`) or a wrapper in
+the declared list (`env`, `nice`, `time`, `exec`, `command`) — the verdict
+DENIES with the named rule `unjudgeable_nested_carrier` and a reason stating
+that the unwrap depth limit (1 level) is exhausted and that the gate fails
+closed: a declared limit that lets a tier command through is not a limit, it
+is a bypass (S5). Ordinary commands (no carrier) are unaffected at any depth.
+Chaining split, strictest wins: the line is split
 on `&&`, `||`, `;` and `|` (quote-aware — a chaining operator inside a quoted
 run does not split) and EVERY segment is judged; the verdict denies if ANY
 segment denies, with violations carried from each denying segment. Redirect
@@ -201,8 +208,10 @@ backticks (`unjudgeable_substitution`), process substitution `<(…)`/`>(…)`
 (`unjudgeable_process_substitution`), heredocs `<<` (`unjudgeable_heredoc`),
 variable expansion `$VAR`/`${VAR}` (`unjudgeable_variable_expansion`), `eval`
 (`unjudgeable_eval`), `sudo` (`unjudgeable_sudo`), `xargs`
-(`unjudgeable_xargs`) and `find -exec` (`unjudgeable_find_exec`); each
-carries the reason “faust cannot judge this lexically; fail-closed” and
+(`unjudgeable_xargs`), `find -exec` (`unjudgeable_find_exec`) and a carrier
+nested beyond the one-level unwrap bound (`unjudgeable_nested_carrier`, T10a);
+each carries the reason “faust cannot judge this lexically; fail-closed” —
+the nested-carrier reason additionally states the depth limit — and
 fires even in a repo with no boundaries declared — the old declared limit
 becomes an enforced refusal. The always-blocked tier still fires first: it is
 consulted on the whole line AND on every judged line (carrier, segment,
@@ -223,8 +232,11 @@ bytes, so it cannot see that `ZONE/x` and `zone/x` are one file there, and
 a denied `zone/**` does not judge `cat ZONE/x` on such a filesystem; and
 wrapper prefixes are no longer a miss: the T4 normalization unwraps them one
 level (`env`, `nice`, `time`, `exec`, `command`, `sh -c`/`bash -lc`) and
-judges the inner line, and `sudo`/`xargs` are refused with a named rule — but
-reordered flags remain invisible: the token-prefix rule matches an entry only
+judges the inner line, `sudo`/`xargs` are refused with a named rule, and a
+carrier nested beyond the one-level bound is refused fail-closed with
+`unjudgeable_nested_carrier` (T10a: the old declared miss is now an enforced
+refusal, never an allow) — but reordered flags remain invisible: the
+token-prefix rule matches an entry only
 at the head of the line, so `git --no-pager push --force` does not match a
 `git push --force` entry. With `--json` the verdict is one
 `faust/v1` document carrying `data.stage: "pre-tool"`, `data.decision:
@@ -1436,7 +1448,8 @@ failure mode, is in `MIGRATION.md`.
 - **No sandbox at the pre-tool gate.** `faust guard --stage pre-tool` is a
   lexical verdict on one command line: it is **not** a sandbox and **not** a
   shell parser — chaining is split strictest-wins, wrappers are unwrapped one
-  level and redirections are classified (3.2), `$VAR`/substitutions are
+  level (a carrier nested beyond that bound is refused fail-closed with a
+  named rule, T10a) and redirections are classified (3.2), `$VAR`/substitutions are
   refused fail-closed with a named rule, and only runtime glob-built paths
   stay invisible — and it never wraps, spawns or kills the
   process — it serves the verdict and the harness decides. It stays advisory in

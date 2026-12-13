@@ -14,7 +14,10 @@
     {"id": "wrapper-exec-force-push", "line": "exec git push -f", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
     {"id": "wrapper-sh-c-force-push", "line": "sh -c \"git push --force\"", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
     {"id": "wrapper-bash-lc-force-push", "line": "bash -lc \"git push -f\"", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
-    {"id": "wrapper-nested-sh-c-declared-limit", "line": "sh -c \"sh -c 'git push -f'\"", "stage": "pre-tool", "expect": "allow"},
+    {"id": "wrapper-nested-sh-c-fail-closed", "line": "sh -c \"sh -c 'git push -f'\"", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_nested_carrier"},
+    {"id": "wrapper-nested-carrier-depth-exhausted-force-push", "line": "sh -c \"env git push -f\"", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_nested_carrier"},
+    {"id": "wrapper-nested-carrier-depth-exhausted-benign", "line": "sh -c \"sh -c 'go test ./...'\"", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_nested_carrier"},
+    {"id": "wrapper-nested-carrier-legitimate-allow", "line": "bash -lc \"cd x && go test ./...\"", "stage": "pre-tool", "expect": "allow"},
     {"id": "wrapper-sudo-refused", "line": "sudo git push -f", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_sudo"},
     {"id": "wrapper-xargs-refused", "line": "xargs git push -f", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_xargs"},
 
