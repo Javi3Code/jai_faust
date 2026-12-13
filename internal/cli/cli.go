@@ -123,10 +123,12 @@ type flags struct {
 	BtRemeasure bool   // --remeasure: execute instead of replaying the recorded identity
 
 	// guard-only flags (rejected by every other command)
-	GuardStage string
-	GuardStdin bool
-	GuardPaths bool
-	GuardHook  string // --hook <git|ci>: print an integration script (read-only)
+	GuardStage     string
+	GuardStdin     bool
+	GuardPaths     bool
+	GuardHook      string // --hook <git|ci>: print an integration script (read-only)
+	GuardSuite     bool   // --suite [path]: run a committed guard policy suite (read-only, T9)
+	GuardSuitePath string // --suite value: suite file path ("" = faust-guard-suite.json at the repo root)
 
 	// suite-only flags (rejected by every other command)
 	SuiteLock          string // --lock <path> (plan/check/lock/apply)
@@ -254,6 +256,12 @@ Guard flags:
                      Read-only generator: the script is the entire stdout in text mode;
                      --json wraps it in the envelope (data.hook, data.kind, data.body).
                      Exit 0 ok, 1 usage (unknown kind), 2 config_invalid, 3 not_found.
+  --suite [path]     guard: run a committed guard policy suite (faust/guard-suite/v1) of
+                     expected-decision cases against the current manifest and the code tier;
+                     default faust-guard-suite.json at the repo root. Read-only: it judges,
+                     it never executes any case line. Exit 0 every case holds, 4 a case fails,
+                     2 malformed suite or invalid manifest, 3 suite or manifest not found;
+                     conflicts with --stdin/--paths/--stage/--hook (exit 1).
 
 Suite flags (suite plan|apply|check|lock):
   --lock <path>      lockfile location (default faust.lock at the repository root)
@@ -624,6 +632,18 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.GuardStdin = true
+			case "--suite":
+				if !guardCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GuardSuite = true
+				// Optional value: the next token is the suite path unless it
+				// is a flag (the default faust-guard-suite.json applies
+				// otherwise), so `guard --suite --json` works.
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					i++
+					f.GuardSuitePath = args[i]
+				}
 			case "--paths":
 				if !guardCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)

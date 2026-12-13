@@ -81,6 +81,16 @@ type hookData struct {
 }
 
 func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
+	// --suite: the committed policy suite (T9, S3-S5). It judges, it never
+	// executes: every case is run through the same guard checks as the verdict
+	// paths. Conflicts with every other input mode are exit 1 usage, checked
+	// first so the suite can never be silently downgraded to another mode.
+	if f.GuardSuite {
+		if f.GuardStdin || f.GuardPaths || f.GuardStage != "" || f.GuardHook != "" {
+			return usageError(prog, f, "flags --suite and --stdin/--paths/--stage/--hook are mutually exclusive: the suite judges its own cases", "guard", stdout, stderr)
+		}
+		return runGuardSuite(f, prog, stdout, stderr)
+	}
 	// --hook: deterministic script generator (T41/S11). Pure read: no
 	// spawn, no network, no write (invariant 9). Gated on a valid manifest
 	// (exit 2 invalid, 3 missing) but the template embeds no repo data.
@@ -446,6 +456,188 @@ func runGuardHook(f flags, prog string, stdout, stderr io.Writer) int {
 	// else. Logs (none needed here) would go to stderr.
 	io.WriteString(stdout, art.Body)
 	return 0
+}
+
+// guardDefaultSuitePath is the committed suite location `--suite` falls back
+// to when no path is given: the repository root, discovered like the manifest.
+const guardDefaultSuitePath = "faust-guard-suite.json"
+
+// suiteData is the data payload of the `guard --suite` envelope: the suite and
+// manifest judged, the pass/fail counts, and one row per case (T9).
+type suiteData struct {
+	Suite    string             `json:"suite"`
+	Manifest string             `json:"manifest"`
+	Total    int                `json:"total"`
+	Passed   int                `json:"passed"`
+	Failed   int                `json:"failed"`
+	Cases    []guard.CaseResult `json:"cases"`
+}
+
+// runGuardSuite implements `faust guard --suite [path]` (T9, S3-S5): run every
+// case of a committed faust/guard-suite/v1 document against the current
+// manifest and the code tier, and report per-case pass/fail. Exit 0 when every
+// case holds; exit 4 when any case fails (a check that ran and disagreed with
+// its expectation is a failing check, not a config error); exit 2 for a
+// malformed suite or an invalid manifest; exit 3 when the suite or the manifest
+// is not found; exit 1 for the input-mode conflicts runGuard already rejects.
+// Read-only (invariant 9): it judges with the same guard checks as the verdict
+// paths and never executes any judged line. --json carries one faust/v1
+// envelope with a per-case row (id, stage, expect, actual, rule, pass).
+func runGuardSuite(f flags, prog string, stdout, stderr io.Writer) int {
+	suitePath := f.GuardSuitePath
+	if suitePath == "" {
+		suitePath = guardDefaultSuitePath
+	}
+	raw, err := os.ReadFile(suitePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return writeSuiteNotFound(f, suitePath, stdout)
+		}
+		return writeSuiteFailure(f, suitePath, "config_invalid",
+			fmt.Sprintf("guard suite %s: %v", suitePath, err), stdout)
+	}
+	suite, err := guard.ParseSuite(raw)
+	if err != nil {
+		return writeSuiteFailure(f, suitePath, "config_invalid", err.Error(), stdout)
+	}
+
+	// The manifest gates the run exactly like every other guard mode: 3 not
+	// found, 2 invalid.
+	mp := resolveManifestPath(f, nil)
+	res := validate.Run(validate.Options{ManifestPath: mp, ConfigPath: f.Config})
+	if code := manifestFailure("guard", f, res, stdout); code != 0 {
+		return code
+	}
+	m := res.Manifest
+	if m == nil {
+		return usageError(prog, f, "internal: manifest is nil after validation", "guard", stdout, stderr)
+	}
+	boundaries := m.Boundaries
+	if boundaries == nil {
+		boundaries = &manifest.Boundaries{}
+	}
+
+	results := guard.RunSuite(suite,
+		boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys),
+		boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys),
+		filepath.Dir(mp))
+
+	passed, failed := 0, 0
+	for _, r := range results {
+		if r.Pass {
+			passed++
+		} else {
+			failed++
+		}
+	}
+
+	if f.JSON {
+		env := Envelope{
+			Schema:   "faust/v1",
+			Command:  "guard",
+			OK:       failed == 0,
+			Data:     suiteData{Suite: suitePath, Manifest: mp, Total: len(results), Passed: passed, Failed: failed, Cases: results},
+			Warnings: []string{},
+			Meta:     Meta{ExitCode: 0},
+			Next: []NextEntry{{
+				By:      "user",
+				Command: nil,
+				Description: "run the committed suite in CI: exit 0 means every expected decision " +
+					"holds against the current manifest and the code tier",
+			}},
+		}
+		if failed > 0 {
+			env.OK = false
+			env.Meta = Meta{ExitCode: 4}
+			env.Error = &EnvelopeError{
+				Code:      "guard_suite_mismatch",
+				Message:   fmt.Sprintf("guard suite %s: %d of %d case(s) disagree with their expectation", suitePath, failed, len(results)),
+				Path:      suitePath,
+				Retryable: false,
+			}
+			env.Next = []NextEntry{{
+				By:      "user",
+				Command: nil,
+				Description: "a disagreeing case is a failing check, not a config error: " +
+					"review the per-case rows (id, expect, actual, rule), then fix the rule that changed " +
+					"or the expectation the incident case documented",
+			}}
+		}
+		writeJSON(stdout, env)
+		return env.Meta.ExitCode
+	}
+
+	// Text mode: one tight line per failing case, then the summary (S4).
+	for _, r := range results {
+		if r.Pass {
+			continue
+		}
+		fmt.Fprintf(stdout, "guard suite: FAIL %s (expect %s, actual %s): %s\n", r.ID, r.Expect, r.Actual, r.Message)
+	}
+	fmt.Fprintf(stdout, "guard suite: %d/%d cases pass\n", passed, len(results))
+	if failed > 0 {
+		return 4
+	}
+	return 0
+}
+
+// writeSuiteNotFound serves the exit-3 envelope (or one text line) for a suite
+// file that does not exist.
+func writeSuiteNotFound(f flags, suitePath string, stdout io.Writer) int {
+	msg := fmt.Sprintf("guard suite not found at %s", suitePath)
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema:   "faust/v1",
+			Command:  "guard",
+			OK:       false,
+			Data:     nil,
+			Warnings: []string{},
+			Error: &EnvelopeError{
+				Code:      "not_found",
+				Message:   msg,
+				Path:      suitePath,
+				Retryable: false,
+			},
+			Meta: Meta{ExitCode: 3},
+			Next: []NextEntry{{
+				By:          "user",
+				Command:     nil,
+				Description: "commit a faust/guard-suite/v1 suite (default " + guardDefaultSuitePath + ") or name one with --suite <path>",
+			}},
+		})
+		return 3
+	}
+	fmt.Fprintln(stdout, msg)
+	return 3
+}
+
+// writeSuiteFailure serves an exit-2 envelope (or one text line) for a suite
+// that is malformed or a manifest-side failure, naming the code.
+func writeSuiteFailure(f flags, suitePath, code, msg string, stdout io.Writer) int {
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema:   "faust/v1",
+			Command:  "guard",
+			OK:       false,
+			Data:     nil,
+			Warnings: []string{},
+			Error: &EnvelopeError{
+				Code:      code,
+				Message:   msg,
+				Path:      suitePath,
+				Retryable: false,
+			},
+			Meta: Meta{ExitCode: 2},
+			Next: []NextEntry{{
+				By:          "user",
+				Command:     nil,
+				Description: "a malformed suite is exit 2, never a silent pass: fix the named case or field",
+			}},
+		})
+		return 2
+	}
+	fmt.Fprintln(stdout, msg)
+	return 2
 }
 
 // readStdline reads a single line from stdin (the command line for --stdin).

@@ -60,6 +60,11 @@ listed by `grant --pending`), only the human disposes of it (`grant --allow
 [--expires-in <dur>] [--from-proposal]`); an expired grant is refused at
 every consumption point with exit 5 `grant_expired` — a static check, never a
 daemon — and nothing auto-renews it.
+The same batch adds `guard --suite [path]`: a repo commits its own guard policy
+suite (`faust-guard-suite.json`, `faust/guard-suite/v1` — expected decisions
+plus the red-team corpus faust itself keeps in `testdata/guard-redteam.json`,
+schema in SPEC 3.7) and runs it in CI, so a rule change that frees an incident
+case or denies a benign command fails loudly instead of silently.
 The S11 batch adds the
 `setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`
