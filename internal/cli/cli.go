@@ -169,6 +169,7 @@ Commands:
   down [service...]            stop running services
   status                       show service status
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
+  receipt verify [path]        validate a committed work-unit receipt (read-only; exit 0/2/3)
   baseline                     measure and record every check faust.yml already declares
   check                        measure the declared checks now and attribute them in one invocation
   delta                        attribute the current tree against the recorded baseline
@@ -353,6 +354,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
 		}
 		return runGuard(f, prog, stdout, stderr)
+	case "receipt":
+		return runReceipt(f, prog, stdout, stderr, positional)
 	case "suite":
 		return runSuite(f, prog, stdout, stderr, positional)
 	case "grant":

@@ -37,7 +37,10 @@ both `boundaries` sides for one command line and serves a deterministic
 allow/deny verdict — never a sandbox, never a process wrapper; every
 violation carries a stable rule id and a failure-as-instruction reason, and
 `boundaries` entries accept an optional `why:` rendered by `show`), v3 (`suite plan|apply|check|lock`), v4 (`grant`, `mcp`), and
-failure attribution (`baseline`, `check`, `delta`). The S11 batch adds the
+failure attribution (`baseline`, `check`, `delta`). The agent-toolbox batch adds
+`receipt verify` (read-only validation of a committed work-unit receipt,
+`faust-receipt.json`: strict contract plus a proof cross-check against
+`faust.yml`, never executing anything recorded in it). The S11 batch adds the
 `setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`
 output-liveness gate. No release yet.

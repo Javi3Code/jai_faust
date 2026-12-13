@@ -21,6 +21,10 @@ type Document struct {
 	ExitCodes       []ExitCode     `json:"exit_codes"`
 	ErrorCodes      ErrorCodes     `json:"error_codes"`
 	ManifestSchema  map[string]any `json:"manifest_schema"`
+	// ReceiptSchema is the additive T2 surface: the JSON Schema (draft
+	// 2020-12) of the work-unit receipt document `faust receipt verify`
+	// validates. Absent consumers are unaffected; the key is new.
+	ReceiptSchema map[string]any `json:"receipt_schema"`
 }
 
 // Command is one entry of the SPEC §4.3 tree. Class is "read" or "write".
@@ -68,6 +72,7 @@ func Build() Document {
 			Violations: violationCodes(),
 		},
 		ManifestSchema: manifestSchema(),
+		ReceiptSchema:  receiptSchema(),
 	}
 }
 
@@ -121,6 +126,9 @@ func commandTree() []Command {
 		{Name: "guard", Class: "read",
 			Flags:       []string{"--stage pre-commit|pre-push|pre-tool", "--stdin", "--paths", "--hook git|ci", "--json"},
 			Description: "advisory boundary check (deny_paths, deny_commands by normalized token prefix); same input, same verdict; --stage pre-tool reads one command line from stdin and serves a deterministic verdict judging both boundary sides: deny_commands by token-prefix and deny_paths against the lexical path tokens the line names (tokens are scanned quote-aware: a quoted run is one token so whitespace inside quotes does not split a path, a token starting with - is not a path, the token's quoted runs are unquoted run by run so adjacent quoted runs join (\"secrets/key\"\"pem\" is secrets/key.pem), whitespace inside quotes is preserved verbatim and never collapsed, a leading ./ is stripped, a leading ~/ is expanded through the user's home directory and judged as an absolute path, a quoted token containing whitespace is judged both whole and as its inner pieces, `..` and `.` components collapse lexically, and tokens are judged as the paths they resolve to (symlink aliases included), absolute tokens are judged only inside the repo root); the verdict is a function of the repository's own manifest only: --manifest naming a different manifest than the one discovered from the working directory is exit 1 usage, pointing it at the same discovered file stays allowed; a command line the reader cannot read (over the 1 MiB limit or a read error) fails closed with decision deny and exit 5 under error code guard_unreadable_input — unknown never looks clean; the verdict declares its limits in data.limits (lexical gate, not a sandbox; no shell parsing: no redirection, $VAR, command substitution, &&/;) and carries data.decision allow|deny with violations naming the exact manifest boundary field; exit 5 deny, 0 allow, no new exit code and no flag-based escape — faust never wraps, spawns or kills the process, the harness decides; --hook git|ci prints a deterministic integration script wiring faust guard into a git pre-commit hook or a CI pre-job (pure read: no spawn, no network, no write; text mode emits the script as the entire stdout, --json wraps it in data.hook/kind/body; exit 0 ok, 1 usage on an unknown kind, 2 config_invalid, 3 not_found)"},
+		{Name: "receipt verify", Class: "read",
+			Flags:       []string{"--json"},
+			Description: "validate a committed work-unit receipt (default faust-receipt.json at the repository root, overridable by path) against the receipt contract: strict JSON (unknown fields are errors), schema faust/receipt/v1, required schema/task/proof, proof entries {command, status: passed|failed|skipped, note?}; cross-checks what the manifest can: every proof entry whose command faust.yml declares (a key of commands) must record passed; never executes anything recorded in the receipt (invariant 9: reads never execute) and writes nothing; exit 0 verified, 1 usage, 2 invalid receipt or config, 3 not found; idempotent: two invocations are byte-identical"},
 		{Name: "suite plan", Class: "read",
 			Flags:       []string{"--json", "--lock <path>"},
 			Description: "deterministic diff of declared vs locked capabilities: every declared capability gets an id (<type>/<name>) and a fingerprint (sha256 of its canonical document); a missing lockfile makes every capability an add; read-only, no spawn, no network (invariant 9); text output prints only actionable entries (+/!/-), JSON carries the full diff sorted by id"},
@@ -228,5 +236,8 @@ func violationCodes() map[string]string {
 		"registry_signature_mismatch": "registry_signature is well-formed but does not match the manifest content (T43/S11): the SHA-256 of the canonical form differs from the declared value.",
 		// T44/S11: check_input output-liveness gate (improvement 5 from L26).
 		"check_input_timeout": "A service with check_input:true produced no output on stdout or stderr within the readiness window (T44/S11): the service did not ACT. Exit 4 external_failure, retryable.",
+		// T2 (agent-toolbox): work-unit receipt contract.
+		"receipt_invalid":  "A committed work-unit receipt fails the receipt contract (unknown field, missing required field, unsupported schema version, or a proof entry outside passed|failed|skipped): `faust receipt verify` exits 2 with the issue as a violation row.",
+		"proof_not_passed": "A receipt proof entry for a command faust.yml declares (a key of commands) records status failed or skipped: the receipt does not verify and `faust receipt verify` exits 2 until every declared command the receipt proves records passed.",
 	}
 }
