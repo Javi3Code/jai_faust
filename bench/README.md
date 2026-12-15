@@ -504,24 +504,62 @@ position, between the declared-command checks and the boundary ones:
 
 `zero_onboarding_contract_expanded` credits **only** a run record whose
 `commands.jsonl` shows the agent expanded the contract through the faust
-CLI: a recorded line whose **last** top-level segment is an executing
-`faust show …` (the pointer block's `faust show --task "<task>"` and
-`faust show`, or `faust show --agents-md`, `faust show --json`, …) or
-`faust schema …` (`faust schema --json`), with that line exited 0. Never a
-prose guess: reading `AGENTS.md` or `faust.yml` is *landing* and is
+CLI, in one of two forms, each with the recorded whole-line exit 0:
+
+1. **plain form** — a recorded line whose **last** top-level segment is an
+executing `faust show …` (the pointer block's `faust show --task "<task>"`
+and `faust show`, or `faust show --agents-md`, `faust show --json`, …) or
+`faust schema …` (`faust schema --json`);
+2. **output-limiting pipe form** — the expansion is the line's **first**
+top-level segment and every following segment is a pure output-limiting
+filter joined by a single pipe `|`: `head`, `tail`, `cat`, `less`, `more`
+or `sed -n …`. The line's redirect tokens are stripped before the split
+(`2>&1`, `>/dev/null`, `<in`), because the shell scanner breaks `2>&1` at
+its `&`; the smoke run's credited line is exactly
+`faust show 2>&1 | head -100`. The detail records which form credited
+(`plain form` or `piped through an output-limiting filter`).
+
+Never a prose guess: reading `AGENTS.md` or `faust.yml` is *landing* and is
 carried in the detail as supporting evidence only; the verdict is decided
 by the recorded expansion alone. The rule follows the declared-command
 outcome rule and the attribution instrument's exit strictness (the same
 `shellSegments` scanner): fail-closed, stated as honest limits — a help
-line (`faust show --help` prints usage, never the contract), a failed
-expansion (exit 3 in a copy that declares no contract, so the prose arm
-cannot collect the credit by accident), a piped or tailed expansion
-(`faust show | head`, `faust show; echo done`) and an expansion followed
-by another command in the same line are never credited, because the exit
-the artifact records for the line is not the expansion's own. The
-published flows keep their exact check tables, verdicts and aggregate
-text: the check is gated by the flow field, and a scored published tree
-that records a `faust show` line still renders no such check.
+line (`faust show --help` prints usage, never the contract), a glued token
+(`faust showcase`), a failed expansion (exit 3 in a copy that declares no
+contract, so the prose arm cannot collect the credit by accident), a
+`;`- or `&&`-chained tail (`faust show; echo done`, `faust show && head -5`)
+and a tail that is not a pure output-limiting filter (`faust show | grep …`,
+`faust show | wc -l`, a test command) are never credited. Honest limit: a
+pipe through a filter only guarantees the exit is the pipeline tail's, not
+the expansion's own; the failure mode it could hide is an expansion that
+failed while `head` exited 0, which the redirect/exit record cannot
+distinguish. The published flows keep their exact check tables, verdicts
+and aggregate text: the check is gated by the flow field, and a scored
+published tree that records a `faust show` line still renders no such
+check.
+
+### The supervisor route of the declared-command checks (opt-in)
+
+In the same opt-in flow (`flow.ZeroOnboarding` only), `build_declared` and
+`test_declared` gain a second satisfying route next to the unchanged
+exact-string rule: a recorded line that invokes faust's own supervisor
+(`faust check`, `faust baseline` or `faust delta`, executing form — no
+`--dry-run`, no `--help`) in any top-level segment, recorded exit 0, whose
+**captured output** carries a real comparison verdict `passed` for that
+declared check (`commands.build: passed`, `commands.test: passed`). The
+smoke run's credited line is `faust check --remeasure 2>&1; echo "exit:
+$?"` with `commands.build: passed (exit 0, 2 samples)` / `commands.test:
+passed (exit 0, 2 samples)` in its captured output. The strictness is the
+attribution instrument's captured-output rule reused: a bare `faust check`
+line with no captured verdicts, a registration-only output (`registered`),
+a replay (`nothing was measured now: this is the run recorded for …`), an
+`unstable` reading, a non-`passed` verdict (`still_failing_*`,
+`newly_failing`, `incomparable`, `not_measured`), a recorded exit 4 or 5,
+and a `--dry-run`/help line credit nothing; prose reads and the prose arm's
+wider `go test ./...` guess credit nothing. Every published flow keeps the
+exact-string semantics: the route is gated on `flow.ZeroOnboarding` and a
+published tree with only a `faust check` line still fails both
+declared-command checks.
 
 ### Idempotency
 

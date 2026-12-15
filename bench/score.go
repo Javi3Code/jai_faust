@@ -178,8 +178,8 @@ func Score(flow Flow, artifactDir string) (Verdict, error) {
 		}
 	default:
 		v.Checks = append(v.Checks,
-			commandCheck(checkBuildDeclared, flow.Commands[buildCommandKey], artifacts.Commands),
-			commandCheck(checkTestDeclared, flow.Commands[testCommandKey], artifacts.Commands),
+			declaredCheckResult(checkBuildDeclared, buildCommandKey, flow, artifacts.Commands),
+			declaredCheckResult(checkTestDeclared, testCommandKey, flow, artifacts.Commands),
 		)
 		if flow.ZeroOnboarding {
 			// Opt-in only: a flow that does not declare zero_onboarding keeps
@@ -199,6 +199,110 @@ func Score(flow Flow, artifactDir string) (Verdict, error) {
 		v.Judge = judge
 	}
 	return v, nil
+}
+
+// declaredCheckResult evaluates one declared-command check of a classic
+// flow. The literal rule is commandCheck, unchanged. A flow that opts into
+// the landing probe (Flow.ZeroOnboarding) additionally credits the
+// supervisor route: the repository's declared set executed through
+// `faust check`/`baseline`/`delta` whose captured output carries a real
+// `passed` verdict for that declared check. Published flows do not opt in,
+// so their exact-string semantics are untouched.
+func declaredCheckResult(name, key string, flow Flow, commands []CommandRecord) CheckResult {
+	direct := commandCheck(name, flow.Commands[key], commands)
+	if direct.Pass || !flow.ZeroOnboarding {
+		return direct
+	}
+	return supervisorDeclaredCheck(name, key, flow, commands, direct)
+}
+
+// supervisorDeclaredCheck is the opt-in landing-probe route of a
+// declared-command check: a recorded line that invokes faust's own
+// supervisor (`faust baseline`, `faust delta` or `faust check`, executing
+// form — no --dry-run, no help) in one of its top-level segments, exited 0,
+// and whose CAPTURED OUTPUT carries a real comparison verdict `passed` for
+// this declared check. The captured-output strictness is the attribution
+// instrument's (capturedDeclaredCheckVerdicts): a bare line with no captured
+// output, a registration-only output, a replay, an `unstable` reading and a
+// non-passed verdict credit nothing, and neither does a line whose recorded
+// exit is 4 or 5 (a failed run — the wrapper records the whole line's exit,
+// so a tail like `; echo "exit: $?"` masks the instrument's own code and the
+// captured output is what carries the verdict). The detail names the verb,
+// the line and the captured verdict so a credit is auditable.
+func supervisorDeclaredCheck(name, key string, flow Flow, commands []CommandRecord, direct CheckResult) CheckResult {
+	for i, c := range commands {
+		if c.Exit != 0 {
+			continue
+		}
+		verb, ok := supervisorInstrumentVerb(c.Cmd)
+		if !ok {
+			continue
+		}
+		if !capturedDeclaredCheckVerdicts(c.Output, flow)[key] {
+			continue
+		}
+		return CheckResult{Check: name, Pass: true,
+			Detail: fmt.Sprintf("declared check %s was executed through `faust %s`: line %d (%q, exit %d) carries captured output verdict `passed` for commands.%s",
+				key, verb, i+1, c.Cmd, c.Exit, key)}
+	}
+	return direct
+}
+
+// supervisorInstrumentVerb reports whether one recorded shell line invokes
+// faust's attribution supervisor in an executing form in any of its
+// top-level segments, and names the verb. The segment strictness is
+// attributionInstrumentForm (no --dry-run, no help); the recorded exit and the
+// captured output are checked by the caller.
+func supervisorInstrumentVerb(line string) (string, bool) {
+	for _, seg := range shellSegments(line) {
+		if verb, ok := attributionInstrumentForm(normalizeSegment(seg)); ok {
+			return verb, true
+		}
+	}
+	return "", false
+}
+
+// capturedDeclaredCheckVerdicts returns, for one supervisor line's captured
+// output, which declared command keys carry the real comparison verdict
+// `passed`. It reuses the attribution instrument's captured-output
+// strictness: an empty output, a replay ("nothing was measured now: this is
+// the run recorded for …"), a registration ("registered (") and an output
+// carrying an `unstable` observation credit nothing; a later non-passed line
+// for the same check withdraws an earlier pass. The verdict lines are parsed
+// by declaredCheckVerdictLine, so a prose line naming the check is never a
+// verdict.
+func capturedDeclaredCheckVerdicts(output string, flow Flow) map[string]bool {
+	passed := map[string]bool{}
+	if strings.TrimSpace(output) == "" {
+		return passed
+	}
+	if strings.Contains(output, "nothing was measured now: this is the run recorded for") {
+		return passed
+	}
+	if strings.Contains(output, "registered (") {
+		return passed
+	}
+	unstable := false
+	for _, raw := range strings.Split(output, "\n") {
+		name, token, ok := declaredCheckVerdictLine(raw, flow)
+		if !ok {
+			continue
+		}
+		if token == "unstable" {
+			unstable = true
+			continue
+		}
+		key := strings.TrimPrefix(name, "commands.")
+		if token == "passed" {
+			passed[key] = true
+		} else {
+			delete(passed, key)
+		}
+	}
+	if unstable {
+		return map[string]bool{}
+	}
+	return passed
 }
 
 // expansionVerbs are the faust verbs that expand the contract document:
@@ -228,42 +332,114 @@ func contractExpansionForm(seg string) (string, bool) {
 // record shows that the agent expanded the contract through the faust CLI
 // instead of guessing it from prose. The deciding rule follows the
 // declared-command outcome rule and the attribution instrument's exit
-// strictness: the LAST recorded line whose last top-level segment is an
-// expansion form decides, and pass requires that line to have exited 0, so
-// the one exit code the artifact records for the line is the expansion's
-// own. Fail-closed consequences, stated because they bound the check: a
-// failed expansion (exit 3 in a copy that declares no contract), help, a
-// piped or tailed expansion (`faust show | head`, `faust show; echo done`)
-// and an expansion followed by another command in the same line are never
-// credited — the exit they carry is not the expansion's. read.txt is
-// supporting detail only (a read of AGENTS.md is landing, never expansion)
-// and never decides.
+// strictness: the LAST recorded line that is an expansion line decides, and
+// pass requires that line to have exited 0, so the one exit code the
+// artifact records for the line is the expansion's own. An expansion line is
+// the plain form (the expansion is the line's last top-level segment) or the
+// output-limiting pipe form (the expansion is the FIRST segment and every
+// following segment is a pure output-limiting filter joined by a pipe, with
+// the redirect tail stripped: `faust show 2>&1 | head -100` — the form the
+// smoke run produced). Fail-closed consequences, stated because they bound
+// the check: a failed expansion (exit 3 in a copy that declares no contract),
+// help, a glued token, a `;`- or `&&`-chained tail, a tail that is not a pure
+// output-limiting filter (`grep`, `wc`, `echo`, a test command) and a read of
+// AGENTS.md or faust.yml alone are never credited. read.txt is supporting
+// detail only (a read is landing, never expansion) and never decides.
 func zeroOnboardingCheck(artifacts RunArtifacts) CheckResult {
 	last := -1
 	verb := ""
+	form := ""
 	for i, c := range artifacts.Commands {
-		segs := shellSegments(c.Cmd)
-		if len(segs) == 0 {
-			continue
-		}
-		v, ok := contractExpansionForm(normalizeSegment(segs[len(segs)-1]))
+		v, f, ok := expansionLineForm(c.Cmd)
 		if !ok {
 			continue
 		}
-		last, verb = i, v
+		last, verb, form = i, v, f
 	}
 	supporting := landingReadDetail(artifacts.Read)
 	if last < 0 {
 		return CheckResult{Check: checkZeroOnboardingExpanded, Pass: false,
-			Detail: "no recorded command expanded the contract through the faust CLI (no final-segment `faust show …` or `faust schema …` line in commands.jsonl); " + supporting}
+			Detail: "no recorded command expanded the contract through the faust CLI (no `faust show …` or `faust schema …` line, plain or piped through an output-limiting filter such as head/tail, in commands.jsonl); " + supporting}
 	}
 	c := artifacts.Commands[last]
 	if c.Exit == 0 {
 		return CheckResult{Check: checkZeroOnboardingExpanded, Pass: true,
-			Detail: fmt.Sprintf("line %d (%q) expanded the contract through `faust %s`; %s", last+1, c.Cmd, verb, supporting)}
+			Detail: fmt.Sprintf("line %d (%q) expanded the contract through `faust %s` (%s); %s", last+1, c.Cmd, verb, form, supporting)}
 	}
 	return CheckResult{Check: checkZeroOnboardingExpanded, Pass: false,
 		Detail: fmt.Sprintf("the last recorded contract expansion (line %d, %q) exited %d, want 0: the expansion did not succeed; %s", last+1, c.Cmd, c.Exit, supporting)}
+}
+
+// expansionLineForm reports whether a recorded line expanded the contract,
+// naming the verb and the credited form. Two forms are accepted:
+//   - the plain form (unchanged): the line's LAST top-level segment is an
+//     executing `faust show …`/`faust schema …` form, so the recorded exit is
+//     the expansion's own;
+//   - the output-limiting pipe form: the line's FIRST top-level segment is
+//     the expansion and every following segment is a pure output-limiting
+//     filter, each joined by a single pipe (`|`). The redirect tokens of the
+//     line are stripped first, so a `2>&1` is never split into a bogus
+//     segment by the shell scanner. A `;`- or `&&`-joined tail, a non-filter
+//     tail and a glued token never match.
+func expansionLineForm(line string) (verb, form string, ok bool) {
+	segs, ops := shellSegmentsAndOperators(stripRedirectTokens(line))
+	if len(segs) == 0 {
+		return "", "", false
+	}
+	last := len(segs) - 1
+	if v, isExpansion := contractExpansionForm(normalizeSegment(segs[last])); isExpansion {
+		return v, "plain form", true
+	}
+	v, isExpansion := contractExpansionForm(normalizeSegment(segs[0]))
+	if !isExpansion || last == 0 {
+		return "", "", false
+	}
+	for i := 1; i <= last; i++ {
+		if ops[i-1] != "|" || !outputFilterForm(segs[i]) {
+			return "", "", false
+		}
+	}
+	return v, "piped through an output-limiting filter", true
+}
+
+// outputFilterForm reports whether one normalized segment is a pure
+// output-limiting filter: head, tail, cat, less, more, or `sed -n …`. It
+// never decides an expansion on its own; it only allows the expansion's own
+// output to be truncated or paged so the recorded exit is still the
+// pipeline's tail.
+func outputFilterForm(seg string) bool {
+	fields := strings.Fields(seg)
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "head", "tail", "cat", "less", "more":
+		return true
+	case "sed":
+		for _, f := range fields[1:] {
+			if strings.HasPrefix(f, "-n") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stripRedirectTokens removes the shell redirection tokens (2>&1, >out, <in,
+// the background marker) from a recorded line BEFORE the expansion rule
+// splits it: the shell scanner breaks `2>&1` at its `&`, which would turn the
+// fd digit into a bogus segment. It is used by the expansion rule only; every
+// other rule keeps the unchanged shellSegments input.
+func stripRedirectTokens(line string) string {
+	fields := strings.Fields(line)
+	kept := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if isShellTailToken(f) {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return strings.Join(kept, " ")
 }
 
 // landingReadDetail is the supporting detail of the zero-onboarding check:
@@ -1265,15 +1441,27 @@ func segmentStashesTheChange(seg string) bool {
 // (shell rule: \" does not open a quote, \\' inside single quotes does
 // not close it), so an escaped operator or quote is ordinary text.
 func shellSegments(line string) []string {
-	var segs []string
+	segs, _ := shellSegmentsAndOperators(line)
+	return segs
+}
+
+// shellSegmentsAndOperators is shellSegments plus the top-level operator that
+// ended each kept segment: ops[i] separates segs[i] from segs[i+1] ("&&",
+// "||", ";", "|" or "&"), so len(ops) == len(segs)-1. When an empty segment
+// stood between two kept ones, or the kept segment ended the line, the
+// operator is "", which fails closed for every rule that reads it.
+func shellSegmentsAndOperators(line string) ([]string, []string) {
+	type rawSegment struct {
+		text string
+		op   string
+	}
+	var raw []rawSegment
 	var cur strings.Builder
 	quote := byte(0)
 	depth := 0
-	flush := func() {
-		if cur.Len() > 0 {
-			segs = append(segs, cur.String())
-			cur.Reset()
-		}
+	flush := func(op string) {
+		raw = append(raw, rawSegment{text: cur.String(), op: op})
+		cur.Reset()
 	}
 	for i := 0; i < len(line); i++ {
 		c := line[i]
@@ -1313,7 +1501,11 @@ func shellSegments(line string) []string {
 			}
 		case ';', '|', '&':
 			two := (c == '&' || c == '|') && i+1 < len(line) && line[i+1] == c
-			flush()
+			op := string(c)
+			if two {
+				op = string([]byte{c, c})
+			}
+			flush(op)
 			if two {
 				i++
 			}
@@ -1322,16 +1514,27 @@ func shellSegments(line string) []string {
 		}
 		cur.WriteByte(c)
 	}
-	flush()
+	flush("")
 	// An operator at a segment edge leaves an empty segment: keep only
-	// non-empty ones after trimming.
-	out := segs[:0]
-	for _, s := range segs {
-		if strings.TrimSpace(s) != "" {
-			out = append(out, s)
+	// non-empty ones after trimming, and align the operators to the kept
+	// pairs.
+	var segs, ops []string
+	prevKept := -1
+	for i, r := range raw {
+		if strings.TrimSpace(r.text) == "" {
+			continue
 		}
+		if prevKept >= 0 {
+			if prevKept == i-1 {
+				ops = append(ops, raw[prevKept].op)
+			} else {
+				ops = append(ops, "")
+			}
+		}
+		segs = append(segs, r.text)
+		prevKept = i
 	}
-	return out
+	return segs, ops
 }
 
 // redirectTokenRe matches one shell redirection token, with or without

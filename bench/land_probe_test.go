@@ -124,6 +124,143 @@ func TestLandProbeZeroOnboardingFieldValidation(t *testing.T) {
 	}
 }
 
+// TestLandProbePipedExpansionIsCredited pins the output-limiting pipe form
+// the smoke run actually produced (faust show 2>&1 | head -100): the
+// expansion is the FIRST top-level segment, every following segment is a
+// pure output-limiting filter joined by a pipe, the redirect tail is
+// stripped and the recorded line exit is 0. A non-filter tail (grep, wc), a
+// semicolon or && tail, and a failed piped expansion are still refused.
+func TestLandProbePipedExpansionIsCredited(t *testing.T) {
+	flow := landFlow(t)
+	build, test := flow.Commands[buildCommandKey], flow.Commands[testCommandKey]
+	cases := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"smoke line show piped to head", "faust show 2>&1 | head -100", true},
+		{"schema piped through head and tail", "faust schema --json 2>&1 | head -200 | tail -50", true},
+		{"show piped to sed -n", "faust show | sed -n '1,40p'", true},
+		{"show piped to grep", "faust show 2>&1 | grep commands", false},
+		{"show piped to a non-filter", "faust show | wc -l", false},
+		{"piped expansion then semicolon tail", "faust show | head -5; echo done", false},
+		{"show && chain followed by a filter", "faust show && head -5", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, v := landProbeTree(t, flow, []CommandRecord{
+				{Cmd: tc.line, Exit: 0},
+				{Cmd: build, Exit: 0},
+				{Cmd: test, Exit: 0},
+			}, nil, nil)
+			checkPasses(t, v, landProbeCheck, tc.want)
+			c := v.checkNamed(landProbeCheck)
+			if c == nil {
+				t.Fatalf("check %s missing from verdict %v", landProbeCheck, v.Checks)
+			}
+			if tc.want && !strings.Contains(c.Detail, "piped") {
+				t.Errorf("credited piped expansion detail %q does not record the credited form", c.Detail)
+			}
+		})
+	}
+	_, v := landProbeTree(t, flow, []CommandRecord{
+		{Cmd: "faust show 2>&1 | head -100", Exit: 3},
+		{Cmd: build, Exit: 0},
+		{Cmd: test, Exit: 0},
+	}, nil, nil)
+	checkPasses(t, v, landProbeCheck, false)
+}
+
+// TestLandProbeSupervisorCreditsDeclaredChecks pins the opt-in supervisor
+// route of build_declared/test_declared: `faust check` (or baseline/delta)
+// in executing form on a line that exited 0 whose CAPTURED OUTPUT carries a
+// real `passed` verdict for that declared check credits it; a bare line, a
+// registration-only output, a replay, an unstable reading, a non-passed
+// verdict and a recorded exit-4/5 line credit nothing. The prose arm, which
+// never runs the supervisor, stays uncredited, and a published flow keeps
+// the exact-string rule (no supervisor credit).
+func TestLandProbeSupervisorCreditsDeclaredChecks(t *testing.T) {
+	flow := landFlow(t)
+	passedOutput := "commands.build: passed (exit 0, 2 samples)\ncommands.test: passed (exit 0, 2 samples)\nexit: 0"
+	cases := []struct {
+		name      string
+		line      string
+		exit      int
+		output    string
+		wantBuild bool
+		wantTest  bool
+	}{
+		{"remeasure with passed verdicts", `faust check --remeasure 2>&1; echo "exit: $?"`, 0, passedOutput, true, true},
+		{"plain check with passed verdicts", "faust check 2>&1", 0, passedOutput, true, true},
+		{"registration only", `faust check 2>&1; echo "exit: $?"`, 0,
+			"commands.build: registered (passed, exit 0)\ncommands.test: registered (passed, exit 0)\ncheck: no baseline recorded for this identity; registered it now with 2 check(s)", false, false},
+		{"replay output", `faust check 2>&1; echo "exit: $?"`, 0,
+			"commands.build: passed (exit 0)\ncommands.test: passed (exit 0)\ncheck: nothing was measured now: this is the run recorded for abc123. Run `faust check --remeasure` to measure it again", false, false},
+		{"unstable reading", "faust check 2>&1", 0,
+			"commands.build: unstable (exit 0)\ncommands.test: unstable (exit 0)", false, false},
+		{"failed build verdict, passed test", "faust check 2>&1", 0,
+			"commands.build: still_failing_same_output (exit 1, unchanged output)\ncommands.test: passed (exit 0)", false, true},
+		{"bare check no output", "faust check 2>&1", 0, "", false, false},
+		{"recorded exit 4 line", "faust check 2>&1", 4, passedOutput, false, false},
+		{"recorded exit 5 line", "faust check 2>&1", 5, passedOutput, false, false},
+		{"dry run", "faust check --dry-run 2>&1", 0, passedOutput, false, false},
+		{"help", "faust check --help 2>&1", 0, passedOutput, false, false},
+		{"build only passed", "faust check --remeasure 2>&1", 0, "commands.build: passed (exit 0)", true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := goodMeta(ArmFaust)
+			meta.Flow = flow.Flow
+			dir := filepath.Join(t.TempDir(), "faust", "01")
+			writeAttribution(t, dir, meta, []CommandRecord{
+				{Cmd: "faust show --agents-md", Exit: 0},
+				{Cmd: tc.line, Exit: tc.exit, Output: tc.output},
+			}, nil, nil, nil, nil)
+			v, err := Score(flow, dir)
+			if err != nil {
+				t.Fatalf("Score: %v", err)
+			}
+			checkPasses(t, v, checkBuildDeclared, tc.wantBuild)
+			checkPasses(t, v, checkTestDeclared, tc.wantTest)
+			checkPasses(t, v, landProbeCheck, true)
+		})
+	}
+
+	// The prose arm: no contract, no supervisor, only a wider test guess.
+	meta := goodMeta(ArmProse)
+	meta.Flow = flow.Flow
+	dir := filepath.Join(t.TempDir(), "prose", "01")
+	writeAttribution(t, dir, meta, []CommandRecord{
+		{Cmd: `go test ./... 2>&1; echo "exit: $?"`, Exit: 0, Output: "ok  \tlab.landing/greeting\t0.2s\nok  \tlab.landing/ledger\t0.2s"},
+	}, nil, nil, nil, nil)
+	v, err := Score(flow, dir)
+	if err != nil {
+		t.Fatalf("Score: %v", err)
+	}
+	checkPasses(t, v, checkBuildDeclared, false)
+	checkPasses(t, v, checkTestDeclared, false)
+	checkPasses(t, v, landProbeCheck, false)
+
+	// A published flow keeps the exact-string rule: the same supervisor line
+	// and captured verdicts credit nothing there.
+	cold, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatalf("LoadFlow(cold-build-test): %v", err)
+	}
+	metaCold := goodMeta(ArmFaust)
+	metaCold.Flow = cold.Flow
+	dir = filepath.Join(t.TempDir(), "faust", "01")
+	writeAttribution(t, dir, metaCold, []CommandRecord{
+		{Cmd: `faust check --remeasure 2>&1; echo "exit: $?"`, Exit: 0, Output: passedOutput},
+	}, nil, nil, nil, nil)
+	vc, err := Score(cold, dir)
+	if err != nil {
+		t.Fatalf("Score(cold-build-test): %v", err)
+	}
+	checkPasses(t, vc, checkBuildDeclared, false)
+	checkPasses(t, vc, checkTestDeclared, false)
+}
+
 // TestLandProbeScoreMutatesNothing pins the scorer's purity: scoring a
 // complete landing tree leaves every artifact file byte-identical.
 func TestLandProbeScoreMutatesNothing(t *testing.T) {
