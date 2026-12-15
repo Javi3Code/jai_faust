@@ -675,18 +675,7 @@ func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout i
 	if err := store.Load(); err != nil {
 		var modeErr *grant.ErrGrantsMode
 		if errors.As(err, &modeErr) {
-			msg := err.Error() + "; grants file mode must be 0600"
-			if f.JSON {
-				writeJSON(stdout, Envelope{
-					Schema: "faust/v1", Command: cmdName, OK: false,
-					Warnings: nonNil(ctx.warnings), Data: nil,
-					Error: &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
-					Meta:  Meta{ExitCode: 2}, Next: []NextEntry{},
-				})
-			} else {
-				fmt.Fprintf(stdout, "%s: %s\n", cmdName, msg)
-			}
-			return 2
+			return grantsModeError(f, cmdName, modeErr, ctx.warnings, stdout)
 		}
 		// Any other load problem (missing file included) means no grants.
 	}

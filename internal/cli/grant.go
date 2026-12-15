@@ -9,6 +9,7 @@ package cli
 // Idempotent: granting an already-granted capability is a no-op.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -573,6 +574,10 @@ func (grantChecker) Resolve(repoRoot string) (string, map[string]suite.Capabilit
 }
 
 func grantLoadError(f flags, cmd string, err error, stdout io.Writer) int {
+	var modeErr *grant.ErrGrantsMode
+	if errors.As(err, &modeErr) {
+		return grantsModeError(f, cmd, modeErr, nil, stdout)
+	}
 	msg := "cannot load grants: " + err.Error()
 	if f.JSON {
 		writeJSON(stdout, Envelope{

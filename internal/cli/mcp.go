@@ -32,24 +32,38 @@ import (
 func mcpGrantsLoadError(f flags, cmd string, err error, stdout io.Writer) (int, bool) {
 	var modeErr *grant.ErrGrantsMode
 	if errors.As(err, &modeErr) {
-		msg := modeErr.Error() + "; grants file mode must be 0600"
-		if f.JSON {
-			writeJSON(stdout, Envelope{
-				Schema: "faust/v1", Command: cmd, OK: false,
-				Error:    &EnvelopeError{Code: "config_invalid", Message: msg, Hint: fmt.Sprintf("chmod 0600 %s", grant.GrantsPath()), Retryable: false},
-				Warnings: []string{},
-				Meta:     Meta{ExitCode: 2}, Next: []NextEntry{{By: "user", Command: strPtr(fmt.Sprintf("chmod 0600 %s", grant.GrantsPath())), Description: "fix grants file permissions"}},
-			})
-		} else {
-			fmt.Fprintln(stdout, msg)
-		}
-		return 2, true
+		return grantsModeError(f, cmd, modeErr, nil, stdout), true
 	}
 	var parseErr *grant.ErrGrantsParse
 	if errors.As(err, &parseErr) {
 		return grantLoadError(f, cmd, err, stdout), true
 	}
 	return 0, false
+}
+
+// grantsModeError is the single SPEC §5.1 refusal for a grants file whose mode
+// is not 0600: exit 2, config_invalid, error.hint naming the exact chmod, and
+// one by:user next entry carrying that command and a description naming the
+// file. Every grant reader routes ErrGrantsMode through it so the envelope
+// cannot drift between commands.
+func grantsModeError(f flags, cmd string, err *grant.ErrGrantsMode, warnings []string, stdout io.Writer) int {
+	msg := err.Error() + "; grants file mode must be 0600"
+	if f.JSON {
+		chmod := fmt.Sprintf("chmod 0600 %s", grant.GrantsPath())
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: cmd, OK: false,
+			Error:    &EnvelopeError{Code: "config_invalid", Message: msg, Hint: chmod, Retryable: false},
+			Warnings: nonNil(warnings),
+			Meta:     Meta{ExitCode: 2},
+			Next: []NextEntry{{
+				By: "user", Command: strPtr(chmod),
+				Description: "fix grants file permissions: " + chmod,
+			}},
+		})
+	} else {
+		fmt.Fprintln(stdout, msg)
+	}
+	return 2
 }
 
 // runMcp dispatches the mcp command.

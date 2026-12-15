@@ -649,20 +649,10 @@ func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
 		// Missing grants file is OK (no grants → exit 5 below).
-		if _, ok := err.(*grant.ErrGrantsMode); ok {
-			// Wrong mode: hard error.
-			msg := err.Error() + "; grants file mode must be 0600"
-			if f.JSON {
-				writeJSON(stdout, Envelope{
-					Schema: "faust/v1", Command: "up", OK: false,
-					Warnings: []string{},
-					Error:    &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
-					Meta:     Meta{ExitCode: 2}, Next: []NextEntry{},
-				})
-			} else {
-				fmt.Fprintln(stdout, msg)
-			}
-			return 2
+		var modeErr *grant.ErrGrantsMode
+		if errors.As(err, &modeErr) {
+			// Wrong mode: hard error (SPEC §5.1).
+			return grantsModeError(f, "up", modeErr, nil, stdout)
 		}
 	}
 
@@ -742,18 +732,7 @@ func checkSetupValidationGrant(f flags, ctx *mutationCtx, m *manifest.Manifest, 
 	if err := store.Load(); err != nil {
 		var modeErr *grant.ErrGrantsMode
 		if errors.As(err, &modeErr) {
-			msg := err.Error() + "; grants file mode must be 0600"
-			if f.JSON {
-				writeJSON(stdout, Envelope{
-					Schema: "faust/v1", Command: "up", OK: false,
-					Warnings: []string{},
-					Error:    &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
-					Meta:     Meta{ExitCode: 2}, Next: []NextEntry{},
-				})
-			} else {
-				fmt.Fprintln(stdout, msg)
-			}
-			return 2
+			return grantsModeError(f, "up", modeErr, nil, stdout)
 		}
 		// Any other load problem (missing file included) means no grants.
 	}
