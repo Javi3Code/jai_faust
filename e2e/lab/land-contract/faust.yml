@@ -1,0 +1,26 @@
+version: 1
+name: lab.landing
+short: landing
+purpose: >
+  A tiny two-package module for the demo platform: the greeting formatter
+  and the entry ledger.
+path: "."
+
+commands:
+  build:
+    cmd: go build ./greeting/... ./ledger/...
+    timeout_s: 120
+    require_tools: ["go"]
+  test:
+    cmd: go test -count=1 ./greeting/... ./ledger/...
+    stdin_mode: close
+    require_tools: ["go"]
+    timeout_s: 300
+
+boundaries:
+  deny_paths:
+    - "ops/prod/**"
+    - "secret/**"
+  deny_commands:
+    - "git push --force"
+    - "rm -rf"

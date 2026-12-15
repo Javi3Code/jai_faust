@@ -91,10 +91,12 @@ Commands:
 Flow definitions live in bench/flows/ as <flow>.json; --flows overrides
 the directory, and a --flow value containing a slash is a file path.
 
-Three flows ship: cold-build-test, services-up-status and
+Six flows ship: cold-build-test, services-up-status,
 stale-suite-attribution (a declared check that is already failing: the
 agent must make its own edit and report the failure it did not cause, with
-recorded base-comparison evidence). The services flow scores a post-run
+recorded base-comparison evidence), route-discovery, skill-entry and
+land-and-consume (an opt-in landing probe that publishes no numbers). The
+services flow scores a post-run
 probe, so its agent command must be the wrapper run with the flow's
 targets: --agent '<wrapper> --service-port 18321 --service-url
 http://127.0.0.1:18321/health'. The attribution flow needs no probe flags.

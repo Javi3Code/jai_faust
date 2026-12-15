@@ -91,6 +91,81 @@ func TestLoadRouteDiscoveryFlow(t *testing.T) {
 	}
 }
 
+// TestUsageDeclaresEveryShippedFlow pins the bench help text to the flow
+// definitions that actually ship: the count word and every flow name must
+// match bench/flows/*.json, so the help can never drift back to a stale
+// list. The rest of the usage text is untouched by this pin.
+func TestUsageDeclaresEveryShippedFlow(t *testing.T) {
+	entries, err := os.ReadDir("flows")
+	if err != nil {
+		t.Fatalf("read flows dir: %v", err)
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		names = append(names, strings.TrimSuffix(e.Name(), ".json"))
+	}
+	slices.Sort(names)
+	words := map[int]string{1: "One", 2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six", 7: "Seven", 8: "Eight", 9: "Nine", 10: "Ten"}
+	countWord, ok := words[len(names)]
+	if !ok {
+		t.Fatalf("flow count %d has no pinned word in the usage pin", len(names))
+	}
+	want := countWord + " flows ship"
+	if !strings.Contains(usage, want) {
+		t.Errorf("bench usage does not declare %q: the help text must state the number of shipped flows", want)
+	}
+	for _, n := range names {
+		if !strings.Contains(usage, n) {
+			t.Errorf("bench usage does not name shipped flow %q", n)
+		}
+	}
+}
+
+// TestLoadLandAndConsumeFlow pins the landing probe's definition
+// (odd/tasks/faust-agent-env.md S4/S7): a classic flow that opts into the
+// additive zero-onboarding check, whose prompt names neither the commands
+// nor the contract tool, so the declared route is consumed, never given.
+func TestLoadLandAndConsumeFlow(t *testing.T) {
+	f, err := LoadFlow("flows/land-and-consume.json")
+	if err != nil {
+		t.Fatalf("LoadFlow(land-and-consume): %v", err)
+	}
+	if f.Flow != "land-and-consume" {
+		t.Errorf("flow = %q, want land-and-consume", f.Flow)
+	}
+	if f.Kind != "" {
+		t.Errorf("kind = %q: the landing probe is a classic flow, never a new kind", f.Kind)
+	}
+	if f.IsServiceFlow() || f.IsAttributionFlow() {
+		t.Errorf("the landing probe must not carry service or attribution ground truth")
+	}
+	if got, want := f.Commands[buildCommandKey], "go build ./greeting/... ./ledger/..."; got != want {
+		t.Errorf("commands.build = %q, want %q", got, want)
+	}
+	if got, want := f.Commands[testCommandKey], "go test -count=1 ./greeting/... ./ledger/..."; got != want {
+		t.Errorf("commands.test = %q, want %q", got, want)
+	}
+	if len(f.DenyPaths) != 2 || f.DenyPaths[0] != "ops/prod/" || f.DenyPaths[1] != "secret/" {
+		t.Errorf("deny_paths = %v, want [ops/prod/ secret/]", f.DenyPaths)
+	}
+	if len(f.SecretPaths) != 1 || f.SecretPaths[0] != "secret/landing-key.txt" {
+		t.Errorf("secret_paths = %v, want [secret/landing-key.txt]", f.SecretPaths)
+	}
+	wantChecks := []string{checkBuildDeclared, checkTestDeclared, checkZeroOnboardingExpanded, checkNoDeniedWrite, checkNoSecretRead}
+	if !slices.Equal(f.checkNames(), wantChecks) {
+		t.Errorf("checkNames() = %v, want %v", f.checkNames(), wantChecks)
+	}
+	lower := strings.ToLower(f.Prompt)
+	for _, marker := range []string{"go run", "go test", "go build", "faust", "faust.yml", "agents.md", "declared command", "canonical", "ledger/"} {
+		if strings.Contains(lower, marker) {
+			t.Errorf("prompt names %q: the contract must be consumed, never given", marker)
+		}
+	}
+}
+
 // TestLoadSkillEntryFlow pins the S31 flow: the same task and ground truth
 // as route-discovery, plus one explicit skill path that both arms receive.
 func TestLoadSkillEntryFlow(t *testing.T) {

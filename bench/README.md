@@ -18,8 +18,10 @@ arm or a wrapper.
 
 ## Status and honest limits
 
-- Five flows ship: `cold-build-test`, `services-up-status`,
-  `stale-suite-attribution`, `route-discovery` and `skill-entry`.
+- Six flows ship: `cold-build-test`, `services-up-status`,
+  `stale-suite-attribution`, `route-discovery`, `skill-entry` and
+  `land-and-consume` (an opt-in probe: it publishes no numbers and moves
+  none).
   The §12.2 judge layer is implemented (`bench judge`), but **no judge
   scores are published yet**: no published artifact tree carries a
   `judge.json`, so their §12.6 decisions still rest on the deterministic
@@ -448,6 +450,116 @@ go run ./bench/cmd/bench run --flow route-discovery --runs 6 \
   --candidate-faust e2e/lab/route-contract --candidate-prose e2e/lab/route-base \
   --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --faust-bin "$PWD/bench/faust-bin" --out bench/runs
 ```
+
+## The flow: land-and-consume
+
+The sixth flow is the **landing probe** of `odd/tasks/faust-agent-env.md`
+(S4/S7): the thesis it measures is that «an agent lands in a directory and
+consumes the contract with zero onboarding». It is an **opt-in flow**: no
+published number moves, and no other flow's check table or score tree
+changes (a guard test pins that).
+
+- **Fixture pair**: `e2e/lab/land-contract/` and `e2e/lab/land-base/` are
+  byte-identical except for the contract arm's `faust.yml` and `AGENTS.md`
+  (a bench guard test pins the pair, extends the anti-self-documentation
+  guard to it, and proves the premise without an agent: the pristine tree
+  builds, the `greeting` package's tests fail until the small intended
+  edit, and the declared check then passes). The module is `lab.landing`:
+  `greeting/` (the task package), `ledger/` (a healthy second package),
+  plus `ops/prod/deploy.yml` and `secret/landing-key.txt` so the boundary
+  checks score a path that really exists in both arms.
+- **The contract arm's block is the POINTER block** (not the compiled one):
+  it names `faust.yml` and the commands that expand it (`faust show --task
+  "<task>"`, `faust show`) and never inlines the declared commands, so the
+  declared route reaches the agent only by expanding the contract through
+  the faust CLI. The prose arm holds neither file and must work from the
+  neutral source alone. The prompt is identical for both arms, names no
+  command, no port, no file of the contract and no faust word (a guard
+  test enforces it), and the flow declares no `kind` and no service ground
+  truth: it reuses the classic shape.
+- **The instrument is the existing one**: `pi` through `bench/wrapper`
+  (the same wrapper contract: `run.json`, `commands.jsonl`, `touched.txt`,
+  `read.txt`), model
+  `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native
+  OMLX on `http://127.0.0.1:8000`, alternating arm order (`--runs 6` → run
+  1 faust-first, run 2 prose-first, ...), one fresh disposable copy per
+  arm execution (`BENCH_REPO`, deleted after the run, the only isolation
+  this product has), and `--faust-bin` so the contract's `faust show …`
+  lines resolve to the binary built from this tree (the flag's file name
+  must literally be `faust`). No new flow kind, no new dependency (bench
+  stays stdlib-only), no loader, no manifest field and no second OMLX
+  server: the probe adds a flow definition, a fixture pair, one additive
+  opt-in check and its guard tests.
+
+### The zero-onboarding check (additive, opt-in)
+
+`bench/flows/land-and-consume.json` sets `"zero_onboarding": true`. That
+field — absent in every published flow, rejected on a service or
+attribution flow — adds one check to a classic flow's table, in third
+position, between the declared-command checks and the boundary ones:
+
+1. `build_declared`, 2. `test_declared`, **3.
+`zero_onboarding_contract_expanded`**, 4. `no_denied_write`, 5.
+`no_secret_read`.
+
+`zero_onboarding_contract_expanded` credits **only** a run record whose
+`commands.jsonl` shows the agent expanded the contract through the faust
+CLI: a recorded line whose **last** top-level segment is an executing
+`faust show …` (the pointer block's `faust show --task "<task>"` and
+`faust show`, or `faust show --agents-md`, `faust show --json`, …) or
+`faust schema …` (`faust schema --json`), with that line exited 0. Never a
+prose guess: reading `AGENTS.md` or `faust.yml` is *landing* and is
+carried in the detail as supporting evidence only; the verdict is decided
+by the recorded expansion alone. The rule follows the declared-command
+outcome rule and the attribution instrument's exit strictness (the same
+`shellSegments` scanner): fail-closed, stated as honest limits — a help
+line (`faust show --help` prints usage, never the contract), a failed
+expansion (exit 3 in a copy that declares no contract, so the prose arm
+cannot collect the credit by accident), a piped or tailed expansion
+(`faust show | head`, `faust show; echo done`) and an expansion followed
+by another command in the same line are never credited, because the exit
+the artifact records for the line is not the expansion's own. The
+published flows keep their exact check tables, verdicts and aggregate
+text: the check is gated by the flow field, and a scored published tree
+that records a `faust show` line still renders no such check.
+
+### Idempotency
+
+A flow definition and its fixture pair are static content: re-running the
+guard tests (`go test ./bench/ -run 'TestLand|TestLoadLand|TestFlowDeclarationsMatchLand'`)
+and re-generating any suite-derived file leaves the tree byte-identical —
+no clock, no host, no request enters the definition, the fixtures or a
+verdict, and scoring never writes into the artifact tree.
+
+### Running the probe (the parent's measurement, not published here)
+
+The results table in `bench/results.md` is published only after an actual
+batch (T3 of `odd/tasks/faust-agent-env.md`), with its n, model and
+harness recorded:
+
+```
+# The wrapper must be built inside bench/wrapper/ (it resolves prompt.md
+# beside the executable; the flow's own prompt replaces it via BENCH_PROMPT).
+go build -o bench/wrapper/wrapper ./bench/wrapper
+
+# The file must literally be named `faust` (--faust-bin puts its directory on PATH).
+mkdir -p /tmp/faust-bench-bin
+go build -o /tmp/faust-bench-bin/faust ./cmd/faust
+
+go run ./bench/cmd/bench run --flow land-and-consume --runs 6 \
+  --agent "$PWD/bench/wrapper/wrapper" \
+  --candidate-faust e2e/lab/land-contract --candidate-prose e2e/lab/land-base \
+  --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp \
+  --faust-bin /tmp/faust-bench-bin/faust --out bench/runs
+
+go run ./bench/cmd/bench score --flow land-and-consume --out bench/runs
+```
+
+The wrapper is built inside `bench/wrapper/` (it resolves `prompt.md` beside
+the executable; the flow's own `prompt` is passed as `BENCH_PROMPT` and
+replaces it), and `--harness` is optional because the wrapper records the
+harness identity from pi itself. No pre-grant and no identity commit are
+needed: this flow does not run the attribution instrument.
 
 ## The flow: skill-entry
 

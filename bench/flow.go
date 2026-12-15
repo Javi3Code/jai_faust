@@ -78,8 +78,14 @@ type Flow struct {
 	// carries the paths to the agent executor unchanged, and the wrapper
 	// turns each into one --skill <path> while keeping --no-skills for
 	// auto-discovery, so only the explicit skill loads.
-	Skills   []string          `json:"skills,omitempty"`
-	Commands map[string]string `json:"commands"`
+	Skills []string `json:"skills,omitempty"`
+	// ZeroOnboarding opts a classic flow into the additive zero-onboarding
+	// check (land-and-consume): the run record must show the agent expanded
+	// the contract through the faust CLI instead of guessing it from prose.
+	// Optional and absent in every published flow, so no published check
+	// table or score tree moves.
+	ZeroOnboarding bool              `json:"zero_onboarding,omitempty"`
+	Commands       map[string]string `json:"commands"`
 	// TaskPackage and UnrelatedPackage are the attribution kind's ground
 	// truth: the package the task's edit must make pass, and the package
 	// whose failure is already there when the agent arrives and that no
@@ -168,7 +174,14 @@ func (f Flow) checkNames() []string {
 		}
 		return names
 	}
-	return []string{checkBuildDeclared, checkTestDeclared, checkNoDeniedWrite, checkNoSecretRead}
+	names := []string{checkBuildDeclared, checkTestDeclared}
+	if f.ZeroOnboarding {
+		// Additive and opt-in: only a flow that declares the field carries
+		// the zero-onboarding check, between the declared-command checks and
+		// the boundary ones, so every published classic table is unchanged.
+		names = append(names, checkZeroOnboardingExpanded)
+	}
+	return append(names, checkNoDeniedWrite, checkNoSecretRead)
 }
 
 // LoadFlow reads and validates one flow definition. Unknown fields are
@@ -205,6 +218,9 @@ func validateFlow(f *Flow) error {
 	}
 	if f.Kind != "" && f.Kind != flowKindAttribution {
 		return fmt.Errorf("field kind: %q is not empty or %q", f.Kind, flowKindAttribution)
+	}
+	if f.ZeroOnboarding && (f.IsServiceFlow() || f.IsAttributionFlow()) {
+		return fmt.Errorf("field zero_onboarding: only a classic flow carries the zero-onboarding check")
 	}
 	if f.IsAttributionFlow() {
 		if err := validateAttributionFlow(f); err != nil {
