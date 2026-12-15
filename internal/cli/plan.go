@@ -1,0 +1,248 @@
+package cli
+
+// plan implements `faust plan [path]` (S3-S6 of the faust-agent-baseline
+// batch): the resolved environment plan an agent consumes on landing, and the
+// first shipped slice of docs/ai/AGENT-ENV.md H2. It is a pure read
+// (invariant 9): it loads nothing, executes nothing, writes nothing and makes
+// no network call. It states what the repository declares and what this
+// machine has granted; enabling anything stays a granted act elsewhere — the
+// plan is not a loader.
+//
+// Idempotency statement (SPEC §4.5, written before the implementation): the
+// output is a pure function of faust.yml, the grants file and the clock at
+// read time (expiry is a static check, no daemon). Running the same command
+// twice against the same inputs emits a byte-identical faust/v1 document and
+// exits 0; the second run changes no observable state, because there is none.
+// Capabilities arrive sorted by id from suite.Resolve, commands marshal as a
+// JSON object (encoding/json sorts map keys), checks and context routes keep
+// declaration order, and no timestamp ever appears.
+
+import (
+	"fmt"
+	"io"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/Javi3Code/faust/internal/grant"
+	"github.com/Javi3Code/faust/internal/suite"
+	"github.com/Javi3Code/faust/internal/validate"
+)
+
+// planCapability is one declared capability with its grant state. The status
+// vocabulary is the one mcp --list already serves: granted | not_granted |
+// expired (SPEC §5.1); expires_at travels exactly when the grant carries one.
+type planCapability struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+	Status      string `json:"status"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+}
+
+type planCounts struct {
+	Total      int `json:"total"`
+	Granted    int `json:"granted"`
+	NotGranted int `json:"not_granted"`
+	Expired    int `json:"expired"`
+}
+
+type planBoundaries struct {
+	DenyPaths      []string `json:"deny_paths"`
+	DenyCommands   []string `json:"deny_commands"`
+	DenyClasses    []string `json:"deny_classes"`
+	ProtectedPaths []string `json:"protected_paths"`
+}
+
+type planModel struct {
+	Hint   string `json:"hint"`
+	Reason string `json:"reason"`
+}
+
+type planTooling struct {
+	Model            *planModel `json:"model"`
+	ToolsAllowed     []string   `json:"tools_allowed"`
+	ToolsDenied      []string   `json:"tools_denied"`
+	MCP              int        `json:"mcp"`
+	Skills           int        `json:"skills"`
+	Subagents        int        `json:"subagents"`
+	PermissionsAllow int        `json:"permissions_allow"`
+	PermissionsDeny  int        `json:"permissions_deny"`
+}
+
+type planData struct {
+	ManifestPath       string            `json:"manifest_path"`
+	GrantsPath         string            `json:"grants_path"`
+	Capabilities       []planCapability  `json:"capabilities"`
+	Counts             planCounts        `json:"counts"`
+	Commands           map[string]string `json:"commands"`
+	VerificationChecks []string          `json:"verification_checks"`
+	Boundaries         planBoundaries    `json:"boundaries"`
+	ContextRoutes      []string          `json:"context_routes"`
+	Tooling            planTooling       `json:"tooling"`
+}
+
+func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
+	if len(positional) > 2 {
+		return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), "plan", stdout, stderr)
+	}
+	mp := resolveManifestPath(f, positional[1:])
+	res := validate.Run(validate.Options{ManifestPath: mp, ConfigPath: f.Config})
+	if code := manifestFailure("plan", f, res, stdout); code != 0 {
+		return code
+	}
+	caps := suite.Resolve(res.Manifest, filepath.Dir(res.ManifestPath))
+
+	grantsPath := grant.GrantsPath()
+	store := grant.NewStore(grantsPath)
+	if err := store.Load(); err != nil {
+		// A grants file the machine cannot trust is a named config error at
+		// load (SPEC §5.1), never a per-capability verdict: a mode other than
+		// 0600 or an unparseable entry refuses here, through the same helpers
+		// every grant reader uses. A missing file is not an error: every
+		// capability is then not_granted.
+		if code, handled := mcpGrantsLoadError(f, "plan", err, stdout); handled {
+			return code
+		}
+	}
+
+	data := planData{
+		ManifestPath:       res.ManifestPath,
+		GrantsPath:         grantsPath,
+		Capabilities:       []planCapability{},
+		Commands:           map[string]string{},
+		VerificationChecks: []string{},
+		ContextRoutes:      []string{},
+		Tooling: planTooling{
+			ToolsAllowed: []string{},
+			ToolsDenied:  []string{},
+		},
+		Boundaries: planBoundaries{
+			DenyPaths:      []string{},
+			DenyCommands:   []string{},
+			DenyClasses:    []string{},
+			ProtectedPaths: []string{},
+		},
+	}
+
+	for _, cap := range caps {
+		state := store.State(cap.Fingerprint)
+		status := "not_granted"
+		switch state {
+		case grant.GrantActive:
+			status = "granted"
+			data.Counts.Granted++
+		case grant.GrantExpired:
+			status = "expired"
+			data.Counts.Expired++
+		default:
+			data.Counts.NotGranted++
+		}
+		pc := planCapability{
+			ID:          cap.ID,
+			Type:        cap.Type,
+			Name:        cap.Name,
+			Fingerprint: cap.Fingerprint,
+			Status:      status,
+		}
+		if state != grant.GrantMissing {
+			pc.ExpiresAt = store.Expiry(cap.Fingerprint)
+		}
+		data.Capabilities = append(data.Capabilities, pc)
+	}
+	data.Counts.Total = len(caps)
+
+	m := res.Manifest
+	for key, c := range m.Commands {
+		if c == nil {
+			continue
+		}
+		cmd := c.Cmd
+		if cmd == "" {
+			cmd = c.Shorthand // SPEC §3.3 shorthand form
+		}
+		data.Commands[key] = cmd
+	}
+	if m.Verification != nil {
+		data.VerificationChecks = append(data.VerificationChecks, m.Verification.Checks...)
+	}
+	if b := m.Boundaries; b != nil {
+		data.Boundaries.DenyPaths = append(data.Boundaries.DenyPaths, b.DenyPaths...)
+		data.Boundaries.DenyCommands = append(data.Boundaries.DenyCommands, b.DenyCommands...)
+		data.Boundaries.DenyClasses = append(data.Boundaries.DenyClasses, b.DenyClasses...)
+		data.Boundaries.ProtectedPaths = append(data.Boundaries.ProtectedPaths, b.ProtectedPaths...)
+	}
+	if t := m.Tooling; t != nil {
+		data.Tooling.MCP = len(t.MCP)
+		data.Tooling.Skills = len(t.Skills)
+		data.Tooling.Subagents = len(t.Subagents)
+		if p := t.Permissions; p != nil {
+			data.Tooling.PermissionsAllow = len(p.Allow)
+			data.Tooling.PermissionsDeny = len(p.Deny)
+		}
+		if mo := t.Model; mo != nil {
+			data.Tooling.Model = &planModel{Hint: mo.Hint, Reason: mo.Reason}
+		}
+	}
+	if tools := m.Tools; tools != nil {
+		for _, e := range tools.Allowed {
+			data.Tooling.ToolsAllowed = append(data.Tooling.ToolsAllowed, e.Name)
+		}
+		data.Tooling.ToolsDenied = append(data.Tooling.ToolsDenied, tools.Denied...)
+	}
+	if m.Context != nil {
+		for _, task := range m.Context.Tasks {
+			data.ContextRoutes = append(data.ContextRoutes, task.ID)
+		}
+	}
+
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: "plan", OK: true,
+			Data: data, Warnings: nonNil(res.Warnings), Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
+		})
+		return 0
+	}
+
+	// Text mode: a short human summary in the style of the other read
+	// commands, carrying no machine-only fact — no fingerprints, no hashes,
+	// no timestamps. Sorted command keys and declared-order slices keep the
+	// output deterministic.
+	fmt.Fprintf(stdout, "resolved environment plan:\n")
+	fmt.Fprintf(stdout, "  manifest: %s\n", data.ManifestPath)
+	fmt.Fprintf(stdout, "  grants: %s\n", data.GrantsPath)
+	fmt.Fprintf(stdout, "  counts: %d (%d granted, %d not granted, %d expired)\n",
+		data.Counts.Total, data.Counts.Granted, data.Counts.NotGranted, data.Counts.Expired)
+	for _, cap := range data.Capabilities {
+		fmt.Fprintf(stdout, "    %s: %s\n", cap.ID, cap.Status)
+	}
+	cmdKeys := make([]string, 0, len(data.Commands))
+	for key := range data.Commands {
+		cmdKeys = append(cmdKeys, key)
+	}
+	sort.Strings(cmdKeys)
+	commands := "none"
+	if len(cmdKeys) > 0 {
+		commands = strings.Join(cmdKeys, ", ")
+	}
+	fmt.Fprintf(stdout, "  commands: %s\n", commands)
+	fmt.Fprintf(stdout, "  declared checks: %d\n", len(data.VerificationChecks))
+	fmt.Fprintf(stdout, "  boundaries: deny_paths %d, deny_commands %d, deny_classes %d, protected_paths %d\n",
+		len(data.Boundaries.DenyPaths), len(data.Boundaries.DenyCommands),
+		len(data.Boundaries.DenyClasses), len(data.Boundaries.ProtectedPaths))
+	routes := "none"
+	if len(data.ContextRoutes) > 0 {
+		routes = strings.Join(data.ContextRoutes, ", ")
+	}
+	fmt.Fprintf(stdout, "  context routes: %s\n", routes)
+	model := "none"
+	if data.Tooling.Model != nil {
+		model = data.Tooling.Model.Hint
+	}
+	fmt.Fprintf(stdout, "  tooling: model %s, mcp %d, skills %d, subagents %d, permissions allow %d / deny %d, tools allowed %d / denied %d\n",
+		model, data.Tooling.MCP, data.Tooling.Skills, data.Tooling.Subagents,
+		data.Tooling.PermissionsAllow, data.Tooling.PermissionsDeny,
+		len(data.Tooling.ToolsAllowed), len(data.Tooling.ToolsDenied))
+	return 0
+}

@@ -13,7 +13,7 @@ import (
 func TestContractCommandsMatchesSpecTree(t *testing.T) {
 	want := []string{
 		"validate", "schema", "ls", "show", "init", "add", "edit", "rm", "scan",
-		"up", "down", "status", "baseline", "check", "delta", "guard", "diff",
+		"up", "down", "status", "plan", "baseline", "check", "delta", "guard", "diff",
 		"receipt", "suite", "grant", "mcp",
 	}
 	for _, cmd := range want {

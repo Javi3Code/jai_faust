@@ -68,7 +68,12 @@ case or denies a benign command fails loudly instead of silently.
 The S11 batch adds the
 `setup:`/`verification:` manifest sections, `init --pack <lang>`,
 `registry_signature:` integrity verification, and the `check_input`
-output-liveness gate. No release yet.
+output-liveness gate. The agent-env batch adds `plan`: the resolved
+environment plan an agent consumes on landing — declared capabilities with
+their grant status, commands, checks, boundaries, context routes and
+tooling — one `faust/v1` document, a pure read that loads nothing, executes
+nothing, writes nothing and makes no network call (the first shipped slice of
+`docs/ai/AGENT-ENV.md` H2). No release yet.
 
 ## Is this failure mine?
 

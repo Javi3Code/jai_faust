@@ -164,7 +164,7 @@ type flags struct {
 var contractCommands = map[string]bool{
 	"validate": true, "schema": true, "ls": true, "show": true, "init": true, "add": true,
 	"edit": true, "rm": true, "scan": true, "up": true, "down": true,
-	"status": true, "guard": true, "diff": true, "receipt": true, "suite": true,
+	"status": true, "plan": true, "guard": true, "diff": true, "receipt": true, "suite": true,
 	"grant": true, "mcp": true,
 	"baseline": true, "check": true, "delta": true,
 }
@@ -187,6 +187,7 @@ Commands:
   up [service...]              start declared services
   down [service...]            stop running services
   status                       show service status
+  plan                         resolved environment plan an agent consumes on landing (capabilities + grant state, commands, checks, boundaries; read-only)
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
   diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
                                deny_paths, deny_classes, protected_paths and lifecycle script keys (read-only)
@@ -313,7 +314,11 @@ validate, ls, show, schema, init, add, edit, rm and scan are implemented in this
 measure the declared checks, record them under (sha, tree_hash, diff_hash, dirty)
 in the state dir, and attribute a later run against that record; check does both
 in one invocation), and diff check (the working-tree diff judged against
-deny_paths, deny_classes, protected_paths and lifecycle script keys, read-only).
+deny_paths, deny_classes, protected_paths and lifecycle script keys, read-only),
+and plan (the resolved environment plan an agent consumes on landing: declared
+capabilities with grant status, commands, checks, boundaries, context routes and
+tooling — a pure read: loads nothing, executes nothing, writes nothing,
+no network call).
 Other commands
 exit 1 (usage).
 `
@@ -392,6 +397,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runDown(f, prog, stdout, stderr, positional)
 	case "status":
 		return runStatus(f, prog, stdout, stderr, positional)
+	case "plan":
+		return runPlan(f, prog, stdout, stderr, positional)
 	case "baseline":
 		return runBaseline(f, prog, stdout, stderr, positional)
 	case "check":

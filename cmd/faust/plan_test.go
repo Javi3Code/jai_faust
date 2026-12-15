@@ -1,0 +1,693 @@
+package main
+
+// plan_test.go — goldens for `faust plan` (S3-S6 of the faust-agent-baseline
+// batch). Every test goes through the public CLI: the built binary, a fixture
+// repository, and an isolated grants file (FAUST_GRANTS) and state dir
+// (--state), so the real home dir is never read or written. `plan` is a pure
+// read (invariant 9): it loads nothing, executes nothing, writes nothing and
+// makes no network call — the tests pin that with byte-identical reruns,
+// unchanged grants bytes, an unchanged repository snapshot and an untouched
+// state dir.
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// planFixtureManifest declares one service, two MCP servers, a skill, a
+// model hint, permissions, the declarative tools section, a context route,
+// boundaries on all four sides and two declared checks — enough for every
+// field of the resolved plan to be observed.
+const planFixtureManifest = `version: 1
+name: demo
+short: demo
+purpose: Fixture repository for the faust plan command.
+path: "."
+stack:
+  - go
+commands:
+  build: go build ./...
+  test: go test ./...
+services:
+  - name: api
+    cmd: "sleep 30"
+    readiness:
+      port: 45873
+boundaries:
+  deny_paths:
+    - "secrets/**"
+  deny_commands:
+    - "git push --force"
+  deny_classes:
+    - git_hooks
+  protected_paths:
+    - "go.sum"
+tooling:
+  mcp:
+    - name: demo
+      transport: stdio
+      command: echo
+      args: ["hello"]
+    - name: other
+      transport: http
+      url: "http://127.0.0.1:9/"
+  skills:
+    - skills/demo.md
+  model:
+    hint: "local"
+    reason: "cheapest path"
+  permissions:
+    allow:
+      - go
+    deny:
+      - docker
+tools:
+  allowed:
+    - name: rg
+      cost: cheap
+  denied:
+    - rm
+context:
+  tasks:
+    - id: build-task
+      triggers: ["build"]
+      sections: ["commands"]
+verification:
+  checks:
+    - echo one
+    - echo two
+`
+
+// planFixtureRepo builds the fixture repository: the manifest plus the skill
+// file the tooling section declares (containment requires it to exist).
+func planFixtureRepo(t *testing.T) string {
+	t.Helper()
+	dir := fixtureRepo(t, planFixtureManifest)
+	if err := os.MkdirAll(filepath.Join(dir, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "skills", "demo.md"), []byte("# demo skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// runPlanCLI runs the built binary with the hermetic env plus an isolated
+// grants file and state dir, so nothing touches the real home. The --state
+// flag pins the state dir even though `plan` never writes one: the tests
+// assert the dir stays untouched.
+func runPlanCLI(t *testing.T, bin, repo, grants, state string, args ...string) runResult {
+	t.Helper()
+	cmd := exec.Command(bin, append([]string{"--state", state}, args...)...)
+	cmd.Dir = repo
+	cmd.Env = append(hermeticEnv(t), "FAUST_GRANTS="+grants)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	exit := 0
+	if err != nil {
+		ee, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("run %v: %v", args, err)
+		}
+		exit = ee.ExitCode()
+	}
+	return runResult{exit: exit, stdout: stdout.String(), stderr: stderr.String()}
+}
+
+// seedPlanGrants grants one MCP capability actively and one with an expiry of
+// one nanosecond: RFC3339 truncates it to the current second, which is never
+// after the clock at read time, so the entry is deterministically expired by
+// the time `plan` classifies it. Both go through the public grant command, so
+// the file is written 0600 with the real fingerprints.
+func seedPlanGrants(t *testing.T, bin, repo, grants, state string) {
+	t.Helper()
+	for _, args := range [][]string{
+		{"grant", "--allow", "mcp/demo"},
+		{"grant", "--allow", "mcp/other", "--expires-in", "1ns"},
+	} {
+		r := runPlanCLI(t, bin, repo, grants, state, args...)
+		if r.exit != 0 {
+			t.Fatalf("%v exit = %d, want 0 (stdout: %q stderr: %q)", args, r.exit, r.stdout, r.stderr)
+		}
+	}
+	info, err := os.Stat(grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("seeded grants file mode = %04o, want 0600", info.Mode().Perm())
+	}
+}
+
+// planCapabilityByID indexes data.capabilities by id.
+func planCapabilityByID(t *testing.T, env map[string]any) map[string]map[string]any {
+	t.Helper()
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data is null: %v", env)
+	}
+	caps, ok := data["capabilities"].([]any)
+	if !ok || len(caps) == 0 {
+		t.Fatalf("data.capabilities wrong: %v", data["capabilities"])
+	}
+	byID := map[string]map[string]any{}
+	order := []string{}
+	for _, raw := range caps {
+		cm, _ := raw.(map[string]any)
+		if cm == nil {
+			t.Fatalf("capability entry not an object: %v", raw)
+		}
+		id, _ := cm["id"].(string)
+		if _, dup := byID[id]; dup {
+			t.Fatalf("duplicate capability id %q: %v", id, caps)
+		}
+		byID[id] = cm
+		order = append(order, id)
+	}
+	// suite.Resolve sorts by id; the plan must carry that order.
+	for i := 1; i < len(order); i++ {
+		if order[i-1] >= order[i] {
+			t.Fatalf("capabilities not sorted by id: %v", order)
+		}
+	}
+	return byID
+}
+
+// ---- S3/S4 golden: valid manifest, one active and one expired grant -------
+
+func TestPlanJSONGoldenEnvelope(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state") // must stay untouched
+	seedPlanGrants(t, bin, repo, grants, state)
+
+	grantsBefore, err := os.ReadFile(grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoBefore := snapshot(t, repo)
+
+	first := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if first.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", first.exit, first.stdout, first.stderr)
+	}
+	if first.stderr != "" {
+		t.Fatalf("stderr = %q, want empty", first.stderr)
+	}
+	env := oneEnvelope(t, first)
+	if env["command"] != "plan" || env["ok"] != true {
+		t.Fatalf("envelope wrong: %v", env)
+	}
+	if env["error"] != nil {
+		t.Fatalf("error must be null: %v", env["error"])
+	}
+	warnings, okW := env["warnings"].([]any)
+	next, okN := env["next"].([]any)
+	if !okW || !okN || len(warnings) != 0 || len(next) != 0 {
+		t.Fatalf("warnings/next must be empty arrays: %v %v", env["warnings"], env["next"])
+	}
+
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data is null: %v", env)
+	}
+	if want := realPath(t, filepath.Join(repo, "faust.yml")); data["manifest_path"] != want {
+		t.Fatalf("manifest_path = %v, want %v", data["manifest_path"], want)
+	}
+	if data["grants_path"] != grants {
+		t.Fatalf("grants_path = %v, want %v", data["grants_path"], grants)
+	}
+
+	// Eight declared capabilities, in id order, with the exact grant
+	// statuses the seeded file produces.
+	wantStatus := map[string]string{
+		"checks/declared":       "not_granted",
+		"mcp/demo":              "granted",
+		"mcp/other":             "expired",
+		"model":                 "not_granted",
+		"permissions/allow":     "not_granted",
+		"permissions/deny":      "not_granted",
+		"services/api":          "not_granted",
+		"skills/skills/demo.md": "not_granted",
+	}
+	byID := planCapabilityByID(t, env)
+	if len(byID) != len(wantStatus) {
+		t.Fatalf("capabilities = %d, want %d: %v", len(byID), len(wantStatus), byID)
+	}
+	for id, want := range wantStatus {
+		cap, present := byID[id]
+		if !present {
+			t.Fatalf("capability %q missing: %v", id, byID)
+		}
+		if cap["status"] != want {
+			t.Fatalf("capability %q status = %v, want %s", id, cap["status"], want)
+		}
+		if cap["type"] == nil || cap["type"] == "" || cap["name"] == nil || cap["name"] == "" {
+			t.Fatalf("capability %q must carry type and name: %v", id, cap)
+		}
+		fp, _ := cap["fingerprint"].(string)
+		if !strings.HasPrefix(fp, "sha256:") || len(fp) != len("sha256:")+64 {
+			t.Fatalf("capability %q fingerprint = %q, want sha256:<64 hex>", id, fp)
+		}
+	}
+	// expires_at travels exactly when the grant carries one.
+	if _, present := byID["mcp/demo"]["expires_at"]; present {
+		t.Fatalf("active grant without expiry must not carry expires_at: %v", byID["mcp/demo"])
+	}
+	if exp, _ := byID["mcp/other"]["expires_at"].(string); exp == "" {
+		t.Fatalf("expired grant must carry expires_at: %v", byID["mcp/other"])
+	}
+
+	counts, _ := data["counts"].(map[string]any)
+	if counts == nil {
+		t.Fatalf("data.counts is null: %v", data)
+	}
+	for key, want := range map[string]float64{"total": 8, "granted": 1, "not_granted": 6, "expired": 1} {
+		if counts[key] != want {
+			t.Fatalf("counts.%s = %v, want %v: %v", key, counts[key], want, counts)
+		}
+	}
+
+	commands, _ := data["commands"].(map[string]any)
+	if commands == nil || commands["build"] != "go build ./..." || commands["test"] != "go test ./..." || len(commands) != 2 {
+		t.Fatalf("data.commands wrong: %v", data["commands"])
+	}
+
+	checks, _ := data["verification_checks"].([]any)
+	if len(checks) != 2 || checks[0] != "echo one" || checks[1] != "echo two" {
+		t.Fatalf("data.verification_checks wrong (declaration order): %v", data["verification_checks"])
+	}
+
+	boundaries, _ := data["boundaries"].(map[string]any)
+	if boundaries == nil {
+		t.Fatalf("data.boundaries is null: %v", data)
+	}
+	for key, want := range map[string][]string{
+		"deny_paths":      {"secrets/**"},
+		"deny_commands":   {"git push --force"},
+		"deny_classes":    {"git_hooks"},
+		"protected_paths": {"go.sum"},
+	} {
+		got, _ := boundaries[key].([]any)
+		if len(got) != len(want) {
+			t.Fatalf("boundaries.%s = %v, want %v", key, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("boundaries.%s[%d] = %v, want %v", key, i, got[i], want[i])
+			}
+		}
+	}
+
+	routes, _ := data["context_routes"].([]any)
+	if len(routes) != 1 || routes[0] != "build-task" {
+		t.Fatalf("data.context_routes wrong: %v", data["context_routes"])
+	}
+
+	tooling, _ := data["tooling"].(map[string]any)
+	if tooling == nil {
+		t.Fatalf("data.tooling is null: %v", data)
+	}
+	model, _ := tooling["model"].(map[string]any)
+	if model == nil || model["hint"] != "local" || model["reason"] != "cheapest path" {
+		t.Fatalf("tooling.model wrong: %v", tooling["model"])
+	}
+	toolsAllowed, _ := tooling["tools_allowed"].([]any)
+	toolsDenied, _ := tooling["tools_denied"].([]any)
+	if len(toolsAllowed) != 1 || toolsAllowed[0] != "rg" || len(toolsDenied) != 1 || toolsDenied[0] != "rm" {
+		t.Fatalf("tooling tools wrong: %v %v", tooling["tools_allowed"], tooling["tools_denied"])
+	}
+	for key, want := range map[string]float64{"mcp": 2, "skills": 1, "subagents": 0, "permissions_allow": 1, "permissions_deny": 1} {
+		if tooling[key] != want {
+			t.Fatalf("tooling.%s = %v, want %v: %v", key, tooling[key], want, tooling)
+		}
+	}
+
+	// Idempotency: the second run is byte-identical.
+	second := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if second.exit != first.exit || second.stdout != first.stdout || second.stderr != first.stderr {
+		t.Fatalf("second run diverges:\nfirst:  %q\nsecond: %q", first.stdout, second.stdout)
+	}
+
+	// Nothing executed, nothing written: grants bytes, repository snapshot
+	// and state dir are all untouched.
+	grantsAfter, err := os.ReadFile(grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(grantsAfter) != string(grantsBefore) {
+		t.Fatalf("plan changed the grants file")
+	}
+	repoAfter := snapshot(t, repo)
+	if len(repoBefore) != len(repoAfter) {
+		t.Fatalf("plan changed the repository: %v vs %v", repoBefore, repoAfter)
+	}
+	for rel, before := range repoBefore {
+		if repoAfter[rel] != before {
+			t.Fatalf("plan changed repository file %q", rel)
+		}
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("plan created the state dir (%v)", err)
+	}
+	// The plan never hands an agent a runnable grant command.
+	if strings.Contains(first.stdout, "grant --all") {
+		t.Fatalf("plan output names `faust grant --all`: %q", first.stdout)
+	}
+}
+
+// ---- S4: grants file mode other than 0600 is a hard refusal ---------------
+
+func TestPlanGrantsModeExit2WithChmodNext(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+	seedPlanGrants(t, bin, repo, grants, state)
+	if err := os.Chmod(grants, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r.exit != 2 {
+		t.Fatalf("exit = %d, want 2 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if r.stderr != "" {
+		t.Fatalf("stderr = %q, want empty", r.stderr)
+	}
+	env := oneEnvelope(t, r)
+	if env["command"] != "plan" || env["ok"] != false || env["data"] != nil {
+		t.Fatalf("envelope wrong: %v", env)
+	}
+	errObj, _ := env["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "config_invalid" || errObj["retryable"] != false {
+		t.Fatalf("error wrong: %v", env["error"])
+	}
+	chmod := "chmod 0600 " + grants
+	if errObj["hint"] != chmod {
+		t.Fatalf("error.hint = %v, want %q", errObj["hint"], chmod)
+	}
+	next, _ := env["next"].([]any)
+	if len(next) != 1 {
+		t.Fatalf("next wrong: %v", env["next"])
+	}
+	entry, _ := next[0].(map[string]any)
+	if entry["by"] != "user" || entry["command"] != chmod {
+		t.Fatalf("next entry wrong: %v", entry)
+	}
+	if desc, _ := entry["description"].(string); !strings.Contains(desc, "grants") {
+		t.Fatalf("next description must name the grants file: %v", entry)
+	}
+
+	// Text mode refuses the same way, on stdout, exit 2.
+	rt := runPlanCLI(t, bin, repo, grants, state, "plan")
+	if rt.exit != 2 || !strings.Contains(rt.stdout, "must be 0600") {
+		t.Fatalf("text mode wrong: exit %d stdout %q", rt.exit, rt.stdout)
+	}
+}
+
+// ---- S4: a missing grants file is every capability not_granted ------------
+
+func TestPlanMissingGrantsAllNotGranted(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml") // never written
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	env := oneEnvelope(t, r)
+	byID := planCapabilityByID(t, env)
+	for id, cap := range byID {
+		if cap["status"] != "not_granted" {
+			t.Fatalf("capability %q status = %v, want not_granted with no grants file", id, cap["status"])
+		}
+	}
+	counts, _ := env["data"].(map[string]any)["counts"].(map[string]any)
+	if counts == nil || counts["total"] != float64(8) || counts["granted"] != float64(0) ||
+		counts["not_granted"] != float64(8) || counts["expired"] != float64(0) {
+		t.Fatalf("counts wrong: %v", counts)
+	}
+	if data, _ := env["data"].(map[string]any); data["grants_path"] != grants {
+		t.Fatalf("grants_path must still be reported: %v", data["grants_path"])
+	}
+	if _, err := os.Stat(grants); !os.IsNotExist(err) {
+		t.Fatalf("plan must not create the grants file (%v)", err)
+	}
+}
+
+// ---- S4: invalid manifest keeps the existing exit-2 envelope --------------
+
+func TestPlanInvalidManifestExit2(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, "version: 1\nname: demo\nshort: demo\npurpose: Broken.\nbogus: 1\n")
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r.exit != 2 {
+		t.Fatalf("exit = %d, want 2 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	env := oneEnvelope(t, r)
+	if env["command"] != "plan" || env["ok"] != false || env["data"] != nil {
+		t.Fatalf("envelope wrong: %v", env)
+	}
+	errObj, _ := env["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "config_invalid" {
+		t.Fatalf("error wrong: %v", env["error"])
+	}
+}
+
+func TestPlanMissingManifestExit3(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, "") // no faust.yml
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r.exit != 3 {
+		t.Fatalf("exit = %d, want 3 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	env := oneEnvelope(t, r)
+	errObj, _ := env["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "not_found" {
+		t.Fatalf("error wrong: %v", env["error"])
+	}
+}
+
+// ---- S4: text mode is a short human summary, no machine-only facts --------
+
+func TestPlanTextSummary(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+	seedPlanGrants(t, bin, repo, grants, state)
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	for _, want := range []string{
+		"resolved environment plan:",
+		"mcp/demo: granted",
+		"mcp/other: expired",
+		"services/api: not_granted",
+		"counts: 8 (1 granted, 6 not granted, 1 expired)",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Fatalf("text output missing %q:\n%s", want, r.stdout)
+		}
+	}
+	if strings.Contains(r.stdout, "sha256:") {
+		t.Fatalf("text output carries machine-only facts (fingerprints):\n%s", r.stdout)
+	}
+	if r.stderr != "" {
+		t.Fatalf("stderr = %q, want empty", r.stderr)
+	}
+}
+
+// ---- usage: plan owns no command-specific flags ----------------------------
+
+func TestPlanUsage(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	bad := runPlanCLI(t, bin, repo, grants, state, "plan", "--nope")
+	if bad.exit != 1 || !strings.Contains(bad.stderr, "unknown flag: --nope") {
+		t.Fatalf("unknown flag wrong: %+v", bad)
+	}
+	tooMany := runPlanCLI(t, bin, repo, grants, state, "plan", "a", "b")
+	if tooMany.exit != 1 || !strings.Contains(tooMany.stderr, "too many arguments") {
+		t.Fatalf("too many arguments wrong: %+v", tooMany)
+	}
+}
+
+// ---- S5/S6: schema --json serves the plan row, everything else byte-identical
+
+const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint and grant status (granted|not_granted|expired, expires_at when present); counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output"
+
+func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	r := runFaust(t, bin, dir, "schema", "--json")
+	if r.exit != 0 {
+		t.Fatalf("schema exit = %d (stdout: %q)", r.exit, r.stdout)
+	}
+	env := oneEnvelope(t, r)
+	data, _ := env["data"].(map[string]any)
+	commands, _ := data["commands"].([]any)
+	if len(commands) == 0 {
+		t.Fatalf("data.commands wrong: %v", data["commands"])
+	}
+
+	// The tree is exactly the SPEC §4.3 set plus `plan`, in contract order.
+	wantOrder := []string{
+		"validate", "schema", "ls", "show", "init", "add", "edit", "rm",
+		"scan", "up", "down", "status", "plan", "baseline", "delta", "check",
+		"guard", "diff check", "receipt verify",
+		"suite plan", "suite apply", "suite check", "suite lock",
+		"grant", "mcp",
+	}
+	gotOrder := []string{}
+	byName := map[string]map[string]any{}
+	for _, c := range commands {
+		cm, _ := c.(map[string]any)
+		name, _ := cm["name"].(string)
+		gotOrder = append(gotOrder, name)
+		byName[name] = cm
+	}
+	if strings.Join(gotOrder, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("command tree wrong:\n got: %v\nwant: %v", gotOrder, wantOrder)
+	}
+
+	plan := byName["plan"]
+	if plan["class"] != "read" {
+		t.Fatalf("plan class = %v, want read", plan["class"])
+	}
+	flags, _ := plan["flags"].([]any)
+	if len(flags) != 1 || flags[0] != "--json" {
+		t.Fatalf("plan flags = %v, want [--json]", plan["flags"])
+	}
+	if plan["description"] != planSchemaDescription {
+		t.Fatalf("plan description drift:\n got: %v\nwant: %v", plan["description"], planSchemaDescription)
+	}
+
+	// PRESERVE: the descriptions of the commands plan touches nothing of stay
+	// byte-identical.
+	pinned := map[string]string{
+		"validate":   "check faust.yml against the contract; exit 0 ok, 2 config_invalid, 3 not_found; read-only, repeat is identical",
+		"ls":         "list the contract surfaces of faust.yml",
+		"suite plan": "deterministic diff of declared vs locked capabilities: every declared capability gets an id (<type>/<name>) and a fingerprint (sha256 of its canonical document); a missing lockfile makes every capability an add; read-only, no spawn, no network (invariant 9); text output prints only actionable entries (+/!/-), JSON carries the full diff sorted by id",
+		"grant":      "manage machine grants in ~/.config/faust/grants.yml (0600, never committed); the repo requests, the machine grants; granting an already-granted capability is a no-op; drift fail-closed; exit 2 (wrong mode), 3 (not found), 5 (not granted)",
+		"mcp":        "list or serve capabilities over MCP (stdio transport); --list is read-only; --serve is a long-lived resident process bounded by invocation; exposes exactly the granted MCP capabilities as tools; ungranted → exit 5 (fail-closed)",
+	}
+	for name, want := range pinned {
+		cm, present := byName[name]
+		if !present {
+			t.Fatalf("command %q missing from the served tree", name)
+		}
+		if cm["description"] != want {
+			t.Fatalf("description of %q drifted:\n got: %v\nwant: %v", name, cm["description"], want)
+		}
+	}
+}
+
+// The envelope stays pipe-safe: one JSON document, parseable unconditionally.
+func TestPlanJSONPipesToJSONParser(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r.exit != 0 || !json.Valid([]byte(r.stdout)) {
+		t.Fatalf("stdout is not one JSON document: exit %d %q", r.exit, r.stdout)
+	}
+}
+
+// ---- verifier probes (independent verifier, durable) ----------------------
+
+// TestPlanStatusVocabularyMatchesMcpList: the plan's mcp capability statuses
+// are the same granted|not_granted|expired vocabulary mcp --list already
+// serves, and agree with it entry for entry on the same manifest and grants
+// file. Two surfaces stating one fact must never diverge.
+func TestPlanStatusVocabularyMatchesMcpList(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+	seedPlanGrants(t, bin, repo, grants, state)
+
+	p := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if p.exit != 0 {
+		t.Fatalf("plan exit = %d, want 0 (stdout: %q)", p.exit, p.stdout)
+	}
+	planCaps := planCapabilityByID(t, oneEnvelope(t, p))
+
+	m := runPlanCLI(t, bin, repo, grants, state, "mcp", "--list", "--json")
+	if m.exit != 0 {
+		t.Fatalf("mcp --list exit = %d, want 0 (stdout: %q)", m.exit, m.stdout)
+	}
+	mEnv := oneEnvelope(t, m)
+	mData, _ := mEnv["data"].(map[string]any)
+	mCaps, _ := mData["capabilities"].([]any)
+	if len(mCaps) == 0 {
+		t.Fatalf("mcp --list declared no capabilities: %v", mData)
+	}
+	for _, raw := range mCaps {
+		cm, _ := raw.(map[string]any)
+		id, _ := cm["id"].(string)
+		planStatus, inPlan := planCaps[id]
+		if !inPlan {
+			t.Fatalf("mcp capability %q is missing from the plan: %v", id, planCaps)
+		}
+		mcpStatus, _ := cm["status"].(string)
+		ps, _ := planStatus["status"].(string)
+		if mcpStatus != ps {
+			t.Fatalf("status divergence for %q: mcp --list says %q, plan says %q", id, mcpStatus, ps)
+		}
+		if ps != "granted" && ps != "not_granted" && ps != "expired" {
+			t.Fatalf("plan status %q outside the granted|not_granted|expired vocabulary", ps)
+		}
+	}
+}
+
+// TestPlanManifestPathMatchesValidate: plan data.manifest_path is exactly the
+// manifest path validate reports as data.path — the same resolution, stated
+// by both read surfaces.
+func TestPlanManifestPathMatchesValidate(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	p := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if p.exit != 0 {
+		t.Fatalf("plan exit = %d, want 0 (stdout: %q)", p.exit, p.stdout)
+	}
+	v := runPlanCLI(t, bin, repo, grants, state, "validate", "--json")
+	if v.exit != 0 {
+		t.Fatalf("validate exit = %d, want 0 (stdout: %q)", v.exit, v.stdout)
+	}
+	pData, _ := oneEnvelope(t, p)["data"].(map[string]any)
+	vData, _ := oneEnvelope(t, v)["data"].(map[string]any)
+	if pData == nil || vData == nil {
+		t.Fatalf("data missing: plan=%v validate=%v", pData, vData)
+	}
+	if pData["manifest_path"] != vData["path"] {
+		t.Fatalf("manifest_path divergence: plan says %v, validate says %v",
+			pData["manifest_path"], vData["path"])
+	}
+}
