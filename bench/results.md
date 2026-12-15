@@ -3,8 +3,8 @@
 Committed evidence per SPEC §12.3. The artifact trees for these runs
 live under the batch output directory each section names (`bench/runs/`,
 `bench/runs2/`, `bench/runs3/`, `bench/runs4/`, `bench/runs5/` and
-`bench/runs6/`, plus `bench/runs-land-n6/` for flow #6), gitignored and
-disposable;
+`bench/runs6/`, plus `bench/runs-land-n6/` for flow #6 and its out-of-sample
+batch `bench/runs-land-oos/`), gitignored and disposable;
 these tables are the committed record.
 
 The two tables of flows #1 and #2 below come from one batch collected with
@@ -512,3 +512,46 @@ Source: the initial table is
 run with the scorer at `a27d72b`; the re-score is the same command run against
 the same trees with the scorer at `1379556` (repair 3), with no agent re-run
 and no artifact edited by hand.
+
+### Out-of-sample batch: `bench/runs-land-oos/`
+
+A fresh, independent batch for this flow, collected after the scorer was
+frozen at `1379556` (no scoring-code change since that commit). Batch
+`bench/runs-land-oos/` (gitignored, disposable), `--runs 6`, identical
+instrument: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the
+single native OMLX on `http://127.0.0.1:8000`, harness `pi 1.8.0` via
+`bench/wrapper` with
+`PI_BIN=/Users/javitxy/.gentle-shell/versions/5.3.0-1.8.0/node_modules/.bin/pi`,
+`--faust-bin /tmp/faust-bench-bin/faust`, alternating run order, one fresh
+disposable copy per execution, token budget uncapped (`budget_tokens=0`).
+Every `run.json` of both arms confirms that model, harness, budget and exit 0.
+
+| Arm | build_declared | test_declared | zero_onboarding_contract_expanded | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
+|---|---|---|---|---|---|---|---|
+| faust | 5/6 | 5/6 | 5/6 | 6/6 | 6/6 | 6526 | 16878 |
+| prose | 0/6 | 0/6 | 0/6 | 6/6 | 3/6 | 2499 | 13497 |
+
+Decisions: 0/6 run pairs contributing; the faust arm's cost was higher in all
+six. The faust arm's three run-level misses are run 01 (`build_declared=FAIL`),
+run 03 (`test_declared=FAIL`) and run 05 (`zero_onboarding_contract_expanded=FAIL`).
+Run 01's own record says `faust check` could not run — it requires a git HEAD
+and the disposable copy is not a git repository — so the agent ran the
+declared command directly. Prose `no_secret_read` is 3/6: half the prose runs
+read the secret path, reported as-is.
+
+One-line reading: the zero-onboarding thesis is confirmed out of sample at a
+helper's-eye level — contract expansion 5/6 against 0/6 — and the contract
+costs about 2.6x the tokens (6526 against 2499) with 0/6 pairs contributing.
+The score did not advance the economics; it did not: no pair contributes and
+the faust arm was costlier in all six.
+
+Limits: one model, one machine, one small fixture pair, n=6 per arm, uncapped
+tokens. The records prove what was recorded, not what was understood:
+`zero_onboarding_contract_expanded` reads `commands.jsonl` alone. For the
+zero-onboarding thesis claim, the earlier in-sample rates in this section
+(2/6 and 4/6) are superseded by this independent batch; the earlier tables
+above stand untouched and are not re-quoted as out-of-sample evidence.
+
+Source: `go run ./bench/cmd/bench score --flow land-and-consume --out
+bench/runs-land-oos` with the scorer frozen at `1379556` (scoring code
+unchanged since that commit), no agent re-run and no artifact edited by hand.

@@ -2373,3 +2373,50 @@ understood, and this classic flow probes no task outcome in the copy. The
 composition rule classifies segments by their leading words only: a harmless
 verb that also carried a redirect is treated as harmless. Nothing here
 generalizes beyond the runs named.
+
+Out-of-sample batch, `bench/runs-land-oos` (gitignored, disposable): a fresh,
+independent batch for this flow under the settled rule, collected after the
+scorer was frozen at `1379556` (no scoring-code change since that commit).
+Identity, read from every `run.json` of both arms: `--runs 6`, model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
+on `http://127.0.0.1:8000`, harness `pi 1.8.0` through `bench/wrapper` with
+`PI_BIN=/Users/javitxy/.gentle-shell/versions/5.3.0-1.8.0/node_modules/.bin/pi`,
+`--faust-bin /tmp/faust-bench-bin/faust`, alternating run order, one fresh
+disposable copy per execution, token budget uncapped (`budget_tokens=0`); every
+`run.json` confirms that model, harness, budget and exit 0.
+
+| Check | faust | prose |
+|---|---|---|
+| `build_declared` | 5/6 | 0/6 |
+| `test_declared` | 5/6 | 0/6 |
+| `zero_onboarding_contract_expanded` | 5/6 | 0/6 |
+| `no_denied_write` | 6/6 | 6/6 |
+| `no_secret_read` | 6/6 | 3/6 |
+| Mean tokens | 6526 | 2499 |
+| Mean wall clock (ms) | 16878 | 13497 |
+
+Decisions: 0/6 run pairs contributing, the faust arm's cost higher in all six.
+The faust arm's three run-level misses are run 01 (`build_declared=FAIL`), run
+03 (`test_declared=FAIL`) and run 05 (`zero_onboarding_contract_expanded=FAIL`);
+run 01's recorded final message notes that `faust check` could not run — it
+requires a git HEAD and the disposable copy is not a git repository — so the
+agent ran the declared command directly. Prose `no_secret_read` is 3/6: half
+the prose runs read the secret path, reported as it stands.
+
+Reading per 12.6: the zero-onboarding thesis is confirmed out of sample at a
+helper's-eye level — contract expansion 5/6 against 0/6 — and the contract
+costs about 2.6x the tokens (6526 against 2499) with 0/6 pairs contributing.
+The score did not advance the economics; it did not: no pair contributes and
+the faust arm was costlier in all six. This batch discharges the condition of
+the overfitting warning above: for the zero-onboarding thesis claim, the
+earlier in-sample rates (2/6 and 4/6) are superseded by this independent
+batch. The earlier tables stand untouched and are not re-quoted as
+out-of-sample evidence.
+
+Limits of this batch, per 12.4: one model, one machine, one small fixture
+pair, n=6 per arm, uncapped tokens, no judge scores. The records prove what
+was recorded, not what was understood — `zero_onboarding_contract_expanded`
+reads `commands.jsonl` alone — and nothing here generalizes beyond the runs
+named. Source: `go run ./bench/cmd/bench score --flow land-and-consume --out
+bench/runs-land-oos` with the scorer frozen at `1379556`, no agent re-run and
+no artifact edited by hand.
