@@ -444,37 +444,23 @@ func suiteApplyRefusal(f flags, ctx *suiteContext, ae *suite.ApplyError, stdout 
 
 // checkGrantsForSuite verifies all declared capabilities are granted.
 // Missing grant → exit 5; drift (grant fingerprint ≠ capability fingerprint) → exit 2 grant_drift.
-// Missing grant → exit 5.
+// An unusable grants file (mode other than 0600, unparseable content or
+// expires_at, unreadable path) is a hard config_invalid (exit 2) at load
+// (SPEC §5.1, v4 criterion 4): it is never collapsed into exit 5.
 func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
 	caps := suite.Resolve(ctx.m, ctx.repoRoot)
 
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
-		// Missing grants file or wrong mode: report exit 5. S28.1: the refusal
-		// names the narrow command per capability, never `faust grant --all`,
-		// which would grant every capability the repository resolves.
-		msg := fmt.Sprintf("no grants found; %d capabilities require grants", len(caps))
-		next := make([]NextEntry, 0, len(caps))
-		for _, cap := range caps {
-			next = append(next, NextEntry{By: "user", Command: strPtr("faust grant --allow " + cap.ID),
-				Description: "grant " + cap.ID + " and nothing else"})
+		// SPEC §5.1: wrong mode, unparseable grants/expires_at and any other
+		// read failure are named config_invalid (exit 2), classified through
+		// the same helpers the other grant consumers use. A missing file is
+		// not an error here (Load returns nil): the capability verdict below
+		// reports exit 5 capability_not_granted (SPEC §5.4).
+		if code, handled := mcpGrantsLoadError(f, "suite check", err, stdout); handled {
+			return code
 		}
-		if f.JSON {
-			writeJSON(stdout, Envelope{
-				Schema: "faust/v1", Command: "suite check", OK: false,
-				Error: &EnvelopeError{Code: "capability_not_granted", Message: msg,
-					Hint: "run faust grant --allow <capability> for the capability you mean to enable", Retryable: false},
-				Warnings: []string{},
-				Meta:  Meta{ExitCode: 5},
-				Next: next,
-			})
-		} else {
-			fmt.Fprintf(stdout, "suite check: %s\n", msg)
-			for _, cap := range caps {
-				fmt.Fprintf(stdout, "run `faust grant --allow %s` to grant it\n", cap.ID)
-			}
-		}
-		return 5
+		return grantLoadError(f, "suite check", err, stdout)
 	}
 
 	// Check each capability: if fingerprint not granted, it's missing. An

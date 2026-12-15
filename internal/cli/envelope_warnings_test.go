@@ -146,10 +146,35 @@ func TestEnvelopeWarningsSuiteCheckGrantsModeFailure(t *testing.T) {
 
 	code, stdout := runCLI(t, "suite", "check", "--json", "--require-grants",
 		"--manifest", filepath.Join(repo, "faust.yml"))
-	if code != 5 {
-		t.Fatalf("exit code = %d, want 5\nstdout:\n%s", code, stdout)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2 (SPEC §5.1: wrong mode is config_invalid)\nstdout:\n%s", code, stdout)
 	}
 	assertEnvelopeWarnings(t, "suite check --require-grants (grants mode)", stdout)
+	var doc struct {
+		OK    bool `json:"ok"`
+		Error struct {
+			Code string `json:"code"`
+			Hint string `json:"hint"`
+		} `json:"error"`
+		Meta struct {
+			ExitCode int `json:"exit_code"`
+		} `json:"meta"`
+		Next []struct {
+			By      string  `json:"by"`
+			Command *string `json:"command"`
+		} `json:"next"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.OK || doc.Error.Code != "config_invalid" || doc.Meta.ExitCode != 2 {
+		t.Fatalf("envelope wrong: %s", stdout)
+	}
+	chmod := "chmod 0600 " + grantsPath
+	if doc.Error.Hint != chmod || len(doc.Next) != 1 || doc.Next[0].By != "user" ||
+		doc.Next[0].Command == nil || *doc.Next[0].Command != chmod {
+		t.Fatalf("next must carry the by:user chmod entry (SPEC §5.1): %s", stdout)
+	}
 }
 
 func TestEnvelopeWarningsGrantLoadFailure(t *testing.T) {
