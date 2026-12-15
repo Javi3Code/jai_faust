@@ -186,6 +186,7 @@ func envelopeCodes() map[string]string {
 		"not_found":              "The addressed object does not exist; exit 3.",
 		"external_failure":       "An invoked tool failed or timed out; exit 4. Retryable only while the failure is transient.",
 		"capability_not_granted": "The operation requires a capability the machine has not granted; exit 5. Never retryable without a grant.",
+		"guard_suite_mismatch":   "A case of the committed guard policy suite (faust-guard-suite.json) disagreed with its expectation (T9): `faust guard --suite` exits 4 and the message names the count of disagreeing cases — a failing check, not a config error. Never retryable; fix the rule that changed or the expectation the case documented.",
 		"grant_expired":          "A grant exists but its expires_at is in the past (T8/S7): exit 5, naming the capability and the expiry. Expiry is a static check at consumption time — no daemon, no reaper. Never retryable; a human must re-grant.",
 		"diff_violations":        "A changed path in the working-tree diff matched deny_paths, a boundaries.deny_classes class, a boundaries.protected_paths entry, or introduced/modified a lifecycle script key in a changed package.json/deno.json: `faust diff check` exits 5 with every violation row carrying the rule/reason pair and the exact manifest field. Advisory only; the real boundary is the grant (L9, invariant 6).",
 		"internal":               "An unexpected faust defect; report it.",

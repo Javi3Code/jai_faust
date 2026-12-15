@@ -624,3 +624,81 @@ func TestSchemaServesGuardUnreadableInput(t *testing.T) {
 		t.Fatalf("guard_unreadable_input missing from the served error-code registry: %v", violations)
 	}
 }
+
+// Every error.code the binary can emit is a string literal on an
+// EnvelopeError composite literal in non-test source, so the served registry
+// must carry every one of them: `faust schema --json` claims to serve "the
+// stable error-code registry", and a code the binary emits but the registry
+// omits is a lying contract.
+func TestSchemaServesEveryEmittedEnvelopeCode(t *testing.T) {
+	emitted := emittedEnvelopeCodes(t)
+	for _, must := range []string{"config_invalid", "not_found", "guard_suite_mismatch"} {
+		if !emitted[must] {
+			t.Fatalf("source scan did not see %q emitted as error.code; the scan would be vacuous: %v", must, emitted)
+		}
+	}
+	_, envMap := schemaEnvelope(t)
+	data, _ := envMap["data"].(map[string]any)
+	errCodes, _ := data["error_codes"].(map[string]any)
+	envelope, _ := errCodes["envelope"].(map[string]any)
+	violations, _ := errCodes["violations"].(map[string]any)
+	codes := make([]string, 0, len(emitted))
+	for code := range emitted {
+		codes = append(codes, code)
+	}
+	sort.Strings(codes)
+	for _, code := range codes {
+		_, inEnvelope := envelope[code].(string)
+		_, inViolations := violations[code].(string)
+		if !inEnvelope && !inViolations {
+			t.Errorf("error.code %q is emitted by the binary but the served error-code registry omits it", code)
+		}
+	}
+	// The envelope's own failure codes are documented in the envelope bucket:
+	// a code an envelope emits as error.code belongs alongside them.
+	for _, code := range []string{
+		"usage", "config_invalid", "not_found", "external_failure",
+		"capability_not_granted", "internal", "guard_suite_mismatch",
+	} {
+		if msg, ok := envelope[code].(string); !ok || msg == "" {
+			t.Errorf("envelope error code %q is missing from error_codes.envelope", code)
+		}
+	}
+}
+
+// emittedEnvelopeCodes collects the string literal assigned to
+// EnvelopeError.Code in every non-test Go file under internal/ and cmd/: each
+// one is an error.code the binary can emit.
+func emittedEnvelopeCodes(t *testing.T) map[string]bool {
+	t.Helper()
+	codeRe := regexp.MustCompile(`EnvelopeError\{[^}]*?Code:\s*"([a-z0-9_]+)"`)
+	out := map[string]bool{}
+	for _, root := range []string{"internal", "cmd"} {
+		err := filepath.WalkDir(filepath.Join("..", "..", root), func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if d.Name() == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+				return nil
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			for _, m := range codeRe.FindAllStringSubmatch(string(b), -1) {
+				out[m[1]] = true
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("scan %s: %v", root, err)
+		}
+	}
+	return out
+}
