@@ -278,9 +278,11 @@ the `boundaries.` prefix: `deny_commands[2]`, `deny_paths[0]`) and `reason`
 never a question); allow carries `ok: true` and an empty list. Exit 5 on
 deny, 0 on allow: no new exit code is introduced. Text mode prints one line
 per violation carrying rule, pattern, input and reason — never a dump. There is no `--force`
-and no flag-based escape: the only way to change the verdict is the committed
-manifest (revisable) or not declaring the boundary. The verdict is a function
-of the repository's own manifest only: `--manifest` naming a different
+and no flag-based escape: a boundary deny is revisable through the committed
+manifest (edit boundaries or do not declare the boundary); the `always_blocked`
+tier is hardcoded in code, so no manifest, grant or flag lifts it (invariant 13).
+The verdict is a function
+of the repository's own manifest and that code-hardcoded tier only: `--manifest` naming a different
 manifest than the one discovered from the working directory is exit 1 usage
 naming why (pointing `--manifest` at the same discovered file stays allowed);
 the other guard modes keep today's behavior, where `--manifest` still selects
@@ -873,8 +875,13 @@ member above is always present, in every command, success or failure.
 
 On failure `ok` is `false`, `data` is `null`, and `error` is
 `{"code": "...", "message": "...", "path": "...", "field": "...", "hint": "...",
-"retryable": <bool>, "details": {...}}` with absent members omitted. `code` is one
-of the exit-code names in 4.4 plus `internal`. `details` is an object of
+"retryable": <bool>, "details": {...}}` with absent members omitted. `code` is
+one of the exit-code names in 4.4 (`usage`, `config_invalid`, `not_found`,
+`external_failure`, `capability_not_granted`), `internal`, or one of the stable
+guard, diff and grant codes the `error_codes` registry serves in
+`faust schema --json` (`guard_violations`, `guard_unreadable_input`,
+`guard_suite_mismatch`, `diff_violations`, `grant_expired` — the `envelope` and
+`violations` buckets of that registry). `details` is an object of
 machine-readable facts whose place is not the sentence: today the exit-5 refusal
 of `baseline`, `check` and `delta` carries the full capability fingerprint in
 `error.details.fingerprint` and names the capability in `message` as
@@ -1001,6 +1008,13 @@ harness does read: `AGENTS.md`.
 
 Exit codes are part of the contract: they never change meaning within a major
 version, and a new code is never introduced inside 0-5.
+
+The stable non-exit `error.code` names — `guard_violations`,
+`guard_unreadable_input`, `guard_suite_mismatch`, `diff_violations`,
+`grant_expired` and `internal` — live in the `error_codes` registry that
+`faust schema --json` serves (`error_codes.envelope` and
+`error_codes.violations`); the registry, not this table, is the reference an
+agent reads.
 
 ### 4.5 Idempotency guarantee
 
@@ -1481,8 +1495,9 @@ failure mode, is in `MIGRATION.md`.
   refused fail-closed with a named rule, and only runtime glob-built paths
   stay invisible — and it never wraps, spawns or kills the
   process — it serves the verdict and the harness decides. It stays advisory in
-  git/CI like every other guard surface, and it has no flag-based escape: only
-  the committed manifest changes the verdict.
+  git/CI like every other guard surface, and it has no flag-based escape: a
+  boundary deny is revisable through the committed manifest, and the
+  `always_blocked` tier is hardcoded in code — no manifest, grant or flag lifts it.
 
 ---
 

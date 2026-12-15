@@ -233,9 +233,11 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 // manifest always produce the same verdict. faust never wraps, spawns or
 // kills the process; the harness that wires the gate decides. Exit 5 on
 // deny, 0 on allow (no new exit code, invariant 2). There is no --force and
-// no flag-based escape (S53): the only way to change the verdict is the
+// no flag-based escape (S53): a boundary deny is revisable only through the
 // committed manifest — and runGuard has already rejected a --manifest that
-// is not the manifest discovered from the working directory. A command line
+// is not the manifest discovered from the working directory — while the
+// always-blocked tier is hardcoded in code and no manifest, grant or flag
+// lifts it (invariant 13). A command line
 // the reader cannot read never fails open: the verdict fails closed with
 // decision deny and exit 5 under error code guard_unreadable_input.
 func runGuardPreTool(f flags, prog string, manifestPath string, boundaries *manifest.Boundaries, stdout, stderr io.Writer) int {
@@ -386,7 +388,8 @@ func writePreToolVerdict(f flags, data preToolData, stdout io.Writer) {
 				By:      "user",
 				Command: nil,
 				Description: "the verdict is served, never enforced by faust: the harness decides; " +
-					"the only way to change it is the committed manifest (edit boundaries or do not declare the boundary)",
+					"a boundary deny is revisable through the committed manifest (edit boundaries or do not declare the boundary); " +
+					"an always_blocked tier command is hardcoded in code: no manifest, grant or flag lifts it",
 			}}
 		}
 		writeJSON(stdout, env)

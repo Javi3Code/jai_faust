@@ -506,7 +506,7 @@ func PreToolLimits() []string {
 		"wrapper prefixes are unwrapped one level and judged (env, env VAR=x, nice, time, exec, command, and one level of a carrier from the table — sh -c/bash -lc, zsh -c/dash -c/ksh -c/fish -c, python3 -c, node -e); a carrier nested beyond that one-level bound is refused with a named rule (unjudgeable_nested_carrier) — fail-closed, never allowed; an interpreter outside the table (e.g. ruby -e) is not unwrapped: it is judged as written, so a command hidden behind it is invisible (a declared miss); sudo and xargs are refused with a named rule; but reordered flags remain invisible: git --no-pager push --force does not match a `git push --force` entry",
 		"command lines the reader cannot read (over the 1 MiB limit or a read error) fail closed: the verdict is decision deny and exit 5 — unknown never looks clean",
 		"faust serves the verdict only: it never wraps, spawns or kills the process — the harness that wires the gate decides",
-		"no flag-based escape: only the committed manifest (or not declaring the boundary) changes the verdict",
+		"no flag-based escape: a boundary deny is revisable through the committed manifest (or not declaring the boundary); an always_blocked tier command is hardcoded in code and no manifest, grant or flag lifts it",
 	}
 }
 

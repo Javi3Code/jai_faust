@@ -1909,3 +1909,217 @@ func TestGuardPreToolEscapedSpaceNotEscapedQuote(t *testing.T) {
 		t.Fatalf("pre-tool benign escaped space exit = %d, want 0: stdout %q", r.exit, r.stdout)
 	}
 }
+
+// ---- iteration 2 (S1-S3): the verdict tells the truth about the tier ------
+//
+// The deny envelope's next[0].description and the escape entry of
+// data.limits said the committed manifest is the ONLY way the verdict
+// changes — a lie for the always-blocked tier, which is hardcoded in code
+// and lifted by no manifest, no grant and no flag (invariant 13). The
+// goldens below pin the exact truthful strings on a tier deny, a boundary
+// deny and an allow, and prove the verdict still executes and writes
+// nothing. Field names, types and the Next entry shape do not move, and
+// data.limits stays the same array of strings with the same entry count.
+
+const (
+	preToolDenyNextDescription = "the verdict is served, never enforced by faust: the harness decides; " +
+		"a boundary deny is revisable through the committed manifest (edit boundaries or do not declare the boundary); " +
+		"an always_blocked tier command is hardcoded in code: no manifest, grant or flag lifts it"
+	preToolEscapeLimit = "no flag-based escape: a boundary deny is revisable through the committed manifest " +
+		"(or not declaring the boundary); an always_blocked tier command is hardcoded in code and no manifest, grant or flag lifts it"
+	preToolLimitsCount = 11
+)
+
+func TestGuardPreToolDenyNextDescriptionTruthful(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	cases := []struct {
+		name    string
+		cmdline string
+		rule    string
+	}{
+		// TIER deny: the always-blocked tier fires before the boundaries.
+		{name: "tier", cmdline: "git push --force origin main", rule: "always_blocked"},
+		// BOUNDARY deny: a manifest deny_commands entry.
+		{name: "boundary", cmdline: "kubectl apply -f deploy.yaml", rule: "deny_commands[1]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := snapshot(t, repo)
+
+			r := runPreTool(t, bin, repo, env, tc.cmdline, "--json")
+			if r.exit != 5 {
+				t.Fatalf("exit = %d, want 5 (stdout: %q)", r.exit, r.stdout)
+			}
+			if r.stderr != "" {
+				t.Fatalf("stderr = %q, want empty", r.stderr)
+			}
+			doc := preToolJSON(t, r)
+			if doc["schema"] != "faust/v1" || doc["command"] != "guard" {
+				t.Fatalf("envelope wrong: %v", doc)
+			}
+			if doc["ok"] != false {
+				t.Fatalf("ok = %v on deny, want false", doc["ok"])
+			}
+			errObj, _ := doc["error"].(map[string]any)
+			if errObj == nil || errObj["code"] != "guard_violations" {
+				t.Fatalf("error.code wrong: %v", doc["error"])
+			}
+			meta, _ := doc["meta"].(map[string]any)
+			if meta["exit_code"] != float64(5) {
+				t.Fatalf("meta.exit_code = %v, want 5", meta["exit_code"])
+			}
+			// The violation is the one this case is about (the golden is
+			// not accidentally proving the wrong verdict path).
+			data, _ := doc["data"].(map[string]any)
+			vs, _ := data["violations"].([]any)
+			if len(vs) != 1 {
+				t.Fatalf("expected 1 violation, got %d: %v", len(vs), vs)
+			}
+			v, _ := vs[0].(map[string]any)
+			if v["rule"] != tc.rule {
+				t.Fatalf("violation rule = %v, want %s", v["rule"], tc.rule)
+			}
+			// next[0] keeps its exact shape and carries the truthful text.
+			next, ok := doc["next"].([]any)
+			if !ok || len(next) != 1 {
+				t.Fatalf("next must carry exactly one entry: %v", doc["next"])
+			}
+			n0, _ := next[0].(map[string]any)
+			if n0["by"] != "user" {
+				t.Fatalf("next[0].by = %v, want user", n0["by"])
+			}
+			if n0["command"] != nil {
+				t.Fatalf("next[0].command = %v, want null", n0["command"])
+			}
+			got, _ := n0["description"].(string)
+			if got != preToolDenyNextDescription {
+				t.Fatalf("next[0].description = %q, want %q", got, preToolDenyNextDescription)
+			}
+			// The false claim of the old text is gone, and the truthful
+			// facts are present in the exact golden above (served never
+			// enforced, manifest revisable, tier hardcoded and unliftable).
+			if strings.Contains(r.stdout, "the only way to change it is the committed manifest") {
+				t.Fatalf("verdict stdout still claims the manifest is the only way to change the verdict: %s", r.stdout)
+			}
+			// Nothing executed, nothing written.
+			after := snapshot(t, repo)
+			if len(after) != len(before) {
+				t.Fatalf("pre-tool wrote files: before %d, after %d", len(before), len(after))
+			}
+			for k, val := range before {
+				if after[k] != val {
+					t.Fatalf("pre-tool changed %q", k)
+				}
+			}
+		})
+	}
+}
+
+func TestGuardPreToolEscapeLimitTruthful(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	cases := []struct {
+		name       string
+		cmdline    string
+		wantExit   int
+		wantDeci   string
+		wantErrC   string
+		wantViolat int
+	}{
+		{name: "allow", cmdline: "go build ./...", wantExit: 0, wantDeci: "allow", wantViolat: 0},
+		{name: "boundary deny", cmdline: "kubectl apply -f deploy.yaml", wantExit: 5, wantDeci: "deny", wantErrC: "guard_violations", wantViolat: 1},
+		{name: "tier deny", cmdline: "git push --force origin main", wantExit: 5, wantDeci: "deny", wantErrC: "guard_violations", wantViolat: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := snapshot(t, repo)
+
+			r := runPreTool(t, bin, repo, env, tc.cmdline, "--json")
+			if r.exit != tc.wantExit {
+				t.Fatalf("exit = %d, want %d (stdout: %q)", r.exit, tc.wantExit, r.stdout)
+			}
+			if r.stderr != "" {
+				t.Fatalf("stderr = %q, want empty", r.stderr)
+			}
+			doc := preToolJSON(t, r)
+			if doc["schema"] != "faust/v1" || doc["command"] != "guard" {
+				t.Fatalf("envelope wrong: %v", doc)
+			}
+			data, _ := doc["data"].(map[string]any)
+			if data == nil || data["decision"] != tc.wantDeci {
+				t.Fatalf("data = %v, want decision %s", doc["data"], tc.wantDeci)
+			}
+			if tc.wantErrC != "" {
+				errObj, _ := doc["error"].(map[string]any)
+				if errObj == nil || errObj["code"] != tc.wantErrC {
+					t.Fatalf("error.code wrong: %v", doc["error"])
+				}
+			} else if doc["error"] != nil {
+				t.Fatalf("error must be absent on allow: %v", doc["error"])
+			}
+			vs, _ := data["violations"].([]any)
+			if len(vs) != tc.wantViolat {
+				t.Fatalf("expected %d violation(s), got %d: %v", tc.wantViolat, len(vs), vs)
+			}
+			// data.limits stays an array of non-empty strings of the same
+			// length (no additive field, no removal); the last entry pins
+			// the escape fact exactly.
+			limits, ok := data["limits"].([]any)
+			if !ok {
+				t.Fatalf("data.limits must be an array: %v", data["limits"])
+			}
+			if len(limits) != preToolLimitsCount {
+				t.Fatalf("data.limits entry count = %d, want %d (no additive entry, no removal)", len(limits), preToolLimitsCount)
+			}
+			for i, l := range limits {
+				s, ok := l.(string)
+				if !ok || s == "" {
+					t.Fatalf("data.limits[%d] must be a non-empty string: %v", i, l)
+				}
+			}
+			last, _ := limits[preToolLimitsCount-1].(string)
+			if last != preToolEscapeLimit {
+				t.Fatalf("data.limits[%d] = %q, want %q", preToolLimitsCount-1, last, preToolEscapeLimit)
+			}
+			if strings.Contains(r.stdout, "only the committed manifest (or not declaring the boundary) changes the verdict") {
+				t.Fatalf("verdict stdout still carries the false escape limit: %s", r.stdout)
+			}
+			// Nothing executed, nothing written.
+			after := snapshot(t, repo)
+			if len(after) != len(before) {
+				t.Fatalf("pre-tool wrote files: before %d, after %d", len(before), len(after))
+			}
+			for k, val := range before {
+				if after[k] != val {
+					t.Fatalf("pre-tool changed %q", k)
+				}
+			}
+		})
+	}
+
+	// The unreadable-input verdict (fail-closed deny, exit 5) carries the
+	// same limits, so it carries the truthful escape entry too.
+	huge := strings.Repeat("a", (1<<20)+1)
+	r := runPreTool(t, bin, repo, env, huge, "--json")
+	if r.exit != 5 {
+		t.Fatalf("unreadable exit = %d, want 5 (stdout: %q)", r.exit, r.stdout)
+	}
+	if r.stderr != "" {
+		t.Fatalf("unreadable stderr = %q, want empty", r.stderr)
+	}
+	doc := preToolJSON(t, r)
+	data, _ := doc["data"].(map[string]any)
+	limits, _ := data["limits"].([]any)
+	if len(limits) != preToolLimitsCount {
+		t.Fatalf("unreadable data.limits entry count = %d, want %d", len(limits), preToolLimitsCount)
+	}
+	last, _ := limits[preToolLimitsCount-1].(string)
+	if last != preToolEscapeLimit {
+		t.Fatalf("unreadable data.limits[%d] = %q, want %q", preToolLimitsCount-1, last, preToolEscapeLimit)
+	}
+}
