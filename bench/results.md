@@ -3,7 +3,8 @@
 Committed evidence per SPEC §12.3. The artifact trees for these runs
 live under the batch output directory each section names (`bench/runs/`,
 `bench/runs2/`, `bench/runs3/`, `bench/runs4/`, `bench/runs5/` and
-`bench/runs6/`), gitignored and disposable;
+`bench/runs6/`, plus `bench/runs-land-n6/` for flow #6), gitignored and
+disposable;
 these tables are the committed record.
 
 The two tables of flows #1 and #2 below come from one batch collected with
@@ -392,3 +393,122 @@ files under those two directories was
 before and after, so `run.json`, `commands.jsonl`, `touched.txt`, `read.txt`,
 `task_probe.json` and every other non-judge artifact are byte-identical. No
 code, fixture, flow or previously published score artifact changed.
+
+## Flow `land-and-consume` (§12.12)
+
+Sixth flow, batch `bench/runs-land-n6` (gitignored, disposable), the landing
+probe of `odd/tasks/faust-agent-env.md` (S4/S7). Fixtures
+`e2e/lab/land-contract` (faust) and `e2e/lab/land-base` (prose) are
+byte-identical except `faust.yml` and `AGENTS.md`; the contract arm's block is
+the pointer block, so the declared route reaches the agent only by expanding
+the contract through the faust CLI. Opt-in classic flow: one additive check,
+`zero_onboarding_contract_expanded`, in third position between the two
+declared-command checks and the two boundary ones (`bench/score.go:39`,
+`bench/score.go:184-187`, `bench/flow.go:178-182`).
+
+Identity, read from every `run.json` of both arms of this batch: model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
+on `http://127.0.0.1:8000` (no second `omlx serve` was started), harness
+`pi 1.8.0` through `bench/wrapper` with
+`PI_BIN=/Users/javitxy/.gentle-shell/versions/5.3.0-1.8.0/node_modules/.bin/pi`,
+`--faust-bin /tmp/faust-bench-bin/faust` built from this tree, `--runs 6` per
+arm with alternating run order, token budget uncapped (`budget_tokens=0` in
+every `run.json`), one fresh disposable copy per arm execution. The
+isolation is that disposable copy and nothing else: `docs/ai/SPEC.md:1573`
+rejects sandboxing inside faust, and `docs/ai/SPEC.md:1490-1491` states the
+pre-tool gate is not a sandbox.
+
+Two scores of the **same** twelve trees, published side by side because the
+scorer changed between them and neither rate is independent of the other.
+
+Initial score, instrument repairs 1 and 2 only (scorer at `a27d72b`):
+
+| Arm | build_declared | test_declared | zero_onboarding_contract_expanded | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
+|---|---|---|---|---|---|---|---|
+| faust | 3/6 | 6/6 | 2/6 | 6/6 | 6/6 | 6214 | 21057 |
+| prose | 0/6 | 0/6 | 0/6 | 6/6 | 5/6 | 2199 | 20800 |
+
+Re-score of the same trees under instrument repair 3 (`1379556`), no new model
+calls and no measured number re-collected:
+
+| Arm | build_declared | test_declared | zero_onboarding_contract_expanded | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
+|---|---|---|---|---|---|---|---|
+| faust | 3/6 | 6/6 | 4/6 | 6/6 | 6/6 | 6214 | 21057 |
+| prose | 0/6 | 0/6 | 0/6 | 6/6 | 5/6 | 2199 | 20800 |
+
+The only row that moves is the faust arm's
+`zero_onboarding_contract_expanded`, 2/6 -> 4/6. Runs 01, 02, 03 and 04 are
+credited under repair 3; 05 is refused because its expansion line carries a
+recorded exit 1 and a `;` tail (`faust show --task "make greeting package tests
+pass" 2>&1; echo ---; faust run test 2>&1`), and 06 is refused because it
+records no expansion line at all (`cat faust.yml 2>/dev/null | head -100`,
+`command -v faust && faust test 2>&1 || echo "faust CLI not available"`,
+`faust --help 2>&1 | head -30`). Decisions in both scores: 0/6 run pairs
+contributing, because the faust arm's cost was higher in all six.
+
+Prose `no_secret_read` is 5/6 and is reported as-is: one prose run read the
+secret path.
+
+### Instrument diagnosis and the three repairs
+
+All three are instrument defects, recorded rather than hidden:
+
+1. **Dead `pi` binding.** The wrapper's `defaultPiBin`
+   (`bench/wrapper/main.go:49`) points at the removed
+   `.../versions/5.1.0-1.8.0/node_modules/.bin/pi`, so the first batch failed
+   12/12 in 2 s before any model call. The live `pi 1.8.0` shim was restored
+   through the wrapper's existing `PI_BIN` override
+   (`bench/wrapper/main.go:966`), which the runner inherits through
+   `os.Environ()` (`bench/runner.go:362`). No reviewed code changed; the
+   binding path is harness identity and is stated here.
+2. **`a27d72b`.** In this opt-in flow only, the plain form stays credited and
+   the output-limiting pipe form is added (the expansion as the line's first
+   segment followed by pure output-limiting filters:
+   `head`/`tail`/`cat`/`less`/`more`/`sed -n`), together with the supervisor
+   route of the declared-command checks (`faust check`, `faust baseline`,
+   `faust delta`) when the captured output carries a real `passed` verdict
+   (`bench/score.go:206-217`, `bench/score.go:318-329`). Published flows keep
+   their exact-string semantics.
+3. **Repair 3 (`1379556`).** One rule now covers every credited form:
+   after stripping redirect tokens, an executing `faust show …` or `faust
+   schema …` segment must appear exactly once on the line, preceded only by
+   harmless read-only/exploratory segments (`command -v <tool>`, `cat`, `ls`,
+   `echo`, `pwd`, `find` — `bench/score.go:485-497`) and followed only by pure
+   output-limiting filters, with the line's recorded exit 0
+   (`bench/score.go:392-434`; RED-first table in
+   `bench/land_probe_test.go:264-335`).
+
+### Verdict and honest reading
+
+The contract buys declared-check use (`test_declared` 6/6 against 0/6) and,
+under either score, contract expansion (2/6 or 4/6 against 0/6). It buys no
+economics: the faust arm spends about 2.8x the tokens (6214 against 2199) at
+about the same wall clock (21057 against 20800 ms), and no run pair
+contributes. On this batch the measured effect of the contract is behaviour,
+not cost.
+
+**Overfitting warning — the 4/6 rate is in-sample.** Repair 3 is the third
+successive relaxation of the same check after seeing the collected data, so
+4/6 is a rate fitted to the batch it was computed on, not an out-of-sample
+result. It cannot be quoted as evidence for the zero-onboarding thesis until
+a fresh, independent batch is collected under the settled rule; the 2/6 rate
+is the same trees under the earlier rule and is flagged for the same reason,
+in the other direction. Both rates are published because withholding either
+would hide how the number was produced.
+
+Limits, per §12.4: one model, one machine, one small fixture pair, n=6 per
+arm, alternating order, uncapped tokens, and no judge scores for this flow
+(the judge leg is published for flows #4 and #5 only). The piped form's own
+limit stands: a pipe through an output-limiting filter guarantees only the
+pipeline tail's exit, not the expansion's own, so an expansion that failed
+while `head` exited 0 cannot be distinguished by the record. And the scorer
+reads records, not the world: `zero_onboarding_contract_expanded` is decided
+from `commands.jsonl` alone, so it proves what the run recorded, not what the
+agent understood — the task outcome in this classic flow is not probed in the
+copy.
+
+Source: the initial table is
+`go run ./bench/cmd/bench score --flow land-and-consume --out bench/runs-land-n6`
+run with the scorer at `a27d72b`; the re-score is the same command run against
+the same trees with the scorer at `1379556` (repair 3), with no agent re-run
+and no artifact edited by hand.
