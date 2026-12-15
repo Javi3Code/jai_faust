@@ -182,7 +182,8 @@ func grantNotGrantedError(f flags, cmd, capID string, stdout io.Writer) int {
 			Schema: "faust/v1", Command: cmd, OK: false,
 			Error: &EnvelopeError{Code: "capability_not_granted", Message: "ungranted capability: " + capID, Retryable: false},
 			Warnings: []string{},
-			Meta:  Meta{ExitCode: 5}, Next: []NextEntry{{By: "user", Command: strPtr("faust grant --allow " + capID), Description: "grant the capability"}},
+			// S28.1: ask-the-human entry — capability named, no runnable command.
+			Meta:  Meta{ExitCode: 5}, Next: []NextEntry{{By: "user", Command: nil, Description: "a human has to grant " + capID + " on this machine"}},
 		})
 	} else {
 		fmt.Fprintf(stdout, "%s: capability not granted: %s\n", cmd, capID)

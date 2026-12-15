@@ -873,7 +873,13 @@ member above is always present, in every command, success or failure.
   contradicting its own message. Neither the error code nor the exit code moves
   with the flag.
 
-On failure `ok` is `false`, `data` is `null`, and `error` is
+On failure `ok` is always `false`; `data` is `null` except on the documented
+failure paths that carry the verdict in `data` — `guard` pre-tool (the
+deny/unreadable verdict: `decision`, `stage`, `violations`, `limits`),
+`guard --suite` (the per-case rows, including the `violations` of a failing
+case, as documented in the `--json` section above), `diff check` violations
+(the changed paths and violations), and a `suite check --require-grants`
+refusal (manifest and lock paths, checked counts) — and `error` is
 `{"code": "...", "message": "...", "path": "...", "field": "...", "hint": "...",
 "retryable": <bool>, "details": {...}}` with absent members omitted. `code` is
 one of the exit-code names in 4.4 (`usage`, `config_invalid`, `not_found`,
@@ -887,7 +893,8 @@ of `baseline`, `check` and `delta` carries the full capability fingerprint in
 `error.details.fingerprint` and names the capability in `message` as
 `type/name` (S27.3), so a human reads a name and a machine compares a hash. A
 failing command still writes exactly one JSON
-document to stdout — `ok: false`, `data: null`, the `error` object with a stable
+document to stdout — `ok: false`, `data` null except on the verdict-carrying
+failure paths named above, the `error` object with a stable
 `code`, and `meta.exit_code` — and nothing else reaches stdout: no banners, no
 progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 

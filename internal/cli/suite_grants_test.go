@@ -11,9 +11,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+// grantAllRe matches the literal `faust grant --all` at a word boundary, so
+// it does not fire on `faust grant --allow <cap>` (S28.1: a refusal never
+// names --all).
+var grantAllRe = regexp.MustCompile(`grant --all(\s|"|$)`)
 
 const suiteGrantsManifest = `version: 1
 name: gated
@@ -98,5 +104,53 @@ func TestSuiteCheckMissingGrantsFileExit5(t *testing.T) {
 	}
 	if doc.Error.Code != "capability_not_granted" || !strings.Contains(doc.Error.Message, "services/api") {
 		t.Fatalf("want capability_not_granted naming services/api: %s", stdout)
+	}
+}
+
+// TestSuiteCheckRequireGrantsRefusalNextCarriesNoCommand pins S28.1 for the
+// `suite check --require-grants` refusal: the JSON next[] asks the human with
+// by:"user", command:null and the capability named in description — never a
+// runnable grant command, never `faust grant --all`.
+func TestSuiteCheckRequireGrantsRefusalNextCarriesNoCommand(t *testing.T) {
+	repo, _, _ := suiteGrantsEnv(t)
+
+	code, stdout := runCLI(t, "suite", "check", "--require-grants", "--json",
+		"--manifest", filepath.Join(repo, "faust.yml"))
+	if code != 5 {
+		t.Fatalf("exit=%d want 5 (SPEC §5.4)\n%s", code, stdout)
+	}
+	if grantAllRe.MatchString(stdout) {
+		t.Fatalf("refusal names `faust grant --all`: %s", stdout)
+	}
+	if strings.Contains(stdout, "faust grant --allow") {
+		t.Fatalf("refusal JSON carries a runnable grant command: %s", stdout)
+	}
+	var doc struct {
+		Next []struct {
+			By          string  `json:"by"`
+			Command     *string `json:"command"`
+			Description string  `json:"description"`
+		} `json:"next"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("stdout is not one JSON document: %v\n%s", err, stdout)
+	}
+	if len(doc.Next) == 0 {
+		t.Fatalf("refusal carries no next[] entry asking the human: %s", stdout)
+	}
+	named := false
+	for _, e := range doc.Next {
+		if e.By != "user" {
+			t.Fatalf("next entry by = %q, want user (a grant is a human decision)", e.By)
+		}
+		if e.Command != nil {
+			t.Fatalf("next entry carries runnable command %q; S28.1 forbids a refusal handing the agent a grant", *e.Command)
+		}
+		if strings.Contains(e.Description, "services/api") {
+			named = true
+		}
+	}
+	if !named {
+		t.Fatalf("next[] does not name the ungranted capability in description: %v", doc.Next)
 	}
 }

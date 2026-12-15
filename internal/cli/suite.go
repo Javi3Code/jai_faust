@@ -484,10 +484,12 @@ func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
 
 	if len(missing) > 0 {
 		msg := fmt.Sprintf("ungranted capability(s): %s", strings.Join(missing, ", "))
+		// S28.1: ask-the-human entry — capability named, no runnable command;
+		// a refusal must not hand the agent a grant it was just refused.
 		next := make([]NextEntry, 0, len(missing))
 		for _, id := range missing {
-			next = append(next, NextEntry{By: "user", Command: strPtr("faust grant --allow " + id),
-				Description: "grant " + id + " and nothing else"})
+			next = append(next, NextEntry{By: "user", Command: nil,
+				Description: "a human has to grant " + id + " on this machine before `faust suite check --require-grants` can pass"})
 		}
 		if f.JSON {
 			writeJSON(stdout, Envelope{

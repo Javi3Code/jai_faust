@@ -220,6 +220,49 @@ func TestEnvelopeWarningsMcpNotGranted(t *testing.T) {
 	assertEnvelopeWarnings(t, "mcp capability not granted", stdout.String())
 }
 
+// TestMcpNotGrantedRefusalNextCarriesNoCommand pins S28.1 for the JSON branch
+// of grantNotGrantedError (reachable by direct call; dead through the CLI):
+// next[] asks the human with by:"user", command:null and the capability named
+// in description — never a runnable grant command, never `faust grant --all`.
+func TestMcpNotGrantedRefusalNextCarriesNoCommand(t *testing.T) {
+	hermeticCLI(t)
+	var stdout strings.Builder
+	code := grantNotGrantedError(flags{JSON: true}, "mcp --serve", "mcp/demo", &stdout)
+	if code != 5 {
+		t.Fatalf("exit code = %d, want 5\nstdout:\n%s", code, stdout.String())
+	}
+	out := stdout.String()
+	if grantAllRe.MatchString(out) {
+		t.Fatalf("refusal names `faust grant --all`: %s", out)
+	}
+	if strings.Contains(out, "faust grant --allow") {
+		t.Fatalf("refusal JSON carries a runnable grant command: %s", out)
+	}
+	var doc struct {
+		Next []struct {
+			By          string  `json:"by"`
+			Command     *string `json:"command"`
+			Description string  `json:"description"`
+		} `json:"next"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("stdout is not one JSON document: %v\n%s", err, out)
+	}
+	if len(doc.Next) != 1 {
+		t.Fatalf("want exactly one next[] entry, got %d: %s", len(doc.Next), out)
+	}
+	e := doc.Next[0]
+	if e.By != "user" {
+		t.Fatalf("next entry by = %q, want user (a grant is a human decision)", e.By)
+	}
+	if e.Command != nil {
+		t.Fatalf("next entry carries runnable command %q; S28.1 forbids a refusal handing the agent a grant", *e.Command)
+	}
+	if !strings.Contains(e.Description, "mcp/demo") {
+		t.Fatalf("next[] does not name the ungranted capability in description: %q", e.Description)
+	}
+}
+
 func TestEnvelopeWarningsMcpServeGrantsModeFailure(t *testing.T) {
 	grantsPath := hermeticCLI(t)
 	repo := envelopeFixtureRepo(t, envelopeTestManifest)
