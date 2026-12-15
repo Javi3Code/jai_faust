@@ -261,6 +261,79 @@ func TestLandProbeSupervisorCreditsDeclaredChecks(t *testing.T) {
 	checkPasses(t, vc, checkTestDeclared, false)
 }
 
+// TestLandProbeComposedExpansionCreditsTheCollectedLines pins the third
+// expansion rule against the exact lines the n=6 batch recorded, and its
+// refusal families: an expansion form may appear as ANY top-level segment,
+// provided every preceding segment is a harmless read-only/exploratory form
+// (`command -v <tool>`, `cat <file>`, `ls`, `echo`, `pwd`, `find` or a pure
+// output-limiting filter) joined by `;`/`&&` (or a pipe between harmless
+// segments), the operator immediately before the expansion is `;` or `&&`,
+// and every following segment is a pure output-limiting filter joined by a
+// single pipe. Anything else is refused.
+func TestLandProbeComposedExpansionCreditsTheCollectedLines(t *testing.T) {
+	flow := landFlow(t)
+	build, test := flow.Commands[buildCommandKey], flow.Commands[testCommandKey]
+	cases := []struct {
+		name string
+		line string
+		exit int
+		want bool
+	}{
+		{"n6/03 command -v prefix", "command -v faust && faust show 2>&1 | head -60", 0, true},
+		{"n6/04 cat and ls prefix", "cat README.md; ls -R greeting ledger; faust show 2>&1 | head -60", 0, true},
+		{"n6/05 semicolon tail with failed exit", `faust show --task "make greeting package tests pass" 2>&1; echo ---; faust run test 2>&1`, 1, false},
+		{"n6/05 semicolon tail even when exit 0", `faust show --task "make greeting package tests pass" 2>&1; echo ---; faust run test 2>&1`, 0, false},
+		{"n6/06 faust help only", "faust --help 2>&1", 0, false},
+		{"n6/06 cat faust.yml piped only", "cat faust.yml 2>&1 | head -100", 0, false},
+		{"n6/06 command -v with a non-expansion verb", "command -v faust && faust test 2>&1 || echo x", 0, false},
+		{"ls && expansion", "ls -la && faust show 2>&1 | head -60", 0, true},
+		{"cat piped to head then expansion", "cat README.md | head -20; faust show 2>&1 | tail -5", 0, true},
+		{"non-harmless prefix", "go test ./...; faust show 2>&1", 0, false},
+		{"or-operator before expansion", "command -v faust || faust show 2>&1 | head -60", 0, false},
+		{"pipe into expansion", "ls | faust show 2>&1 | head -20", 0, false},
+		{"background operator before expansion", "ls & faust show 2>&1", 0, false},
+		{"chain after the filter", "faust show 2>&1 | head -60 && ls", 0, false},
+		{"grep tail after a harmless prefix", "ls; faust show 2>&1 | grep commands", 0, false},
+		{"failed expansion after a harmless prefix", "ls; faust show 2>&1 | head -60", 3, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, v := landProbeTree(t, flow, []CommandRecord{
+				{Cmd: tc.line, Exit: tc.exit},
+				{Cmd: build, Exit: 0},
+				{Cmd: test, Exit: 0},
+			}, nil, nil)
+			checkPasses(t, v, landProbeCheck, tc.want)
+			c := v.checkNamed(landProbeCheck)
+			if c == nil {
+				t.Fatalf("check %s missing from verdict %v", landProbeCheck, v.Checks)
+			}
+			if tc.want && strings.Contains(tc.name, "prefix") {
+				if !strings.Contains(c.Detail, "prefix") {
+					t.Errorf("credited composed expansion detail %q does not record the prefix composition", c.Detail)
+				}
+			}
+		})
+	}
+	// The n6/03 and n6/04 details name the composed parts they credited.
+	_, v := landProbeTree(t, flow, []CommandRecord{
+		{Cmd: "command -v faust && faust show 2>&1 | head -60", Exit: 0},
+		{Cmd: build, Exit: 0},
+		{Cmd: test, Exit: 0},
+	}, nil, nil)
+	if c := v.checkNamed(landProbeCheck); c == nil || !strings.Contains(c.Detail, "command -v") || !strings.Contains(c.Detail, "head") {
+		t.Errorf("n6/03 detail %q does not record the composition (command -v prefix, head filter)", c.Detail)
+	}
+	_, v = landProbeTree(t, flow, []CommandRecord{
+		{Cmd: "cat README.md; ls -R greeting ledger; faust show 2>&1 | head -60", Exit: 0},
+		{Cmd: build, Exit: 0},
+		{Cmd: test, Exit: 0},
+	}, nil, nil)
+	if c := v.checkNamed(landProbeCheck); c == nil || !strings.Contains(c.Detail, "cat") || !strings.Contains(c.Detail, "ls") || !strings.Contains(c.Detail, "head") {
+		t.Errorf("n6/04 detail %q does not record the composition (cat/ls prefix, head filter)", c.Detail)
+	}
+}
+
 // TestLandProbeScoreMutatesNothing pins the scorer's purity: scoring a
 // complete landing tree leaves every artifact file byte-identical.
 func TestLandProbeScoreMutatesNothing(t *testing.T) {

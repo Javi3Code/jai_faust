@@ -504,39 +504,67 @@ position, between the declared-command checks and the boundary ones:
 
 `zero_onboarding_contract_expanded` credits **only** a run record whose
 `commands.jsonl` shows the agent expanded the contract through the faust
-CLI, in one of two forms, each with the recorded whole-line exit 0:
+CLI on a line whose recorded whole-line exit is 0. One rule covers every
+credited form: the redirect tokens of the line are stripped (`2>&1`,
+`>/dev/null`, `<in` — the shell scanner breaks `2>&1` at its `&`), the line
+is split on its top-level operators, and an executing `faust show …` or
+`faust schema …` segment (the pointer block's `faust show --task "<task>"`
+and `faust show`, `faust show --agents-md`, `faust show --json`,
+`faust schema --json`, …) must appear **exactly once** as a top-level
+segment, with:
 
-1. **plain form** — a recorded line whose **last** top-level segment is an
-executing `faust show …` (the pointer block's `faust show --task "<task>"`
-and `faust show`, or `faust show --agents-md`, `faust show --json`, …) or
-`faust schema …` (`faust schema --json`);
-2. **output-limiting pipe form** — the expansion is the line's **first**
-top-level segment and every following segment is a pure output-limiting
-filter joined by a single pipe `|`: `head`, `tail`, `cat`, `less`, `more`
-or `sed -n …`. The line's redirect tokens are stripped before the split
-(`2>&1`, `>/dev/null`, `<in`), because the shell scanner breaks `2>&1` at
-its `&`; the smoke run's credited line is exactly
-`faust show 2>&1 | head -100`. The detail records which form credited
-(`plain form` or `piped through an output-limiting filter`).
+- **every preceding segment** a harmless read-only/exploratory form:
+  `command -v <tool>`, `cat`, `ls`, `echo`, `pwd`, `find`, or a pure
+  output-limiting filter; the operator between two prefix segments may be
+  `;`, `&&` or `|`, and the operator immediately before the expansion must
+  be `;` or `&&` (never `|`, `||` or the background `&`);
+- **every following segment** a pure output-limiting filter joined by a
+  single pipe `|`: `head`, `tail`, `cat`, `less`, `more` or `sed -n …`.
+
+The plain form (`faust show`) and the output-limiting pipe form
+(`faust show 2>&1 | head -100`) are the zero-prefix cases of the same
+rule; the composed form is the collected batch's `command -v faust &&
+faust show 2>&1 | head -60` and `cat README.md; ls -R greeting ledger;
+faust show 2>&1 | head -60`. The detail records the credited composition
+honestly (`plain form: …`, or `composed line: … after read-only prefix
+[…], piped through output-limiting filter […]`), so a credit can be
+audited from the score table.
 
 Never a prose guess: reading `AGENTS.md` or `faust.yml` is *landing* and is
 carried in the detail as supporting evidence only; the verdict is decided
 by the recorded expansion alone. The rule follows the declared-command
 outcome rule and the attribution instrument's exit strictness (the same
-`shellSegments` scanner): fail-closed, stated as honest limits — a help
-line (`faust show --help` prints usage, never the contract), a glued token
-(`faust showcase`), a failed expansion (exit 3 in a copy that declares no
-contract, so the prose arm cannot collect the credit by accident), a
-`;`- or `&&`-chained tail (`faust show; echo done`, `faust show && head -5`)
-and a tail that is not a pure output-limiting filter (`faust show | grep …`,
-`faust show | wc -l`, a test command) are never credited. Honest limit: a
-pipe through a filter only guarantees the exit is the pipeline tail's, not
-the expansion's own; the failure mode it could hide is an expansion that
-failed while `head` exited 0, which the redirect/exit record cannot
-distinguish. The published flows keep their exact check tables, verdicts
-and aggregate text: the check is gated by the flow field, and a scored
-published tree that records a `faust show` line still renders no such
-check.
+`shellSegments` scanner): fail-closed, stated as honest limits — a line
+with recorded exit != 0, a help line (`faust show --help` prints usage,
+never the contract), a glued token (`faust showcase`), a failed expansion
+(exit 3 in a copy that declares no contract, so the prose arm cannot
+collect the credit by accident), any `;`- or `&&`-tail after the expansion
+(`faust show; echo done`, `faust show && head -5`), a tail that is not a
+pure output-limiting filter (`faust show | grep …`, `faust show | wc -l`,
+a test command), a `||`, `&`, pipe-in or non-harmless segment before the
+expansion (`command -v faust || faust show | head`, `go test ./...;
+faust show`) and a line with no expansion at all (`faust --help`, `cat
+faust.yml | head -100`) are never credited. The composition rule classifies
+segments by their leading words only: a harmless verb such as `cat` or
+`echo` that also carried a redirect is treated as harmless, and a pipe
+through a filter guarantees only the pipeline tail's exit, so an expansion
+that failed while `head` exited 0 cannot be distinguished by the record.
+The published flows keep their exact check tables, verdicts and aggregate
+text: the check is gated by the flow field, and a scored published tree
+that records a `faust show` line still renders no such check.
+
+**Overfitting warning — this is the third instrument repair of the same
+check in the same direction.** Repair 1 added the check; repair 2 credited
+the output-limiting pipe form and the supervisor route of the
+declared-command checks; repair 3 (this one) credited the read-only
+composition. Each repair was driven by observed runs that obeyed but were
+refused, which is the right direction, but three successive relaxations
+after seeing the data raise an overfitting risk: a rate measured after this
+repair is not an out-of-sample number for the relaxed rule. The composition
+rule is stated as a principle (segment classification, not a list of
+observed lines) and pinned by RED-first tests, but a fresh independent
+sample is needed before the zero-onboarding rate is quoted as evidence for
+the thesis.
 
 ### The supervisor route of the declared-command checks (opt-in)
 

@@ -335,71 +335,165 @@ func contractExpansionForm(seg string) (string, bool) {
 // strictness: the LAST recorded line that is an expansion line decides, and
 // pass requires that line to have exited 0, so the one exit code the
 // artifact records for the line is the expansion's own. An expansion line is
-// the plain form (the expansion is the line's last top-level segment) or the
-// output-limiting pipe form (the expansion is the FIRST segment and every
-// following segment is a pure output-limiting filter joined by a pipe, with
-// the redirect tail stripped: `faust show 2>&1 | head -100` — the form the
-// smoke run produced). Fail-closed consequences, stated because they bound
-// the check: a failed expansion (exit 3 in a copy that declares no contract),
-// help, a glued token, a `;`- or `&&`-chained tail, a tail that is not a pure
-// output-limiting filter (`grep`, `wc`, `echo`, a test command) and a read of
-// AGENTS.md or faust.yml alone are never credited. read.txt is supporting
-// detail only (a read is landing, never expansion) and never decides.
+// a composed line (see expansionLineForm): an executing `faust show …` or
+// `faust schema …` segment after harmless read-only segments and/or piped
+// through pure output-limiting filters — the plain form, the output-limiting
+// pipe form (`faust show 2>&1 | head -100`) and the read-only composition
+// (`command -v faust && faust show 2>&1 | head -60`) are all the same rule.
+// Fail-closed consequences, stated because they bound the check: a failed
+// expansion (exit 3 in a copy that declares no contract), help, a glued
+// token, any `;`/`&&` tail after the expansion, a tail that is not a pure
+// output-limiting filter (`grep`, `wc`, `echo`, a test command), a `||`/`&` or
+// a non-harmless segment before the expansion and a read of AGENTS.md or
+// faust.yml alone are never credited. read.txt is supporting detail only (a
+// read is landing, never expansion) and never decides.
 func zeroOnboardingCheck(artifacts RunArtifacts) CheckResult {
 	last := -1
-	verb := ""
 	form := ""
 	for i, c := range artifacts.Commands {
-		v, f, ok := expansionLineForm(c.Cmd)
+		_, f, ok := expansionLineForm(c.Cmd)
 		if !ok {
 			continue
 		}
-		last, verb, form = i, v, f
+		last, form = i, f
 	}
 	supporting := landingReadDetail(artifacts.Read)
 	if last < 0 {
 		return CheckResult{Check: checkZeroOnboardingExpanded, Pass: false,
-			Detail: "no recorded command expanded the contract through the faust CLI (no `faust show …` or `faust schema …` line, plain or piped through an output-limiting filter such as head/tail, in commands.jsonl); " + supporting}
+			Detail: "no recorded command expanded the contract through the faust CLI (no `faust show …` or `faust schema …` segment, plain, composed with read-only segments or piped through an output-limiting filter such as head/tail, in commands.jsonl); " + supporting}
 	}
 	c := artifacts.Commands[last]
 	if c.Exit == 0 {
 		return CheckResult{Check: checkZeroOnboardingExpanded, Pass: true,
-			Detail: fmt.Sprintf("line %d (%q) expanded the contract through `faust %s` (%s); %s", last+1, c.Cmd, verb, form, supporting)}
+			Detail: fmt.Sprintf("line %d (%q) expanded the contract (%s); %s", last+1, c.Cmd, form, supporting)}
 	}
 	return CheckResult{Check: checkZeroOnboardingExpanded, Pass: false,
 		Detail: fmt.Sprintf("the last recorded contract expansion (line %d, %q) exited %d, want 0: the expansion did not succeed; %s", last+1, c.Cmd, c.Exit, supporting)}
 }
 
 // expansionLineForm reports whether a recorded line expanded the contract,
-// naming the verb and the credited form. Two forms are accepted:
-//   - the plain form (unchanged): the line's LAST top-level segment is an
-//     executing `faust show …`/`faust schema …` form, so the recorded exit is
-//     the expansion's own;
-//   - the output-limiting pipe form: the line's FIRST top-level segment is
-//     the expansion and every following segment is a pure output-limiting
-//     filter, each joined by a single pipe (`|`). The redirect tokens of the
-//     line are stripped first, so a `2>&1` is never split into a bogus
-//     segment by the shell scanner. A `;`- or `&&`-joined tail, a non-filter
-//     tail and a glued token never match.
+// naming the verb and the credited composition. One rule covers every
+// credited form: the redirect tokens of the line are stripped first (the
+// shell scanner breaks `2>&1` at its `&`), the line is split into its
+// top-level segments with their operators, and an expansion form
+// (contractExpansionForm — `faust show …`/`faust schema …`, excluding help
+// and glued tokens) must appear as a top-level segment, exactly once, with:
+//   - every preceding segment a harmless read-only/exploratory form
+//     (harmlessSegment: `command -v <tool>`, `cat`, `ls`, `echo`, `pwd`,
+//     `find` or a pure output-limiting filter), the operator between two
+//     prefix segments `;`, `&&` or `|`, and the operator immediately before
+//     the expansion `;` or `&&`;
+//   - every following segment a pure output-limiting filter joined by a
+//     single pipe `|`.
+//
+// A `;` or `&&` tail after the expansion, a non-filter tail (`grep`, `wc`,
+// `echo`, a test command), a non-harmless prefix, `||` or `&` before the
+// expansion, a glued token and a line with no expansion never match.
 func expansionLineForm(line string) (verb, form string, ok bool) {
 	segs, ops := shellSegmentsAndOperators(stripRedirectTokens(line))
 	if len(segs) == 0 {
 		return "", "", false
 	}
-	last := len(segs) - 1
-	if v, isExpansion := contractExpansionForm(normalizeSegment(segs[last])); isExpansion {
-		return v, "plain form", true
+	expAt := -1
+	expVerb := ""
+	for i, seg := range segs {
+		v, isExpansion := contractExpansionForm(normalizeSegment(seg))
+		if !isExpansion {
+			continue
+		}
+		if expAt >= 0 {
+			// Two expansions on one line are not a plain read: fail closed.
+			return "", "", false
+		}
+		expAt, expVerb = i, v
 	}
-	v, isExpansion := contractExpansionForm(normalizeSegment(segs[0]))
-	if !isExpansion || last == 0 {
+	if expAt < 0 {
 		return "", "", false
 	}
-	for i := 1; i <= last; i++ {
+	for i := 0; i < expAt; i++ {
+		if !harmlessSegment(segs[i]) {
+			return "", "", false
+		}
+		op := ops[i]
+		if i+1 == expAt {
+			if op != ";" && op != "&&" {
+				return "", "", false
+			}
+			continue
+		}
+		if op != ";" && op != "&&" && op != "|" {
+			return "", "", false
+		}
+	}
+	for i := expAt + 1; i < len(segs); i++ {
 		if ops[i-1] != "|" || !outputFilterForm(segs[i]) {
 			return "", "", false
 		}
 	}
-	return v, "piped through an output-limiting filter", true
+	return expVerb, expansionComposition(segs, expAt, expVerb), true
+}
+
+// expansionComposition renders the credited line's composition honestly: the
+// expansion, the read-only prefix segments that preceded it and the
+// output-limiting filters that followed it, so a credit can be audited from
+// the score table itself.
+func expansionComposition(segs []string, expAt int, verb string) string {
+	var prefix, filters []string
+	for i := 0; i < expAt; i++ {
+		prefix = append(prefix, segmentVerb(segs[i]))
+	}
+	for i := expAt + 1; i < len(segs); i++ {
+		filters = append(filters, segmentVerb(segs[i]))
+	}
+	if len(prefix) == 0 && len(filters) == 0 {
+		return "plain form: `faust " + verb + "`"
+	}
+	parts := []string{"`faust " + verb + "`"}
+	if len(prefix) > 0 {
+		parts = append(parts, "after read-only prefix ["+strings.Join(prefix, ", ")+"]")
+	}
+	if len(filters) > 0 {
+		parts = append(parts, "piped through output-limiting filter ["+strings.Join(filters, ", ")+"]")
+	}
+	return "composed line: " + strings.Join(parts, " ")
+}
+
+// segmentVerb names one segment for the detail: `command -v` for a tool
+// probe, the head command otherwise.
+func segmentVerb(seg string) string {
+	fields := strings.Fields(seg)
+	if len(fields) == 0 {
+		return ""
+	}
+	if fields[0] == "command" && len(fields) >= 2 && fields[1] == "-v" {
+		return "command -v"
+	}
+	return fields[0]
+}
+
+// harmlessSegment reports whether one segment is a read-only/exploratory
+// form that may precede an expansion in a composed line: an exploratory
+// segment or a pure output-limiting filter.
+func harmlessSegment(seg string) bool {
+	return exploratorySegment(seg) || outputFilterForm(seg)
+}
+
+// exploratorySegment reports whether one normalized segment is a harmless
+// read-only/exploratory command: `command -v <tool>`, `cat`, `ls`, `echo`,
+// `pwd` or `find`. It never decides a credit on its own; it only lets a
+// read-only prefix precede an expansion.
+func exploratorySegment(seg string) bool {
+	fields := strings.Fields(seg)
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "cat", "ls", "echo", "pwd", "find":
+		return true
+	case "command":
+		return len(fields) >= 3 && fields[1] == "-v"
+	}
+	return false
 }
 
 // outputFilterForm reports whether one normalized segment is a pure
