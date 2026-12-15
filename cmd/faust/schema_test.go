@@ -251,6 +251,149 @@ func TestSchemaJSONPipesToPythonJSONTool(t *testing.T) {
 	}
 }
 
+// ---- T3/S1: the guard description tells the truth the gate serves ---------
+
+// jsonToolPretty pipes s through `python3 -m json.tool` and fails when python
+// rejects it: stdout must be exactly one JSON document (invariant 1).
+func jsonToolPretty(t *testing.T, what, s string) string {
+	t.Helper()
+	py := exec.Command("python3", "-m", "json.tool")
+	py.Stdin = strings.NewReader(s)
+	var pyOut, pyErr strings.Builder
+	py.Stdout = &pyOut
+	py.Stderr = &pyErr
+	if err := py.Run(); err != nil {
+		t.Fatalf("%s did not survive python3 -m json.tool as one document: %v\n%s", what, err, pyErr.String())
+	}
+	return pyOut.String()
+}
+
+// TestSchemaGuardDescriptionAgreesWithServedLimits (T3/S1): `schema --json`
+// exists so that "an agent learns the contract without reading" SPEC.md, so
+// the guard command description must describe the gate that
+// `guard --stage pre-tool --json` serves today. The pre-fix string claimed
+// "no shell parsing: no redirection, $VAR, command substitution, &&/;" while
+// SPEC §9 and the served `data.limits` say chaining is split strictest-wins,
+// redirections are classified, and $VAR/command substitution are refused
+// fail-closed with a named `unjudgeable_*` rule. Two runs of `schema --json`
+// are byte-identical (read-only, invariant 1/9).
+func TestSchemaGuardDescriptionAgreesWithServedLimits(t *testing.T) {
+	bin := faustBin(t)
+	if _, err := lookupPython3(); err != nil {
+		t.Skip("python3 not available")
+	}
+
+	// schema --json: pure read from an empty directory, one faust/v1 document
+	// on stdout, empty stderr, byte-identical on a second run.
+	dir := t.TempDir()
+	first := runFaust(t, bin, dir, "schema", "--json")
+	second := runFaust(t, bin, dir, "schema", "--json")
+	if first.exit != 0 || first.stderr != "" {
+		t.Fatalf("schema --json exit=%d stderr=%q, want 0 and empty stderr", first.exit, first.stderr)
+	}
+	if first.exit != second.exit || first.stdout != second.stdout || first.stderr != second.stderr {
+		t.Fatalf("schema --json is not deterministic on a second run")
+	}
+	jsonToolPretty(t, "schema --json stdout", first.stdout)
+	var env map[string]any
+	if err := json.Unmarshal([]byte(first.stdout), &env); err != nil {
+		t.Fatalf("schema --json stdout is not one JSON document: %v", err)
+	}
+	if env["schema"] != "faust/v1" || env["command"] != "schema" || env["ok"] != true {
+		t.Fatalf("schema envelope wrong: %v", env)
+	}
+	schemaData, _ := env["data"].(map[string]any)
+	commands, _ := schemaData["commands"].([]any)
+	desc := ""
+	for _, c := range commands {
+		if cm, _ := c.(map[string]any); cm != nil && cm["name"] == "guard" {
+			desc, _ = cm["description"].(string)
+		}
+	}
+	if desc == "" {
+		t.Fatalf("guard command missing from the served command tree: %v", schemaData["commands"])
+	}
+
+	// The false enumeration the served schema carried before T3: the gate does
+	// judge chaining, redirection and substitution, and refuses what it cannot.
+	for _, forbidden := range []string{"no redirection", "no shell parsing: no redirection"} {
+		if strings.Contains(desc, forbidden) {
+			t.Fatalf("guard description still carries the false limit %q: %s", forbidden, desc)
+		}
+	}
+
+	// The description must name what the gate does today.
+	for _, want := range []struct{ token, why string }{
+		{"chaining", "chaining is split strictest-wins"},
+		{"&&", "the chaining operators the gate splits"},
+		{"redirect", "redirections are classified"},
+		{"$VAR", "variable expansion is refused fail-closed"},
+		{"command substitution", "command substitution is refused fail-closed"},
+		{"unjudgeable_", "the refusal carries a named rule"},
+		{"not a sandbox", "the gate is not a sandbox"},
+		{"data.limits", "data.limits carries the full list"},
+	} {
+		if !strings.Contains(desc, want.token) {
+			t.Fatalf("guard description must name %q (%s): %s", want.token, want.why, desc)
+		}
+	}
+
+	// The gate's own verdict for a representative chained line: one faust/v1
+	// document, exit 5 (deny), nothing executed, nothing written.
+	repo := fixtureRepo(t, guardManifest)
+	runEnv := runtimeEnv(t)
+	before := snapshot(t, repo)
+	sentinel := filepath.Join(repo, "schema_desc_sentinel.txt")
+	r := runPreTool(t, bin, repo, runEnv, "kubectl apply -f deploy.yaml && touch schema_desc_sentinel.txt", "--json")
+	if r.exit != 5 || r.stderr != "" {
+		t.Fatalf("guard --stage pre-tool --json exit=%d stderr=%q, want 5 and empty stderr (stdout: %q)", r.exit, r.stderr, r.stdout)
+	}
+	jsonToolPretty(t, "guard --stage pre-tool --json stdout", r.stdout)
+	doc := preToolJSON(t, r)
+	if doc["schema"] != "faust/v1" || doc["command"] != "guard" {
+		t.Fatalf("guard envelope wrong: %v", doc)
+	}
+	if _, err := os.Stat(sentinel); err == nil {
+		t.Fatal("the judged line was EXECUTED: sentinel file exists")
+	}
+	after := snapshot(t, repo)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("guard --stage pre-tool wrote into the repo tree: %d -> %d entries", len(before), len(after))
+	}
+
+	// Compare the description against the limits the gate itself serves: for
+	// every limit class the verdict declares, the description must restate it
+	// in the same direction instead of contradicting it.
+	verdict, _ := doc["data"].(map[string]any)
+	limits, ok := verdict["limits"].([]any)
+	if !ok || len(limits) < 2 {
+		t.Fatalf("data.limits must declare the gate's limits: %v", verdict["limits"])
+	}
+	var served []string
+	for _, l := range limits {
+		s, _ := l.(string)
+		if s == "" {
+			t.Fatalf("data.limits entries must be non-empty strings: %v", limits)
+		}
+		served = append(served, s)
+	}
+	joined := strings.Join(served, "\n")
+	for _, pair := range []struct{ served, inDesc string }{
+		{"lexical gate, not a sandbox", "not a sandbox"},
+		{"not a shell parser", "not a shell parser"},
+		{"unjudgeable_", "unjudgeable_"},
+		{"fail-closed", "fail-closed"},
+		{"$VAR", "$VAR"},
+	} {
+		if !strings.Contains(joined, pair.served) {
+			t.Fatalf("served data.limits no longer declare %q; re-align the guard description with the limits the gate serves:\n%s", pair.served, joined)
+		}
+		if !strings.Contains(desc, pair.inDesc) {
+			t.Fatalf("guard description contradicts the served limits: %q is served but the description never says %q: %s", pair.served, pair.inDesc, desc)
+		}
+	}
+}
+
 // ---- schema: golden exit 1 (usage) -----------------------------------------
 
 func TestSchemaWithoutJSONExit1(t *testing.T) {
