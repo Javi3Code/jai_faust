@@ -159,11 +159,13 @@ type flags struct {
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
-// build exit 1 (usage) rather than pretending to work.
+// build exit 1 (usage) rather than pretending to work. Every §4.3 row belongs
+// here, so the map is the tree and not a subset of it.
 var contractCommands = map[string]bool{
-	"ls": true, "show": true, "init": true, "add": true,
+	"validate": true, "schema": true, "ls": true, "show": true, "init": true, "add": true,
 	"edit": true, "rm": true, "scan": true, "up": true, "down": true,
-	"status": true, "guard": true, "suite": true, "grant": true, "mcp": true,
+	"status": true, "guard": true, "diff": true, "receipt": true, "suite": true,
+	"grant": true, "mcp": true,
 	"baseline": true, "check": true, "delta": true,
 }
 
@@ -302,8 +304,8 @@ Baseline/check/delta flags:
                      default and exit 4, because nothing was measured now)
 
 MCP flags:
-  --list   list declared MCP capabilities with granted state (read-only)
-  --serve  start an MCP server (stdio transport, resident)
+  --list   list declared MCP capabilities with granted state (granted | not_granted | expired) (read-only)
+  --serve  start an MCP server (stdio transport, resident; an expired grant exits 5 grant_expired)
 
 Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 capability_not_granted.
 

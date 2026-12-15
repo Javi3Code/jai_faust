@@ -4,7 +4,8 @@
 // --list: read-only, lists declared MCP capabilities with granted state,
 // no spawn. --serve: starts a stdio MCP server (resident, bounded by invocation).
 // For each declared MCP capability, checks grants first: any ungranted capability
-// causes exit code 5, serve nothing (fail-closed, v4 criterion 3/1).
+// causes exit code 5, serve nothing (fail-closed, v4 criterion 3/1). An expired
+// grant is refused as its own cause, never as a missing one (SPEC §4.4, §5.1).
 // Only granted capabilities are exposed as tools.
 //
 // The client side is out of scope (SPEC §6.2); serve tools return the
@@ -29,13 +30,28 @@ import (
 	"github.com/Javi3Code/faust/internal/suite"
 )
 
-// NotGrantedError is returned when a declared MCP capability is not granted.
+// NotGrantedError is returned when a declared MCP capability has no grant.
 // mcp --serve exits code 5.
 type NotGrantedError struct {
 	ID string
 }
 
 func (e *NotGrantedError) Error() string { return "capability not granted: " + e.ID }
+
+// ExpiredError is returned when a declared MCP capability has a grant whose
+// expires_at is in the past: the entry exists, so the refusal names the expiry
+// (`grant_expired`) instead of degrading into a missing grant (SPEC §4.4 row 5,
+// §5.1, §5.5). mcp --serve exits code 5. Expiry is a static check here — no
+// daemon, no watcher, no auto-renewal.
+type ExpiredError struct {
+	ID          string
+	Fingerprint string
+	ExpiresAt   string
+}
+
+func (e *ExpiredError) Error() string {
+	return fmt.Sprintf("grant expired: %s expired at %s", e.ID, e.ExpiresAt)
+}
 
 // ToolNotFound returns an MCP error for an ungranted (unregistered) tool.
 // The SDK returns "method not found" for tools that don't exist, which is an
@@ -51,6 +67,8 @@ type ListOutput struct {
 }
 
 // ListCapability is one MCP capability's declared + granted state.
+// Status is additive (`granted` | `not_granted` | `expired`): it carries the
+// same expired distinction `grant --list` reports, so the two surfaces agree.
 type ListCapability struct {
 	ID          string         `json:"id"`
 	Name        string         `json:"name"`
@@ -58,6 +76,7 @@ type ListCapability struct {
 	Fingerprint string         `json:"fingerprint"`
 	Granted     bool           `json:"granted"`
 	GrantedAt   string         `json:"granted_at,omitempty"`
+	Status      string         `json:"status"`
 }
 
 // ListResult holds the result of listing MCP capabilities.
@@ -82,9 +101,15 @@ func NewListOutput(manifestPath string, caps []suite.Capability, store *grant.St
 		if cap.Type != "mcp" {
 			continue
 		}
-		granted := store.IsGranted(cap.Fingerprint)
-		if granted {
+		state := store.State(cap.Fingerprint)
+		granted := state == grant.GrantActive
+		status := "not_granted"
+		switch state {
+		case grant.GrantActive:
 			grantedCount++
+			status = "granted"
+		case grant.GrantExpired:
+			status = "expired"
 		}
 		out.Capabilities = append(out.Capabilities, ListCapability{
 			ID:          cap.ID,
@@ -92,6 +117,7 @@ func NewListOutput(manifestPath string, caps []suite.Capability, store *grant.St
 			Transport:   cap.Doc["transport"].(string),
 			Fingerprint: cap.Fingerprint,
 			Granted:     granted,
+			Status:      status,
 		})
 	}
 	out.Total = len(out.Capabilities)
@@ -124,15 +150,24 @@ func (s *Server) Run(ctx context.Context) error {
 }
 
 // NewMCPServer creates a server exposing granted MCP capabilities as tools.
-// If any declared MCP capability is not granted, returns NotGrantedError (exit code 5).
+// If any declared MCP capability is not granted, returns NotGrantedError — or
+// ExpiredError when the refusal is an expiry — and registers nothing (exit 5).
 func NewMCPServer(version string, store *grant.Store, caps []suite.Capability) (*Server, error) {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "faust", Version: version}, nil)
 
-	// Check all MCP capabilities are granted. Fail-closed.
+	// Check all MCP capabilities are granted. Fail-closed, and expired first
+	// (S7): `up` and `suite check` collect expired grants before missing ones,
+	// so the refusal names the more specific cause instead of whatever sorts
+	// first. Nothing is registered before the verdict.
 	var mcpCaps []suite.Capability
 	for _, cap := range caps {
 		if cap.Type == "mcp" {
 			mcpCaps = append(mcpCaps, cap)
+		}
+	}
+	for _, cap := range mcpCaps {
+		if store.State(cap.Fingerprint) == grant.GrantExpired {
+			return nil, &ExpiredError{ID: cap.ID, Fingerprint: cap.Fingerprint, ExpiresAt: store.Expiry(cap.Fingerprint)}
 		}
 	}
 	for _, cap := range mcpCaps {
@@ -153,6 +188,9 @@ func NewMCPServer(version string, store *grant.Store, caps []suite.Capability) (
 		}, func(_ context.Context, _ *mcp.CallToolRequest, params any) (*mcp.CallToolResult, any, error) {
 			// Re-check grant at call time (fail-closed, v4 criterion 6).
 			if !store.IsGranted(fingerprint) {
+				if store.State(fingerprint) == grant.GrantExpired {
+					return nil, nil, fmt.Errorf("grant expired: %s expired at %s", cap.ID, store.Expiry(fingerprint))
+				}
 				return nil, nil, fmt.Errorf("capability not granted: %s", cap.ID)
 			}
 			// Return the capability document as text content.

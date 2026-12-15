@@ -1,13 +1,16 @@
 package cli
 
 // mcp implements `faust mcp --list|--serve` (T38/S10, v4).
-// --list: read-only, lists declared MCP capabilities with granted state.
+// --list: read-only, lists declared MCP capabilities with granted state
+// (granted | not_granted | expired).
 // --serve: starts an MCP server (stdio transport, resident, bounded by invocation).
-// Fail-closed: any ungranted MCP capability → exit 5, serve nothing (v4 criterion 1/3).
+// Fail-closed: any ungranted MCP capability → exit 5, serve nothing (v4 criterion 1/3);
+// an expired grant is refused as grant_expired, never as capability_not_granted.
 // The client side is out of scope (SPEC §6.2); serve tools return capability docs.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +23,34 @@ import (
 	"github.com/Javi3Code/faust/internal/suite"
 	"github.com/Javi3Code/faust/internal/validate"
 )
+
+// mcpGrantsLoadError reports the grants-file load failures SPEC §5.1 makes hard
+// errors at load — a mode other than 0600, and an entry whose `expires_at`
+// cannot be parsed — as exit 2 config_invalid, before any capability verdict.
+// Collapsing them into `not_granted` or a missing grant would report a cause
+// the machine never had. A missing file is not an error here.
+func mcpGrantsLoadError(f flags, cmd string, err error, stdout io.Writer) (int, bool) {
+	var modeErr *grant.ErrGrantsMode
+	if errors.As(err, &modeErr) {
+		msg := modeErr.Error() + "; grants file mode must be 0600"
+		if f.JSON {
+			writeJSON(stdout, Envelope{
+				Schema: "faust/v1", Command: cmd, OK: false,
+				Error:    &EnvelopeError{Code: "config_invalid", Message: msg, Hint: fmt.Sprintf("chmod 0600 %s", grant.GrantsPath()), Retryable: false},
+				Warnings: []string{},
+				Meta:     Meta{ExitCode: 2}, Next: []NextEntry{{By: "user", Command: strPtr(fmt.Sprintf("chmod 0600 %s", grant.GrantsPath())), Description: "fix grants file permissions"}},
+			})
+		} else {
+			fmt.Fprintln(stdout, msg)
+		}
+		return 2, true
+	}
+	var parseErr *grant.ErrGrantsParse
+	if errors.As(err, &parseErr) {
+		return grantLoadError(f, cmd, err, stdout), true
+	}
+	return 0, false
+}
 
 // runMcp dispatches the mcp command.
 func runMcp(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
@@ -53,8 +84,11 @@ func runMcpList(f flags, prog string, stdout, stderr io.Writer, positional []str
 
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
-		// Missing grants file is OK (no grants yet).
-		// Wrong mode: report but don't fail the list (list is read-only).
+		// An unusable grants file is a named config error at load, never a
+		// per-capability verdict (SPEC §5.1). A missing file is OK: no grants.
+		if code, handled := mcpGrantsLoadError(f, "mcp --list", err, stdout); handled {
+			return code
+		}
 	}
 
 	result := mcpserver.NewListOutput(res.ManifestPath, caps, store)
@@ -68,11 +102,7 @@ func runMcpList(f flags, prog string, stdout, stderr io.Writer, positional []str
 	// Text mode.
 	fmt.Fprintf(stdout, "declared mcp capabilities:\n")
 	for _, cap := range result.Capabilities {
-		granted := "not_granted"
-		if cap.Granted {
-			granted = "granted"
-		}
-		fmt.Fprintf(stdout, "  %s  %s  %s\n", cap.ID, granted, cap.Fingerprint)
+		fmt.Fprintf(stdout, "  %s  %s  %s\n", cap.ID, cap.Status, cap.Fingerprint)
 	}
 	return 0
 }
@@ -89,22 +119,11 @@ func runMcpServe(f flags, prog string, stdout, stderr io.Writer, positional []st
 
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
-		if _, ok := err.(*grant.ErrGrantsMode); ok {
-			// Wrong mode: hard error (SPEC:541-545).
-			msg := err.Error() + "; grants file mode must be 0600"
-			if f.JSON {
-				writeJSON(stdout, Envelope{
-					Schema: "faust/v1", Command: "mcp --serve", OK: false,
-					Error: &EnvelopeError{Code: "config_invalid", Message: msg, Hint: fmt.Sprintf("chmod 0600 %s", grant.GrantsPath()), Retryable: false},
-					Warnings: []string{},
-					Meta:  Meta{ExitCode: 2}, Next: []NextEntry{{By: "user", Command: strPtr(fmt.Sprintf("chmod 0600 %s", grant.GrantsPath())), Description: "fix grants file permissions"}},
-				})
-			} else {
-				fmt.Fprintln(stdout, msg)
-			}
-			return 2
+		// Wrong mode and an unparseable expires_at are hard errors at load
+		// (SPEC §5.1); a missing file is OK (fail-closed below: exit 5).
+		if code, handled := mcpGrantsLoadError(f, "mcp --serve", err, stdout); handled {
+			return code
 		}
-		// Missing file is OK (fail-closed below: no grants → exit 5).
 	}
 
 	var srv *mcpserver.Server
@@ -117,6 +136,13 @@ func runMcpServe(f flags, prog string, stdout, stderr io.Writer, positional []st
 	if err != nil {
 		if ng, ok := err.(*mcpserver.NotGrantedError); ok {
 			return grantNotGrantedError(f, "mcp --serve", ng.ID, stdout)
+		}
+		if ex, ok := err.(*mcpserver.ExpiredError); ok {
+			// An expired grant is refused as grant_expired (exit 5), never as a
+			// missing one: same refusal shape as every other consumption point.
+			return grantExpiredExit(f, "mcp --serve", []expiredGrantItem{
+				{id: ex.ID, fingerprint: ex.Fingerprint, expiresAt: ex.ExpiresAt},
+			}, stdout)
 		}
 		return runtimeExternal(f, "mcp --serve", err.Error(), false, stdout)
 	}
