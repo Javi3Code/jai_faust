@@ -28,158 +28,135 @@ manifest is `faust.yml` and the lockfile is `faust.lock`.
 
 ## Status
 
-**v1-v4 complete: contract, runtime, expander, grant boundary — plus the S11
-improvement batch.** The Go module ships the full command surface: v1
-(`validate`, `ls`, `show`, `init`, `add`, `edit`, `rm`, `scan`, `schema`),
-v2 (`up`, `down`, `status`, `guard` incl. the `--hook git|ci` script
-generator and the `--stage pre-tool` lexical pre-execution gate that judges
-both `boundaries` sides for one command line and serves a deterministic
-allow/deny verdict — never a sandbox, never a process wrapper; every
-violation carries a stable rule id and a failure-as-instruction reason, and
-`boundaries` entries accept an optional `why:` rendered by `show`), v3 (`suite plan|apply|check|lock`), v4 (`grant`, `mcp`), and
-failure attribution (`baseline`, `check`, `delta`). The agent-toolbox batch adds
-`receipt verify` (read-only validation of a committed work-unit receipt,
-`faust-receipt.json`: strict contract plus a proof cross-check against
-`faust.yml`, never executing anything recorded in it) and `diff check` (the
-working-tree diff — tracked modifications plus untracked paths — judged against
-`deny_paths`, the declarative `deny_classes` boundary classes (git hooks, CI
-workflows, lifecycle scripts, shell startup, agent config),
-`protected_paths`, and lifecycle script keys read statically from changed
-`package.json`/`deno.json`, never executed). The same batch adds
-`show --task <s>`: the `context.tasks` routes map a task string to the
-contract sections it needs, rendered as a compact slice measured against a
-token budget (over-budget slices are truncated and say so, never silently; a
-task matching no route falls back to the full render, marked `route: none`).
-The same batch adds the declarative `tools` allowlist and `handoff`
-obligations to the contract — rendered by `show` and the AGENTS.md block,
-never executed — and `show --agents-md --mode pointer`, which names the
-contract and the commands that expand it instead of inlining a copy that can
-rot. Grants now carry expiry and provenance (`expires_at`, `granted_by`) and a
-proposal/disposition split: an agent may propose a grant (`grant --propose`,
-listed by `grant --pending`), only the human disposes of it (`grant --allow
-[--expires-in <dur>] [--from-proposal]`); an expired grant is refused at
-every consumption point with exit 5 `grant_expired` — a static check, never a
-daemon — and nothing auto-renews it.
-The same batch adds `guard --suite [path]`: a repo commits its own guard policy
-suite (`faust-guard-suite.json`, `faust/guard-suite/v1` — expected decisions
-plus the red-team corpus faust itself keeps in `testdata/guard-redteam.json`,
-schema in SPEC 3.7) and runs it in CI, so a rule change that frees an incident
-case or denies a benign command fails loudly instead of silently.
-The S11 batch adds the
-`setup:`/`verification:` manifest sections, `init --pack <lang>`,
-`registry_signature:` integrity verification, and the `check_input`
-output-liveness gate. The agent-env batch adds `plan`: the resolved
-environment plan an agent consumes on landing — declared capabilities with
-their grant status and a one-line `summary` of what each one is (a granted one
-also carries the one-line `how` that exercises
-it; an ungranted or expired one states the owner-only grant path in `next`,
-never a runnable grant), commands, checks, boundaries, context routes, the
-manifest's declared `context.docs`/`context.links` and its `version`, and
-tooling — one `faust/v1` document, a pure read that loads nothing, executes
-nothing, writes nothing and makes no network call (the first shipped slice of
-`docs/ai/AGENT-ENV.md` H2). No release yet.
+**v1-v4 complete — contract, runtime, expander, grant boundary — plus the
+improvement batches that followed. No release yet.** The Go module ships the
+full command surface:
+
+| Stage | Surface |
+| --- | --- |
+| v1 contract | `validate`, `schema`, `ls`, `show`, `init`, `add`, `edit`, `rm`, `scan` |
+| v2 runtime | `up`, `down`, `status`, `guard` — incl. the `--hook git\|ci` script generator and the `--stage pre-tool` lexical gate that judges both `boundaries` sides for one command line (a deterministic allow/deny verdict, never a sandbox; every violation carries a stable rule id and a failure-as-instruction reason) |
+| v3 expander | `suite plan\|apply\|check\|lock` |
+| v4 grant boundary | `grant`, `mcp` |
+| failure attribution | `baseline`, `check`, `delta` (below) |
+| agent toolbox | `receipt verify`, `diff check`, `plan`, `show --task`, `show --agents-md --mode pointer` |
+
+The toolbox, briefly: `receipt verify` validates a committed work-unit receipt
+(`faust-receipt.json`) against the manifest, executing nothing it records;
+`diff check` judges the working-tree diff against `deny_paths`, `deny_classes`,
+`protected_paths` and lifecycle script keys read statically — never executed;
+`plan` is the resolved environment an agent lands on (capabilities with their
+grant status, commands, checks, boundaries, context routes, tooling — one
+`faust/v1` document that loads, executes and writes nothing; the first shipped
+slice of `docs/ai/AGENT-ENV.md` H2); `show --task` returns only the contract
+sections a task needs, never silently truncated; `show --agents-md --mode
+pointer` names the contract and the commands that expand it instead of
+inlining a copy that can rot.
+
+Grants carry expiry and provenance (`expires_at`, `granted_by`) and a
+proposal/disposition split: an agent may propose (`grant --propose`, listed by
+`grant --pending`), only the human disposes (`grant --allow [--expires-in
+<dur>] [--from-proposal]`); an expired grant is refused at every consumption
+point with exit 5 `grant_expired` — a static check, never a daemon.
+`guard --suite [path]` runs a repo's own committed guard policy suite
+(`faust-guard-suite.json`, schema in SPEC §3.7 — plus the red-team corpus in
+`testdata/guard-redteam.json`) in CI, so a rule change that frees an incident
+case or denies a benign command fails loudly instead of silently. The S11 batch
+adds the `setup:`/`verification:` manifest sections, `init --pack <lang>`,
+`registry_signature:` integrity verification and the `check_input` output-
+liveness gate.
+
+The field-by-field contract for every command, flag and exit code lives in
+[docs/ai/SPEC.md](docs/ai/SPEC.md) §4; the contract served by the binary itself
+is `faust schema --json` — the command tree, the exit- and error-code registries
+and the JSON Schema of `faust.yml`, without reading any document.
+
+## Build and test
+
+```
+go build ./...
+go vet ./...
+go test ./... -count=1
+```
+
+Exactly the commands this repo's `AGENTS.md` names; the root `faust.yml`
+declares them too (below).
 
 ## Is this failure mine?
 
 Three commands answer it over the checks `faust.yml` **already** declares
-(`verification.checks[]` and `commands.*`, with their `cwd`, `env` and
-timeouts). Nothing new is authored for them, and nothing new has to be kept up
-to date:
+(`verification.checks[]` and `commands.*`, with their `cwd`, `env` and timeouts).
+Nothing new is authored for them, and nothing new has to be kept up to date.
+Their full contracts, flags and exit codes are in SPEC §4.3; nothing below
+replaces that.
 
-- **`faust check`** is the one to reach for, and the one to run first: it
+- **`faust check`** — the one to reach for, and the one to run first: it
   measures the declared checks now **and** attributes them against the recorded
   base in a single invocation. With no base for this tree it registers one,
   exits 3 and tells you to repeat it. It exits 0 only when every declared check
-  was measured now, passed, and compared against a real base; a failing check
-  comes back named (`newly_failing` on the one that moved, `passed` on the ones
-  that did not) with exit 4. Its `--json` says which of the three things
-  happened in `data.base`: `recorded-now`, `replayed` or `compared-against`.
-- **`faust baseline`** records what each declared check returns at this tree —
-  its exit code and a digest of its output — keyed by the identity
-  `(commit, tree, uncommitted diff, dirty)`, or by a content identity where no
-  commit resolves (below). It exits 0 when a record exists for
-  that identity and every declared check in it was measured — passed or failed —
-  whether it was measured now or replayed from the record, and it says which: its
-  contract is "there is a base", not "everything passes". A check that could not
-  run is a hole, not a base, and exits 4.
-- **`faust delta`** names, per declared check, what changed against that record:
-  `newly_failing`, `still_failing_same_output`, `still_failing_changed_output`,
-  `still_failing_output_truncated`, `fixed`, `unstable`, or `not_measured` for
-  anything that
-  did not run. With no baseline recorded for the current identity it registers
-  one and exits 3 naming the command to repeat, so the short path stays one
-  invocation. `--only <substr>` narrows it, and the declared checks it did not
-  measure are reported `not_measured`, which is exit 4 — never 0. A repeat on an
-  identity that is already recorded replays the record instead of measuring, so
-  it exits 4 and says nothing was measured now; `--remeasure` runs the checks
-  again. `--ref <rev>` records against a concrete commit, `--json` emits a
-  single `faust/v1` document, and `--dry-run` prints every check it would run
-  and runs none (it comes before the replay).
+  was measured now, passed, and was compared against a real base; a failing
+  check comes back named (`newly_failing` on the one that moved), exit 4.
+- **`faust baseline`** — records what each declared check returns at this tree
+  (exit code and a digest of its output) under the identity of that tree. It
+  exits 0 when a record exists for that identity and every declared check in it
+  was measured — passed or failed, now or replayed — and it says which: its
+  contract is "there is a base", not "everything passes". A check that could
+  not run is a hole, not a base: exit 4.
+- **`faust delta`** — names, per declared check, what changed against that
+  record: `newly_failing`, `still_failing_same_output`,
+  `still_failing_changed_output`, `still_failing_output_truncated`, `fixed`,
+  `unstable`, or `not_measured` for anything that did not run. With no baseline
+  recorded for the current identity it registers one and exits 3 naming the
+  command to repeat. `--only <substr>` narrows it; `--remeasure` runs the
+  checks again instead of replaying the record; `--ref <rev>` records against a
+  concrete commit.
 
 The record lives in the state dir (`baseline/<repo-key>.json`, at most eight
-entries), never in the repository, and deleting it loses attribution history and
+entries), never in the repository; deleting it loses attribution history and
 nothing else.
 
 Identity, stated honestly: where git resolves a commit, the identity is that
-four-tuple and nothing else moves. Where no commit resolves — no git binary, no
-repository, or a repository with no commit — the same three commands measure
-under a **content identity** instead: `kind: "content"`, an empty `sha`, and a
-`sha256:` digest over the repository's files, deterministic across clones and
-machines, never pretending to be a commit and never claiming a clean/dirty
-comparison against a base that does not exist. It is computed by reading, never
-by writing: no `git init`, no index, nothing in the worktree. `.git` and the
-state dir never enter the digest, and ignored paths follow a documented
-`.gitignore` subset (root and nested `.gitignore` files; `*`, `?` and `**`
-components; directory and root-anchored patterns; `!` negation with
-last-match-wins; character classes and escapes matched literally) — the full
+four-tuple — commit, tree, uncommitted diff, dirty — and nothing else moves.
+Where no commit resolves — no git binary, no repository, or a repository with
+no commit — the same three commands measure under a **content identity**
+instead: `kind: "content"`, an empty `sha`, and a `sha256:` digest over the
+repository's files, deterministic across clones and machines, never pretending
+to be a commit and never claiming a clean/dirty comparison against a base that
+does not exist. It is computed by reading, never by writing: no `git init`, no
+index, nothing in the worktree. `.git` and the state dir never enter the
+digest, and ignored paths follow a documented `.gitignore` subset — the full
 declaration lives in SPEC §4.3 and the served limits. `delta` and `check`
 attribute against the recorded content identity of the same repo key: register
 one (exit 3) when absent, a replay is not a green — exactly as in git mode.
 `incomparable` remains reachable when no identity can be computed at all: an
-explicit `--ref` that does not resolve, or a content walk that fails on an
-unreadable file.
+explicit `--ref` that does not resolve, or a content walk that fails.
 
-An entry that serves as a base is never overwritten: measuring one
-tree twice keeps both observations beside each other, and when they disagree the
-verdict is `unstable` — two samples of one identity, a fact about the measurement
-rather than a cause, because no edit happened between them. Every row says how
-many observations it stands for (`samples` in `--json`, the count in the text
-when it is greater than one).
+An entry that serves as a base is never overwritten: measuring one tree twice
+keeps both observations beside each other, and when they disagree the verdict
+is `unstable` — a fact about the measurement rather than a cause, because no
+edit happened between them. Every row says how many observations it stands
+for.
 
 Two limits, stated rather than hidden:
 
 - **A grant is required before anything executes.** The declared check set is a
   capability of its own (`checks/declared`), fingerprinted over the resolved
-  commands, `cwd`, `env` and timeouts — so a cloned `faust.yml` cannot run
+  commands, `cwd`, `env` and timeouts — a cloned `faust.yml` cannot run
   arbitrary shell on the strength of having been cloned. Without a matching
   grant all three commands exit 5 and nothing runs; the message names the
-  capability (`checks/declared`) and the narrow command that fixes it,
-  `faust grant --allow checks/declared` — never `faust grant --all`, which
-  grants every capability the repository resolves, MCP servers included; a
-  refusal must not hand an obedient agent that door. The fingerprint travels
-  only in `error.details.fingerprint`, and the JSON `next[]` carries no runnable
-  grant at all: it asks a human and names the capability. One byte changed in
-  one declared check is
-  a different fingerprint: exit 5 again until a human grants again. That one
-  capability is all the gate asks for: measuring the checks never requires
-  granting a service or an MCP server the repository also declares. `faust show`
-  says the same fact before it hurts: one line, naming the narrow granting
-  command,
-  whenever the manifest declares checks this machine has not granted — and
-  nothing at all once it has.
+  narrow command that fixes it, `faust grant --allow checks/declared` — never
+  `faust grant --all`, which grants every capability the repository resolves,
+  MCP servers included. One byte changed in one declared check is a different
+  fingerprint: exit 5 again until a human grants again. The refusal carries no
+  runnable grant — it asks a human and names the capability — and measuring the
+  checks never requires granting a service or an MCP server too.
 - **A check that was never measured is never green.** `faust check` and
-  `faust delta` exit 0 only
-  when every declared check was measured *and* passed; a timeout, a spawn
-  failure, a `cwd` outside the repository, a check that simply did not run or one
-  `--only` left out is `not_measured`, which is exit 4 — and `newly_failing` is
-  only reachable when the base run actually passed. A green base plus a red head
-  is an attribution; a red base is not this session's failure. Output beyond the
-  cap (`max_output_bytes`, 4 MiB per stream by default) is reported in
-  `warnings`, and a truncated run is `still_failing_output_truncated`, never
-  "the same output". The exit-4 summary separates the checks that failed from
-  the ones that were never measured, naming both counts, and `retryable` follows
-  the same reading: false on a measured failure, true on the "I registered the
-  base, run me again" exit 3.
+  `faust delta` exit 0 only when every declared check was measured *and*
+  passed; a timeout, a spawn failure, a `cwd` outside the repository or a check
+  `--only` left out is `not_measured` — exit 4, never 0 — and `newly_failing`
+  is only reachable when the base run actually passed. Output beyond the cap
+  (`max_output_bytes`, 4 MiB per stream by default) is reported in `warnings`,
+  and a truncated run is never "the same output".
 
 The committed A/B contract experiment lives under `e2e/` (see
 [`e2e/README.md`](e2e/README.md)); the end-to-end smoke over it is in
@@ -195,10 +172,37 @@ checks for `faust check`, boundary denies for the untracked scaffolding above
 and `.git/`, and the committed contract documents — and no capability that
 auto-enables anything: validating or showing it needs no grant.
 
+## Measured evidence
+
+[`bench/results.md`](bench/results.md) is the committed record of the agentic
+A/B flows (SPEC §12): a real agent on a repo with the contract or on prose,
+identical model, harness and flags except `faust.yml` and `AGENTS.md`, local
+model at zero cost, n recorded per batch. The artifact trees are disposable;
+the tables are the evidence.
+
+Four flows were re-measured at n=12 after the scorer was frozen at `1379556`.
+The honest reading of the larger batches:
+
+| Flow (batch) | faust vs prose tokens | pairs contributing | what the larger n says |
+| --- | --- | --- | --- |
+| cold-build-test (`bench/runs-cold-n12`) | 4860 vs 4680 | 5/12 | the declared build/test sweep replicates (12/12 against 0/12) and the wall-clock win holds (-35%: 6941 vs 10685 ms), but the n=6 token advantage did not replicate |
+| services-up-status (`bench/runs-services-up-status-n12b`) | 4853 vs 2236 | 0/12 | the declared service start replicates — 12/12, and this batch measures the supervisor itself cleanly for the first time — at about 2.2x the tokens |
+| route-discovery (`bench/runs-route-discovery-n12`) | 12042 vs 3932 | 1/12 | both arms solve the task (12/12): the contract changes *which route is used* (declared-command use 12/12 against 0/12), not whether the task can be done — at about 3.1x the tokens |
+| land-and-consume (`bench/runs-land-n12`) | 5305 vs 2020 | 0/12 | zero-onboarding still separates the arms (contract expansion 7/12 against 0/12), but the contract arm's own compliance is not uniform — behaviour, not cost |
+
+The pattern across the four: the contract buys the declared behaviour — the
+build, the test, the declared start, the route — and does not buy token
+economics at the larger n. The full record, including flow #3's negative
+attribution result and the judge leg for flows #4 and #5, is in
+`bench/results.md`; nothing here generalizes beyond the runs named (SPEC
+§12.4).
+
 ## Read this
 
 - [docs/ai/SPEC.md](docs/ai/SPEC.md) — the technical contract: data model, CLI
   surface, exit codes, trust model, architecture, stages, risks.
+- [bench/results.md](bench/results.md) — the committed measurement record of
+  the agentic flows, per SPEC §12.
 - [docs/ai/MIGRATION.md](docs/ai/MIGRATION.md) — the old-to-new mapping, function
   by function, with what is kept and what is deliberately abandoned.
 - `.agents/skills/faust/SKILL.md` — local operating rules for anyone, human or
