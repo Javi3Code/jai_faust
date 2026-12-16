@@ -61,7 +61,7 @@ checks, prose 0/6; tokens -27%, wall clock -34%); flow #2 `services-up-status` a
 started 6/6 vs 0/6, ~23% more tokens, 1/6 pairs contributing); flow #4 `route-discovery` **both arms solved the
 task 6/6** — route discovery was not the bottleneck at this scale, and the contract arm cost about twice the tokens
 (9328 vs 4179); flow #5 `skill-entry` **the installed skill did not save tokens** (13496 vs 10805) and added one
-unverified-claim failure (`docs/ai/SPEC.md:2143-2174`). The neutral agnostic worker score after the previous three
+unverified-claim failure (`docs/ai/SPEC.md:2317-2348`). The neutral agnostic worker score after the previous three
 iterations was **0.55**, gaps named: ROI without external validity, zero adoption, advisory lexical depth-1 guard
 (**documented** `odd/tasks/faust-three-iterations.md:56`, `odd/tasks/faust-agent-env.md:45`).
 
@@ -134,7 +134,7 @@ Exact contract text:
   separate artifact, owned by the machine, outside the repository, written only by an explicit human-run command."
 - `docs/ai/SPEC.md:1528`: "Grants fingerprint per capability, never implicit, never per repo; ungranted activation
   exits 5 (5.2, v4 criteria 1-6)."
-- `docs/ai/SPEC.md:1794-1796`: "would contradict invariants 4, 7, 9 and 11. Per-session profiles and a lazy,
+- `docs/ai/SPEC.md:1859-1861`: "would contradict invariants 4, 7, 9 and 11. Per-session profiles and a lazy,
   hyperconfigurable session expander (S34) are recorded as a future direction, not as new manifest fields, a
   session broker or a loader."
 - `docs/ai/SPEC.md:71-81`: "every read command has `--json`, producing one machine-parseable document on stdout
@@ -209,7 +209,7 @@ deferred to the falsifiers below and to H3, where the human alone decides.
   any manifest dialect within two quarters. *Measure*: adoption of those names in published dialects; if none, drop
   H2 alignment before spending it.
 - **F6 — cost without win.** A harness integration consuming a resolve/plan document costs more than the measured
-  gain. *Measure*: SPEC §12.6 (`docs/ai/SPEC.md:1798-1843`) on a new flow; if false, the capability is removed,
+  gain. *Measure*: SPEC §12.6 (`docs/ai/SPEC.md:1863-1908`) on a new flow; if false, the capability is removed,
   not footnoted.
 
 **Falsifier status as of 2026-12-16** (S3, `odd/tasks/faust-completion-pass.md`) — appended additively; the falsifier text and thresholds above are unchanged:
@@ -219,7 +219,7 @@ deferred to the falsifiers below and to H3, where the human alone decides.
 - **F3 — measured, not triggered.** The out-of-sample batch `bench/runs-land-oos` reads `zero_onboarding_contract_expanded` faust 5/6 against prose 0/6 (**verified** `bench/results.md:531-532`, one-line reading `bench/results.md:542-544`); the faust arm is not 0/6 at n=6 and the prose arm does not match it, so neither trigger is met.
 - **F4 — unmeasured.** No harness release enforcing instruction files fail-closed exists. The baseline is the documented enforcement gap (**documented** `docs/ai/AGENT-ENV.md:98`, UW 29 Nov — "nothing in the agent checks that the rules were kept"); nothing has closed it, so the condition is unmeasured.
 - **F5 — unmeasured.** No adoption record exists for `ceilings[]` / `job_seconds` (**documented** `docs/ai/AGENT-ENV.md:96`, CAS v0.44.1) or `server/discover` (`docs/ai/AGENT-ENV.md:100`, MCP calendar), and the two-quarter window has not elapsed; adoption is unmeasured, not disproven.
-- **F6 — not triggered at probe level; the falsifier's own measurement stays open.** Two isolated probes on the real `faust plan --json` output called the resolve/plan document one cheap call consumed on arrival (**documented** `odd/tasks/faust-plan-landing.md:69`; probe B "one cheap call" `odd/tasks/faust-plan-landing.md:15-16`), so the probe-level cost-without-win trigger is not met. The adjacent cost-without-win evidence stands unchanged — `decisions: 0/6 contributing` and about 2.6x tokens out of sample (**verified** `bench/results.md:534-544`). The falsifier's own measurement, the SPEC §12.6 decision rule applied to a new flow (**verified** `docs/ai/SPEC.md:1798-1804`), stays open.
+- **F6 — not triggered at probe level; the falsifier's own measurement stays open.** Two isolated probes on the real `faust plan --json` output called the resolve/plan document one cheap call consumed on arrival (**documented** `odd/tasks/faust-plan-landing.md:69`; probe B "one cheap call" `odd/tasks/faust-plan-landing.md:15-16`), so the probe-level cost-without-win trigger is not met. The adjacent cost-without-win evidence stands unchanged — `decisions: 0/6 contributing` and about 2.6x tokens out of sample (**verified** `bench/results.md:534-544`). The falsifier's own measurement, the SPEC §12.6 decision rule applied to a new flow (**verified** `docs/ai/SPEC.md:1863-1869`), stays open.
 
 ### 4.3 Cost of adopting a standard vs building
 
@@ -316,12 +316,12 @@ go run ./bench/cmd/bench score --flow land-and-consume --out bench/runs
 **Honest limits — what it can and cannot prove:**
 
 - It proves **discovery and consumption of the read contract** by one model and one harness at n=6 on one small
-  fixture pair; it does not generalise beyond those runs (`docs/ai/SPEC.md:2236-2237`).
+  fixture pair; it does not generalise beyond those runs (`docs/ai/SPEC.md:2357-2358`).
 - It does **not** test the grant boundary or any activation: a pointer block needs no grant, and no capability is
   started. It does **not** prove zero onboarding absolutely either — the contract arm's `AGENTS.md` is itself the
   repo-provided signal; the claim is zero *human* onboarding, not zero repository signal.
 - It does **not** test other harnesses, loaders or dialects: that needs a second harness, listed as not existing
-  yet (`docs/ai/SPEC.md:2063-2064`).
+  yet (`docs/ai/SPEC.md:2128-2129`).
 - An arm can pass `zero_onboarding_contract_expanded` by calling `schema --json` and never applying the contract;
   `test_declared` and `build_declared` are the companions, not a substitute.
 
