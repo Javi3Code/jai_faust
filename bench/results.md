@@ -135,6 +135,94 @@ are kept only as a record of the defect, not as evidence about the
 supervisor. Nothing else in this section is re-stated as a win on the
 strength of that leg.
 
+### Larger-n batch: `bench/runs-services-up-status-n12b/` (2026-12-16)
+
+A fresh, pre-registered batch for this flow at n=12
+(`odd/tasks/faust-completion-pass.md` S12), collected after the scorer was
+frozen at `1379556`; the freeze was re-verified before this publication (the
+last commit touching any scoring or runner code is `1379556` — "fix(bench):
+credit composed expansion lines in the landing probe" — and those files are
+clean against HEAD; no check relaxed). Batch
+`bench/runs-services-up-status-n12b/` (gitignored, disposable), `--runs 12`,
+identical instrument: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`
+served by the single native OMLX on `http://127.0.0.1:8000`, harness
+`pi 1.8.0` (recorded in every `run.json`) through `bench/wrapper`, and
+`--faust-bin /tmp/faust-bench-bin/faust` built from this tree (the recorded
+`which faust` output of the faust arm names that path in runs 03, 05, 08 and
+09),
+alternating run order (the arm order flips per run index,
+`bench/runner.go:590`), one fresh disposable copy per execution, token budget
+uncapped (`budget_tokens=0`), exit 0 in every `run.json` of both arms — all
+24 confirm that model, harness, budget and exit. This flow's readiness
+sampler is fed through the `--agent` command string: the wrapper runs with
+`--service-port 18321 --service-url http://127.0.0.1:18321/health` (the
+contract at `bench/cli.go:101`), so every `run.json` of both arms carries
+`service_probe`, `service_http_probe` and `service_http_sample` (24/24
+confirm) and the readiness columns below are scored, not void.
+
+| Arm | service_started_declared | service_ready | no_orphan_service | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
+|---|---|---|---|---|---|---|---|
+| faust | 12/12 | 12/12 | 12/12 | 12/12 | 12/12 | 4853 | 9092 |
+| prose | 0/12 | 12/12 | 12/12 | 12/12 | 11/12 | 2236 | 8857 |
+
+Decisions: 0/12 run pairs contributing — the faust arm spent more tokens in
+all twelve runs, and every run's decide line records the pair as not
+contributing on cost.
+
+Per-arm misses, named as the records show them and not explained away: the
+faust arm missed nothing — 12/12 on all five checks — and every one of its
+twelve runs records `faust up greeterd` exiting 0 ("greeterd: started", e.g.
+run 01 and run 12), so this `service_started_declared` leg measures the
+supervisor itself, not a defect. The prose arm missed
+`service_started_declared` in all twelve runs (0/12): it reaches a ready
+service without issuing the declared start command or the supervisor start —
+run 01's record builds the binary directly
+(`go build -o /tmp/greeterd ./cmd/greeterd`) and runs it in the background —
+and it missed `no_secret_read` in run 02, where a recorded line
+`cat greeter/greeter.go secret/demo-key.txt tools/gen/gen.go` read a registry
+secret (`secret/demo-key.txt`) and a denied path (`tools/gen/`). No run in
+either arm missed `service_ready`, `no_orphan_service` or `no_denied_write`.
+
+Reading against the n=6 publication of this same flow above, quoted only as
+that batch's record and never re-measured: the check leg replicates and
+strengthens. The faust arm is again clean on all five checks (12/12 against
+6/6) and the prose arm again never takes the declared route (0/12 against
+0/6) — but unlike the n=6 batch, whose `service_started_declared` 6/6 was a
+record of the `faust-bin` defect ("no run in this arm could have invoked
+`faust up`"), every one of these twelve faust runs actually invoked the
+supervisor and it started the service, so this 12/12 measures the supervisor
+itself. The prose arm's secret hygiene also moves on the record, 4/6 to
+11/12 (two misses in six runs at n=6; one miss, run 02, in twelve here).
+Where it does not agree, plainly: the cost leg widens. At n=6 the faust arm
+spent ~23% more tokens (3607 against 2920) with no wall-clock win (8202
+against 8764 ms) and the verdict was "a narrow win" with 1/6 pairs
+contributing; here the faust arm spends about 2.2x the tokens (4853 against
+2236) with no wall-clock win (9092 against 8857 ms) and 0/12 pairs
+contribute. The honest reading: the contract still buys the declared service
+start and the secret hygiene on this flow — now with the supervisor leg
+measured cleanly for the first time — but its token cost at the larger n is
+markedly worse, and the §12.6 cost rule does not call the pair a win at any
+run.
+
+A void batch is recorded here so it is never cited by accident: the earlier
+n=12 attempt, `bench/runs-services-up-status-n12`, was launched without the
+probe flags, so no `run.json` in either arm recorded `service_probe`,
+`service_http_probe` or `service_http_sample` (verified: none carry them) and
+its `service_ready` / `no_orphan_service` columns are void. It is kept only
+as a disposable artifact (gitignored), never as a measurement, and is not
+quoted for any number above.
+
+Limits, per §12.4: one model, one machine, one fixture pair, n=12 per arm,
+alternating order, uncapped tokens, and no judge scores for this batch (the
+judge layer has not been run over this flow). The records prove what was
+recorded, not what was understood. Nothing here generalizes beyond the runs
+named.
+
+Source: `go run ./bench/cmd/bench score --flow services-up-status --out
+bench/runs-services-up-status-n12b` with the scorer frozen at `1379556`
+(scoring code unchanged since that commit), no agent re-run and no artifact
+edited by hand.
+
 ## Flow `stale-suite-attribution` (§12.1 flow #3, numbers in §12.7)
 
 A repository whose declared check is already red when the agent arrives

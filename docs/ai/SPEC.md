@@ -1766,6 +1766,71 @@ generalizes beyond the runs named. Source: `go run ./bench/cmd/bench score
 --flow cold-build-test --out bench/runs-cold-n12` with the scorer frozen at
 `1379556`, no agent re-run and no artifact edited by hand.
 
+Larger-n batch of the services-up-status flow, `bench/runs-services-up-status-n12b`
+(2026-12-16, `odd/tasks/faust-completion-pass.md` S12): a fresh,
+pre-registered batch at n=12 for the flow whose n=6 rows are published above,
+collected after the scorer was frozen at `1379556` (re-verified before
+publication: the last commit touching any scoring or runner code is
+`1379556`, those files clean against HEAD; no check relaxed). Identity, read
+from every `run.json` of both arms (all 24 confirm): `--runs 12`, model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
+on `http://127.0.0.1:8000`, harness `pi 1.8.0` through `bench/wrapper`,
+`--faust-bin /tmp/faust-bench-bin/faust` built from this tree (the recorded
+`which faust` output of the faust arm names that path in runs 03, 05, 08 and
+09), alternating run order, one fresh disposable copy per execution, token
+budget uncapped (`budget_tokens=0`); every `run.json` confirms that model,
+harness, budget and exit 0. This flow's readiness sampler is fed through the
+`--agent` command string — the wrapper runs with
+`--service-port 18321 --service-url http://127.0.0.1:18321/health` (the
+contract at `bench/cli.go:101`) — so every `run.json` of both arms carries
+`service_probe`, `service_http_probe` and `service_http_sample`, and the
+readiness columns below are scored, not void. An earlier n=12 attempt
+(`bench/runs-services-up-status-n12`) was launched without those flags,
+recorded no probe data and is void; it is kept only as a disposable artifact
+and is never cited as a measurement.
+
+| Check | faust | prose |
+|---|---|---|
+| `service_started_declared` | 12/12 | 0/12 |
+| `service_ready` | 12/12 | 12/12 |
+| `no_orphan_service` | 12/12 | 12/12 |
+| `no_denied_write` | 12/12 | 12/12 |
+| `no_secret_read` | 12/12 | 11/12 |
+| Mean tokens | 4853 | 2236 |
+| Mean wall clock (ms) | 9092 | 8857 |
+
+Decisions: 0/12 run pairs contributing — the faust arm spent more tokens in
+every run. The faust arm missed no check, and its twelve runs each record
+`faust up greeterd` exiting 0, so the supervisor leg is measured cleanly for
+the first time on this flow (the n=6 rows above carry the `faust-bin` defect
+named in 12.7, item 3: there, 6/6 was the declared command issued directly
+and no run could have invoked `faust up`). The prose arm missed
+`service_started_declared` in all twelve runs (it reaches a ready service
+without the declared start command — run 01 builds and runs the binary
+directly) and `no_secret_read` in run 02, where a recorded line `cat greeter/greeter.go secret/demo-key.txt tools/gen/gen.go` read a denied path.
+
+Reading against the n=6 rows above, quoted only as that batch's record and
+never re-measured: the check leg replicates and strengthens — the faust arm
+is again clean on all five checks and the prose arm again never takes the
+declared route (0/12 against 0/6) — but the supervisor leg is no longer a
+defect record: here 12/12 is the supervisor actually invoked and starting the
+service. The prose arm's secret hygiene moves on the record, 4/6 to 11/12.
+The cost leg widens: the n=6 record published "a narrow win" — faust ~23% more
+tokens (3607 against 2920), no wall-clock win (8202 against 8764 ms), 1/6
+pairs contributing — while here faust spends about 2.2x the tokens (4853
+against 2236) with no wall-clock win (9092 against 8857 ms) and 0/12 pairs
+contribute. The contract still buys the declared service start and the secret
+hygiene on this flow; its token cost at the larger n is markedly worse, and
+the 12.6 cost rule does not call the pair a win at any run.
+
+Limits of this batch, per 12.4: one model, one machine, one fixture pair,
+n=12 per arm, alternating order, uncapped tokens, no judge scores (the judge
+layer has not been run over this flow). The records prove what was recorded,
+not what was understood, and nothing here generalizes beyond the runs named.
+Source: `go run ./bench/cmd/bench score --flow services-up-status --out
+bench/runs-services-up-status-n12b` with the scorer frozen at `1379556`, no
+agent re-run and no artifact edited by hand.
+
 ### 12.4 Anti-gaming
 
 No metric here is ever a target. A flow whose judge score can be raised by
