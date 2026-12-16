@@ -9,8 +9,15 @@ package main
 // What they pin, in the spec's language:
 //   - S16: the check set comes from verification.checks[] and commands.* as
 //     already declared; --only narrows by name or command substring.
-//   - S17: identity is (sha, tree_hash, diff_hash, dirty); without git the
-//     verdict is incomparable and the exit code is never 0.
+//   - S17 / faust-content-identity: identity is (sha, tree_hash, diff_hash,
+//     dirty) where a commit resolves; where no commit resolves (no git
+//     binary, no repository, or a repository with no commit) the identity is
+//     a content identity — kind "content", empty sha, a sha256 digest over
+//     the repository's files — and measuring, attribution and the fixed exit
+//     codes keep working. The content identity never writes into the user's
+//     repository. Incomparable remains reachable when the content identity
+//     itself cannot be computed (unreadable file, walk error), and the exit
+//     code is never 0 on it.
 //   - S18/S19: newly_failing needs a passing base run; a check not measured in
 //     head is not_measured, never newly_failing and never green; the six exit
 //     codes keep their meanings.
@@ -29,6 +36,7 @@ package main
 
 import (
 	"encoding/json"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -459,26 +467,290 @@ func TestBaselineRefRecordsAgainstTheNamedCommit(t *testing.T) {
 	}
 }
 
-// ── S17: no git, no identity, never exit 0 ──────────────────────────────
+// ── faust-content-identity S3/S4/S5: content identity where no commit resolves ──
 
-func TestBaselineIncomparableWithoutGit(t *testing.T) {
-	bin := faustBin(t)
+// contentRepoDir builds a plain directory holding the manifest and an ignore
+// file, with no git anywhere: the place the daily verb used to refuse.
+func contentRepoDir(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
 	writeRepoFile(t, filepath.Join(dir, "faust.yml"), attributionManifest)
+	writeRepoFile(t, filepath.Join(dir, "src.txt"), "ok\n")
+	writeRepoFile(t, filepath.Join(dir, ".gitignore"), "counter.txt\n*.log\nlogs/\n/root-only.txt\n")
+	return dir
+}
+
+func TestBaselineContentIdentityWithoutRepository(t *testing.T) {
+	bin := faustBin(t)
+	dir := contentRepoDir(t)
 	state := t.TempDir()
+
+	// No grant: exit 5, nothing executed, nothing written (S21 unchanged).
+	r := runBaselineCLI(t, bin, dir, state, "baseline", "--json")
+	if r.exit != 5 {
+		t.Fatalf("exit = %d, want 5 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if n := counterLines(t, dir); n != 0 {
+		t.Fatalf("the ungranted run executed checks (%d appends)", n)
+	}
+	if files := stateFiles(t, state); len(files) != 0 {
+		t.Fatalf("the ungranted run wrote state: %v", files)
+	}
+
+	grantAllCLI(t, bin, dir, state)
+
+	r = runBaselineCLI(t, bin, dir, state, "baseline", "--json")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0: a directory with no git must still measure (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	env := oneEnvelope(t, r)
+	data := env["data"].(map[string]any)
+	identity, _ := data["identity"].(map[string]any)
+	if identity == nil {
+		t.Fatalf("data.identity missing: %v", data)
+	}
+	if identity["kind"] != "content" {
+		t.Fatalf("identity.kind = %v, want content", identity["kind"])
+	}
+	if identity["sha"] != "" {
+		t.Fatalf("identity.sha = %v, want empty: no commit resolves", identity["sha"])
+	}
+	tree, _ := identity["tree_hash"].(string)
+	if !strings.HasPrefix(tree, "sha256:") || len(tree) != len("sha256:")+64 {
+		t.Fatalf("identity.tree_hash = %v, want sha256:<64 hex>", identity["tree_hash"])
+	}
+	if identity["diff_hash"] != "" || identity["dirty"] != false {
+		t.Fatalf("identity claims a diff/dirty against a base that does not exist: %v", identity)
+	}
+	if data["recorded"] != true || data["replayed"] != false {
+		t.Fatalf("data = %v, want recorded:true replayed:false", data)
+	}
+	for _, c := range envelopeChecks(t, env) {
+		if c["status"] != "passed" || c["measured"] != true {
+			t.Fatalf("check %v is not a measured pass", c)
+		}
+	}
+
+	// The content identity never writes into the user's repository: no .git
+	// appears, whatever the manifest declares.
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); !os.IsNotExist(err) {
+		t.Fatalf("the content identity wrote a .git into the user's repository: %v", err)
+	}
+
+	// S4/S20: ignored paths keep the identity stable. The build check already
+	// wrote counter.txt (ignored); a stray log is ignored too, and the same
+	// identity replays — nothing is measured again.
+	writeRepoFile(t, filepath.Join(dir, "any.log"), "noise\n")
+	replay := runBaselineCLI(t, bin, dir, state, "baseline", "--json")
+	if replay.exit != 0 {
+		t.Fatalf("replay exit = %d, want 0 (stdout: %q)", replay.exit, replay.stdout)
+	}
+	rdata := oneEnvelope(t, replay)["data"].(map[string]any)
+	if rdata["replayed"] != true || rdata["recorded"] != false {
+		t.Fatalf("replay data = %v, want replayed:true recorded:false", rdata)
+	}
+	if n := counterLines(t, dir); n != 1 {
+		t.Fatalf("the replay executed the checks (%d appends, want 1)", n)
+	}
+
+	// Text mode is honest: it names the content identity and never claims a
+	// clean/dirty comparison against a base commit that does not exist (S3).
+	text := runBaselineCLI(t, bin, dir, state, "baseline", "--remeasure")
+	if text.exit != 0 {
+		t.Fatalf("text exit = %d, want 0 (stdout: %q)", text.exit, text.stdout)
+	}
+	if !strings.Contains(text.stdout, "content-") {
+		t.Fatalf("text must name the content identity: %q", text.stdout)
+	}
+	if strings.Contains(text.stdout, "dirty") || strings.Contains(text.stdout, "clean") {
+		t.Fatalf("text must not claim clean/dirty against a base that does not exist: %q", text.stdout)
+	}
+}
+
+func TestBaselineContentIdentityWithoutGitBinary(t *testing.T) {
+	// S3: no git binary on the PATH is one of the three no-commit cases, and
+	// it must not refuse the measurement.
+	bin := faustBin(t)
+	dir := t.TempDir()
+	writeRepoFile(t, filepath.Join(dir, "faust.yml"), `version: 1
+name: demo
+short: demo
+purpose: No git binary repository.
+path: "."
+commands:
+  build: printf x >> counter.txt
+`)
+	writeRepoFile(t, filepath.Join(dir, ".gitignore"), "/counter.txt\n")
+	state := t.TempDir()
+
+	// A PATH carrying nothing but sh: git cannot be found, and the declared
+	// check (a shell builtin) still runs.
+	binDir := t.TempDir()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatalf("sh not available: %v", err)
+	}
+	if err := os.Symlink(sh, filepath.Join(binDir, "sh")); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) runResult {
+		cmd := exec.Command(bin, append([]string{"--state", state}, args...)...)
+		cmd.Dir = dir
+		var env []string
+		for _, e := range hermeticEnv(t) {
+			if !strings.HasPrefix(e, "PATH=") {
+				env = append(env, e)
+			}
+		}
+		env = append(env, "PATH="+binDir, "FAUST_GRANTS="+filepath.Join(state, "grants.yml"))
+		cmd.Env = env
+		var stdout, stderr strings.Builder
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		exit := 0
+		if err != nil {
+			ee, ok := err.(*exec.ExitError)
+			if !ok {
+				t.Fatalf("run %v: %v", args, err)
+			}
+			exit = ee.ExitCode()
+		}
+		return runResult{exit: exit, stdout: stdout.String(), stderr: stderr.String()}
+	}
+
+	grant := run("grant", "--all")
+	if grant.exit != 0 {
+		t.Fatalf("grant exit = %d (stdout: %q stderr: %q)", grant.exit, grant.stdout, grant.stderr)
+	}
+	r := run("baseline", "--json")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0: no git binary must not refuse the measurement (stdout: %q)", r.exit, r.stdout)
+	}
+	data := oneEnvelope(t, r)["data"].(map[string]any)
+	identity, _ := data["identity"].(map[string]any)
+	if identity == nil || identity["kind"] != "content" {
+		t.Fatalf("identity = %v, want the content identity", data["identity"])
+	}
+	if n := counterLines(t, dir); n != 1 {
+		t.Fatalf("the checks ran %d times, want 1", n)
+	}
+}
+
+func TestBaselineContentIdentityIsCloneStable(t *testing.T) {
+	// S3: the content identity is deterministic across clones — the same tree
+	// on another path yields the same digest.
+	bin := faustBin(t)
+	src := contentRepoDir(t)
+	dst := filepath.Join(t.TempDir(), "clone")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFixtureTree(t, src, dst); err != nil {
+		t.Fatal(err)
+	}
+	stateSrc, stateDst := t.TempDir(), t.TempDir()
+	grantAllCLI(t, bin, src, stateSrc)
+	grantAllCLI(t, bin, dst, stateDst)
+
+	rs := runBaselineCLI(t, bin, src, stateSrc, "baseline", "--json")
+	rd := runBaselineCLI(t, bin, dst, stateDst, "baseline", "--json")
+	if rs.exit != 0 || rd.exit != 0 {
+		t.Fatalf("baseline exits = %d / %d, want 0 / 0 (stdout: %q / %q)", rs.exit, rd.exit, rs.stdout, rd.stdout)
+	}
+	sID := oneEnvelope(t, rs)["data"].(map[string]any)["identity"].(map[string]any)
+	dID := oneEnvelope(t, rd)["data"].(map[string]any)["identity"].(map[string]any)
+	if sID["kind"] != "content" || dID["kind"] != "content" {
+		t.Fatalf("identities = %v / %v, want content identities", sID, dID)
+	}
+	if sID["tree_hash"] != dID["tree_hash"] {
+		t.Fatalf("clone digest differs: %v vs %v", sID["tree_hash"], dID["tree_hash"])
+	}
+}
+
+// copyFixtureTree copies the files of src into dst (the fixtures carry no
+// symlinks or empty directories).
+func copyFixtureTree(t *testing.T, src, dst string) error {
+	t.Helper()
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, rerr := filepath.Rel(src, p)
+		if rerr != nil {
+			return rerr
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+}
+
+func TestBaselineContentIdentityStateDirInsideRepo(t *testing.T) {
+	// S4: the state directory never enters the digest, even when it lives
+	// inside the repository: the record written by the first run must not move
+	// the identity of the second.
+	bin := faustBin(t)
+	dir := contentRepoDir(t)
+	state := filepath.Join(dir, "faust-state")
+	grantAllCLI(t, bin, dir, state)
+
+	first := runBaselineCLI(t, bin, dir, state, "baseline", "--json")
+	if first.exit != 0 {
+		t.Fatalf("first baseline exit = %d (stdout: %q)", first.exit, first.stdout)
+	}
+	if files := stateFiles(t, state); len(files) != 1 {
+		t.Fatalf("state files = %v, want one record", files)
+	}
+	second := runBaselineCLI(t, bin, dir, state, "baseline", "--json")
+	if second.exit != 0 {
+		t.Fatalf("second baseline exit = %d (stdout: %q)", second.exit, second.stdout)
+	}
+	sdata := oneEnvelope(t, second)["data"].(map[string]any)
+	if sdata["replayed"] != true {
+		t.Fatalf("second baseline data = %v, want replayed:true (the state dir wrote inside the repo between the runs)", sdata)
+	}
+}
+
+func TestBaselineContentIdentityUnreadableFileExits4(t *testing.T) {
+	// S5: fail-closed is untouched — when the content identity itself cannot
+	// be computed, the verdict is incomparable, nothing runs and the exit is 4.
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 files")
+	}
+	bin := faustBin(t)
+	dir := contentRepoDir(t)
+	secret := filepath.Join(dir, "secret.txt")
+	writeRepoFile(t, secret, "classified\n")
+	if err := os.Chmod(secret, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	grantAllCLI(t, bin, dir, state)
 
 	r := runBaselineCLI(t, bin, dir, state, "baseline", "--json")
 	if r.exit != 4 {
-		t.Fatalf("exit = %d, want 4 (stdout: %q)", r.exit, r.stdout)
+		t.Fatalf("exit = %d, want 4 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
 	env := oneEnvelope(t, r)
-	if env["ok"] != false {
-		t.Fatalf("ok = %v, want false", env["ok"])
-	}
 	errObj, _ := env["error"].(map[string]any)
-	msg, _ := errObj["message"].(string)
-	if !strings.Contains(msg, "incomparable") {
+	if errObj == nil || errObj["code"] != "external_failure" {
+		t.Fatalf("error = %v, want external_failure", env["error"])
+	}
+	if msg, _ := errObj["message"].(string); !strings.Contains(msg, "incomparable") {
 		t.Fatalf("message = %q, want the verdict incomparable", msg)
+	}
+	for _, c := range envelopeChecks(t, env) {
+		if c["attribution"] != "incomparable" || c["measured"] != false {
+			t.Fatalf("check %v is not an incomparable unmeasured row", c)
+		}
 	}
 	if n := counterLines(t, dir); n != 0 {
 		t.Fatalf("an incomparable identity still executed checks (%d appends)", n)
@@ -486,13 +758,115 @@ func TestBaselineIncomparableWithoutGit(t *testing.T) {
 	if files := stateFiles(t, state); len(files) != 0 {
 		t.Fatalf("an incomparable identity wrote state: %v", files)
 	}
+}
 
-	delta := runBaselineCLI(t, bin, dir, state, "delta")
-	if delta.exit != 4 {
-		t.Fatalf("delta exit = %d, want 4", delta.exit)
+// ── faust-content-identity S6: delta and check attribute in content mode ──
+
+func TestDeltaContentModeAttributesAgainstRecordedContent(t *testing.T) {
+	bin := faustBin(t)
+	dir := contentRepoDir(t)
+	state := t.TempDir()
+	grantAllCLI(t, bin, dir, state)
+
+	// No recorded base: registers one and exits 3, naming the command to
+	// repeat — exactly as in git mode (S6).
+	r := runBaselineCLI(t, bin, dir, state, "delta", "--json")
+	if r.exit != 3 {
+		t.Fatalf("exit = %d, want 3 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
-	if !strings.Contains(delta.stdout, "incomparable") {
-		t.Fatalf("delta text = %q, want the verdict incomparable", delta.stdout)
+	if !strings.Contains(r.stdout, "faust delta") || !strings.Contains(r.stdout, "no baseline") {
+		t.Fatalf("the registration must name the command to repeat: %q", r.stdout)
+	}
+
+	// A real edit: the declared grep starts failing, and the content identity
+	// moved with it.
+	writeRepoFile(t, filepath.Join(dir, "src.txt"), "bad\n")
+	d := runBaselineCLI(t, bin, dir, state, "delta", "--json")
+	if d.exit != 4 {
+		t.Fatalf("exit = %d, want 4 (stdout: %q stderr: %q)", d.exit, d.stdout, d.stderr)
+	}
+	env := oneEnvelope(t, d)
+	data := env["data"].(map[string]any)
+	identity, _ := data["identity"].(map[string]any)
+	if identity == nil || identity["kind"] != "content" {
+		t.Fatalf("identity = %v, want the content identity", data["identity"])
+	}
+	base, _ := data["base_identity"].(map[string]any)
+	if base == nil || base["kind"] != "content" {
+		t.Fatalf("base_identity = %v, want the recorded content identity", data["base_identity"])
+	}
+	if base["tree_hash"] == identity["tree_hash"] {
+		t.Fatal("base and head content identities are equal: the edit did not move the identity")
+	}
+	byName := map[string]map[string]any{}
+	for _, c := range envelopeChecks(t, env) {
+		byName[c["name"].(string)] = c
+	}
+	if got := byName["commands.test"]["attribution"]; got != "newly_failing" {
+		t.Fatalf("commands.test attribution = %v, want newly_failing", got)
+	}
+	if byName["commands.test"]["measured"] != true {
+		t.Fatalf("commands.test measured = %v, want true", byName["commands.test"]["measured"])
+	}
+	if got := byName["commands.build"]["attribution"]; got != "passed" {
+		t.Fatalf("commands.build attribution = %v, want passed", got)
+	}
+
+	// The edited identity is now recorded: a repeat replays and exits 4 — a
+	// replay is not a green (S25.2, as in git mode).
+	again := runBaselineCLI(t, bin, dir, state, "delta", "--json")
+	if again.exit != 4 {
+		t.Fatalf("repeat delta exit = %d, want 4 (replay is not a green) (stdout: %q)", again.exit, again.stdout)
+	}
+	if oneEnvelope(t, again)["data"].(map[string]any)["replayed"] != true {
+		t.Fatalf("repeat delta did not replay: %q", again.stdout)
+	}
+}
+
+func TestCheckContentMode(t *testing.T) {
+	// S6: the daily verb works in content mode: register the base (exit 3),
+	// replay is not a green (exit 4), and a real edit is attributed against
+	// the recorded content identity.
+	bin := faustBin(t)
+	dir := contentRepoDir(t)
+	state := t.TempDir()
+	grantAllCLI(t, bin, dir, state)
+
+	c1 := runBaselineCLI(t, bin, dir, state, "check", "--json")
+	if c1.exit != 3 {
+		t.Fatalf("first check exit = %d, want 3 (registered the base) (stdout: %q)", c1.exit, c1.stdout)
+	}
+	if base := oneEnvelope(t, c1)["data"].(map[string]any)["base"]; base != "recorded-now" {
+		t.Fatalf("data.base = %v, want recorded-now", base)
+	}
+
+	c2 := runBaselineCLI(t, bin, dir, state, "check", "--json")
+	if c2.exit != 4 {
+		t.Fatalf("second check exit = %d, want 4 (replay is not a green) (stdout: %q)", c2.exit, c2.stdout)
+	}
+	if base := oneEnvelope(t, c2)["data"].(map[string]any)["base"]; base != "replayed" {
+		t.Fatalf("data.base = %v, want replayed", base)
+	}
+
+	writeRepoFile(t, filepath.Join(dir, "src.txt"), "bad\n")
+	c3 := runBaselineCLI(t, bin, dir, state, "check", "--json")
+	if c3.exit != 4 {
+		t.Fatalf("edited check exit = %d, want 4 (stdout: %q stderr: %q)", c3.exit, c3.stdout, c3.stderr)
+	}
+	env := oneEnvelope(t, c3)
+	data := env["data"].(map[string]any)
+	if base := data["base"]; base != "compared-against" {
+		t.Fatalf("data.base = %v, want compared-against", base)
+	}
+	byName := map[string]map[string]any{}
+	for _, c := range envelopeChecks(t, env) {
+		byName[c["name"].(string)] = c
+	}
+	if got := byName["commands.test"]["attribution"]; got != "newly_failing" {
+		t.Fatalf("commands.test attribution = %v, want newly_failing", got)
+	}
+	if got := byName["commands.build"]["attribution"]; got != "passed" {
+		t.Fatalf("commands.build attribution = %v, want passed", got)
 	}
 }
 

@@ -96,7 +96,8 @@ to date:
   happened in `data.base`: `recorded-now`, `replayed` or `compared-against`.
 - **`faust baseline`** records what each declared check returns at this tree —
   its exit code and a digest of its output — keyed by the identity
-  `(commit, tree, uncommitted diff, dirty)`. It exits 0 when a record exists for
+  `(commit, tree, uncommitted diff, dirty)`, or by a content identity where no
+  commit resolves (below). It exits 0 when a record exists for
   that identity and every declared check in it was measured — passed or failed —
   whether it was measured now or replayed from the record, and it says which: its
   contract is "there is a base", not "everything passes". A check that could not
@@ -117,7 +118,28 @@ to date:
 
 The record lives in the state dir (`baseline/<repo-key>.json`, at most eight
 entries), never in the repository, and deleting it loses attribution history and
-nothing else. An entry that serves as a base is never overwritten: measuring one
+nothing else.
+
+Identity, stated honestly: where git resolves a commit, the identity is that
+four-tuple and nothing else moves. Where no commit resolves — no git binary, no
+repository, or a repository with no commit — the same three commands measure
+under a **content identity** instead: `kind: "content"`, an empty `sha`, and a
+`sha256:` digest over the repository's files, deterministic across clones and
+machines, never pretending to be a commit and never claiming a clean/dirty
+comparison against a base that does not exist. It is computed by reading, never
+by writing: no `git init`, no index, nothing in the worktree. `.git` and the
+state dir never enter the digest, and ignored paths follow a documented
+`.gitignore` subset (root and nested `.gitignore` files; `*`, `?` and `**`
+components; directory and root-anchored patterns; `!` negation with
+last-match-wins; character classes and escapes matched literally) — the full
+declaration lives in SPEC §4.3 and the served limits. `delta` and `check`
+attribute against the recorded content identity of the same repo key: register
+one (exit 3) when absent, a replay is not a green — exactly as in git mode.
+`incomparable` remains reachable when no identity can be computed at all: an
+explicit `--ref` that does not resolve, or a content walk that fails on an
+unreadable file.
+
+An entry that serves as a base is never overwritten: measuring one
 tree twice keeps both observations beside each other, and when they disagree the
 verdict is `unstable` — two samples of one identity, a fact about the measurement
 rather than a cause, because no edit happened between them. Every row says how

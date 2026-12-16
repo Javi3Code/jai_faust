@@ -10,6 +10,7 @@ package baseline
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,7 +94,7 @@ func rec(name, cmd, status, digest string, exit int) CheckRecord {
 
 func TestIdentityCleanTree(t *testing.T) {
 	repo := gitRepo(t)
-	id, err := ComputeIdentity(repo, "")
+	id, err := ComputeIdentity(repo, "", "")
 	if err != nil {
 		t.Fatalf("ComputeIdentity: %v", err)
 	}
@@ -109,7 +110,7 @@ func TestIdentityCleanTree(t *testing.T) {
 	if strings.Contains(id.String(), repo) {
 		t.Fatalf("identity must not carry the repo path: %q", id.String())
 	}
-	again, err := ComputeIdentity(repo, "")
+	again, err := ComputeIdentity(repo, "", "")
 	if err != nil {
 		t.Fatalf("ComputeIdentity (repeat): %v", err)
 	}
@@ -120,14 +121,14 @@ func TestIdentityCleanTree(t *testing.T) {
 
 func TestIdentityDirtyIsPartOfIdentity(t *testing.T) {
 	repo := gitRepo(t)
-	clean, err := ComputeIdentity(repo, "")
+	clean, err := ComputeIdentity(repo, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	src := filepath.Join(repo, "src.txt")
 	writeFile(t, src, "bad\n")
-	dirty1, err := ComputeIdentity(repo, "")
+	dirty1, err := ComputeIdentity(repo, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +145,7 @@ func TestIdentityDirtyIsPartOfIdentity(t *testing.T) {
 		t.Fatalf("Clean() = %+v, want the clean identity %+v", got, clean)
 	}
 
-	again, err := ComputeIdentity(repo, "")
+	again, err := ComputeIdentity(repo, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestIdentityDirtyIsPartOfIdentity(t *testing.T) {
 	}
 
 	writeFile(t, src, "worse\n")
-	dirty2, err := ComputeIdentity(repo, "")
+	dirty2, err := ComputeIdentity(repo, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +165,7 @@ func TestIdentityDirtyIsPartOfIdentity(t *testing.T) {
 	// Untracked content is part of the identity too: a new file the checks
 	// read must move the identity.
 	writeFile(t, filepath.Join(repo, "extra.txt"), "x\n")
-	dirty3, err := ComputeIdentity(repo, "")
+	dirty3, err := ComputeIdentity(repo, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,7 @@ func TestIdentityRefIsTheBaseCommit(t *testing.T) {
 	writeFile(t, filepath.Join(repo, "second.txt"), "two\n")
 	gitCommit(t, repo, "second")
 
-	id, err := ComputeIdentity(repo, first)
+	id, err := ComputeIdentity(repo, first, "")
 	if err != nil {
 		t.Fatalf("ComputeIdentity --ref: %v", err)
 	}
@@ -191,18 +192,340 @@ func TestIdentityRefIsTheBaseCommit(t *testing.T) {
 	}
 }
 
-func TestIdentityIncomparableWithoutGit(t *testing.T) {
+// ── content identity (faust-content-identity S3-S6) ──────────────────────
+
+// contentRepo builds a plain directory holding a manifest and an ignore file,
+// with no git anywhere: the place the daily verb used to refuse.
+func contentRepo(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
-	id, err := ComputeIdentity(dir, "")
+	writeFile(t, filepath.Join(dir, "faust.yml"), "version: 1\nname: demo\nshort: demo\npurpose: Content identity repository.\npath: \".\"\n")
+	writeFile(t, filepath.Join(dir, "src.txt"), "ok\n")
+	writeFile(t, filepath.Join(dir, ".gitignore"), "counter.txt\n*.log\nlogs/\n/root-only.txt\n")
+	return dir
+}
+
+// copyTree copies the files of src into dst (the fixtures carry no symlinks).
+func copyTree(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, rerr := filepath.Rel(src, p)
+		if rerr != nil {
+			return rerr
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestContentIdentityWhereNoCommitResolves(t *testing.T) {
+	// S3: no git binary, no repository, or a repository with no commit — the
+	// identity is a content identity, never a commit that does not exist.
+	dir := contentRepo(t)
+	id, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatalf("ComputeIdentity on a directory with no git: %v (want a content identity)", err)
+	}
+	if id.Kind != ContentKind {
+		t.Fatalf("kind = %q, want %q", id.Kind, ContentKind)
+	}
+	if id.Sha != "" {
+		t.Fatalf("sha = %q, want empty: no commit resolves", id.Sha)
+	}
+	if !strings.HasPrefix(id.TreeHash, "sha256:") || len(id.TreeHash) != len("sha256:")+64 {
+		t.Fatalf("tree_hash = %q, want sha256:<64 hex>", id.TreeHash)
+	}
+	if id.DiffHash != "" || id.Dirty {
+		t.Fatalf("content identity claims a diff/dirty against a base that does not exist: %+v", id)
+	}
+	again, err := ComputeIdentity(dir, "", "")
+	if err != nil || !id.Equal(again) {
+		t.Fatalf("content identity is not deterministic: %+v vs %+v (%v)", id, again, err)
+	}
+}
+
+func TestContentIdentityIsCloneStable(t *testing.T) {
+	// S3: deterministic across clones and machines, and an edit moves it.
+	src := contentRepo(t)
+	dst := filepath.Join(t.TempDir(), "clone")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copyTree(t, src, dst)
+	idA, errA := ComputeIdentity(src, "", "")
+	idB, errB := ComputeIdentity(dst, "", "")
+	if errA != nil || errB != nil {
+		t.Fatalf("ComputeIdentity: %v / %v", errA, errB)
+	}
+	if !idA.Equal(idB) {
+		t.Fatalf("clone identity differs: %+v vs %+v", idA, idB)
+	}
+	writeFile(t, filepath.Join(src, "src.txt"), "changed\n")
+	idC, err := ComputeIdentity(src, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idC.Equal(idA) || idC.TreeHash == idA.TreeHash {
+		t.Fatal("an edit did not move the content identity")
+	}
+}
+
+func TestContentIdentityHonestRendering(t *testing.T) {
+	// S3: Short() and String() never claim a base commit that does not exist,
+	// and never say clean or dirty.
+	id := Identity{TreeHash: "sha256:" + strings.Repeat("ab", 32), Kind: ContentKind}
+	short := id.Short()
+	if !strings.HasPrefix(short, "content-") {
+		t.Fatalf("Short() = %q, want the content- prefix", short)
+	}
+	if strings.Contains(short, "dirty") || strings.Contains(short, "+") {
+		t.Fatalf("Short() = %q, must not claim a dirty marker", short)
+	}
+	s := id.String()
+	if !strings.Contains(s, "kind=content") {
+		t.Fatalf("String() = %q, want the kind named", s)
+	}
+	if strings.Contains(s, "dirty") || strings.Contains(s, "sha=") || strings.Contains(s, "(clean)") {
+		t.Fatalf("String() = %q, must not claim sha/diff/dirty against a base that does not exist", s)
+	}
+}
+
+func TestContentIdentityExplicitRefStaysIncomparable(t *testing.T) {
+	// S2/S5: --ref naming a revision that does not resolve stays incomparable;
+	// the content fallback belongs to the default HEAD only. And where a
+	// commit does resolve, the git identity is unchanged (S2).
+	repo := gitRepo(t)
+	_, err := ComputeIdentity(repo, "nosuchref", "")
 	if err == nil {
-		t.Fatalf("want an incomparable error, got identity %+v", id)
+		t.Fatal("want an incomparable error for an explicit --ref that does not resolve")
 	}
 	var inc *IncomparableError
 	if !errors.As(err, &inc) {
 		t.Fatalf("error = %T %v, want *IncomparableError", err, err)
 	}
-	if !strings.Contains(err.Error(), "not a git repository") {
-		t.Fatalf("error must name the cause: %q", err.Error())
+	id, err := ComputeIdentity(repo, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.Kind != "" || len(id.Sha) != 40 || len(id.TreeHash) != 40 {
+		t.Fatalf("the git identity changed: %+v", id)
+	}
+}
+
+func TestContentIdentityNoCommitRepository(t *testing.T) {
+	// S3: a repository with no commit is covered by the content identity.
+	gitAvailable(t)
+	dir := t.TempDir()
+	gitRun(t, dir, "init", "-q")
+	writeFile(t, filepath.Join(dir, "src.txt"), "ok\n")
+	id, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatalf("a repository with no commit must still get an identity: %v", err)
+	}
+	if id.Kind != ContentKind || id.Sha != "" {
+		t.Fatalf("identity = %+v, want the content identity", id)
+	}
+}
+
+func TestContentIdentityGitignoreSubset(t *testing.T) {
+	// S4: ignored paths must not destabilise the identity. The subset is the
+	// one declared in SPEC and the served limits: unanchored basename match,
+	// *.log-style globs, directory patterns, root-anchored patterns, negation
+	// (last match wins) and nested .gitignore files.
+	dir := contentRepo(t)
+	base, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// counter.txt (unanchored, at any depth), *.log (glob), logs/ (directory)
+	// and /root-only.txt (root-anchored) are written: the identity does not
+	// move.
+	writeFile(t, filepath.Join(dir, "counter.txt"), "xxxx\n")
+	writeFile(t, filepath.Join(dir, "any.log"), "noise\n")
+	writeFile(t, filepath.Join(dir, "logs", "build.log"), "noise\n")
+	writeFile(t, filepath.Join(dir, "root-only.txt"), "noise\n")
+	writeFile(t, filepath.Join(dir, "sub", "counter.txt"), "xxxx\n")
+	after, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.Equal(base) {
+		t.Fatalf("ignored paths moved the identity: %s vs %s", base.TreeHash, after.TreeHash)
+	}
+
+	// A negation re-includes what an earlier pattern matched: !keep.log
+	// against *.log, last match wins.
+	writeFile(t, filepath.Join(dir, ".gitignore"), "*.log\n!keep.log\n")
+	rebased, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "keep.log"), "kept\n")
+	withKeep, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withKeep.Equal(rebased) {
+		t.Fatal("!keep.log did not re-include the file: negation broken")
+	}
+	writeFile(t, filepath.Join(dir, "drop.log"), "dropped\n")
+	withDrop, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !withDrop.Equal(withKeep) {
+		t.Fatal("*.log ignored drop.log despite the negation above it")
+	}
+
+	// A nested .gitignore applies to its own directory only.
+	writeFile(t, filepath.Join(dir, "sub", ".gitignore"), "inner.txt\n")
+	writeFile(t, filepath.Join(dir, "sub", "inner.txt"), "x\n")
+	writeFile(t, filepath.Join(dir, "sub", "outer.txt"), "x\n")
+	nested, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "sub", "inner.txt"), "y\n")
+	afterNested, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterNested.Equal(nested) {
+		t.Fatal("editing an ignored file moved the identity")
+	}
+	writeFile(t, filepath.Join(dir, "sub", "outer.txt"), "y\n")
+	afterOuter, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterOuter.Equal(afterNested) {
+		t.Fatal("editing a non-ignored file did not move the identity")
+	}
+}
+
+func TestContentIdentityExcludesGitDirAndStateDir(t *testing.T) {
+	// S4: the state directory and .git never enter the digest.
+	dir := contentRepo(t)
+	base, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A .git directory, however empty or invalid, never enters the digest.
+	if err := os.MkdirAll(filepath.Join(dir, ".git", "objects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, ".git", "objects", "junk"), "noise\n")
+	withGit, err := ComputeIdentity(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !withGit.Equal(base) {
+		t.Fatal(".git entered the content identity")
+	}
+
+	// The state directory never enters the digest, wherever it lives.
+	state := filepath.Join(dir, "faust-state")
+	writeFile(t, filepath.Join(state, "baseline", "demo-abc.json"), `{"version":1}`)
+	withState, err := ComputeIdentity(dir, "", state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !withState.Equal(base) {
+		t.Fatalf("the state directory entered the content identity: %s vs %s", base.TreeHash, withState.TreeHash)
+	}
+	writeFile(t, filepath.Join(state, "baseline", "demo-abc.json"), `{"version":2}`)
+	withState2, err := ComputeIdentity(dir, "", state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !withState2.Equal(withState) {
+		t.Fatal("state-dir writes moved the content identity")
+	}
+}
+
+func TestContentIdentityUnreadableFileIsIncomparable(t *testing.T) {
+	// S5: incomparable remains reachable when the content identity itself
+	// cannot be computed (unreadable file, walk error).
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 files")
+	}
+	dir := contentRepo(t)
+	secret := filepath.Join(dir, "secret.txt")
+	writeFile(t, secret, "classified\n")
+	if err := os.Chmod(secret, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ComputeIdentity(dir, "", "")
+	if err == nil {
+		t.Fatal("want an incomparable error for an unreadable file")
+	}
+	var inc *IncomparableError
+	if !errors.As(err, &inc) {
+		t.Fatalf("error = %T %v, want *IncomparableError", err, err)
+	}
+	if !strings.Contains(err.Error(), "incomparable") {
+		t.Fatalf("error must say incomparable: %q", err.Error())
+	}
+}
+
+func TestResolveBaseContentMode(t *testing.T) {
+	// S6: delta attributes against the recorded content identity for the same
+	// repo key: the most recent recorded content entry that covers the declared
+	// set and is not the current identity — never a git-mode entry, never a
+	// partial record. The first observation of the same content identity is
+	// the base (the unstable case, exactly as in git mode).
+	state := t.TempDir()
+	st, _, err := Open(state, "/repo/root", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := func(tag string) Identity {
+		return Identity{TreeHash: "sha256:" + strings.Repeat(tag, 32), Kind: ContentKind}
+	}
+	c1, c2 := content("a"), content("b")
+	gitID := Identity{Sha: strings.Repeat("a", 40), TreeHash: strings.Repeat("b", 40)}
+	declared := []Check{{Name: "a"}, {Name: "b"}}
+	both := []CheckRecord{rec("a", "c", StatusPassed, "sha256:1", 0), rec("b", "c", StatusPassed, "sha256:1", 0)}
+
+	// A git-mode entry is never the base of a content identity, and a partial
+	// record never is either.
+	if _, err := st.Put(entryOf(gitID, both...), declared); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Put(entryOf(c1, both[:1]...), declared); err != nil {
+		t.Fatal(err)
+	}
+	if base := st.ResolveBase(c2, declared); base != nil {
+		t.Fatalf("a partial record became a base: %+v", base)
+	}
+	if _, err := st.Put(entryOf(c1, both...), declared); err != nil {
+		t.Fatal(err)
+	}
+	base := st.ResolveBase(c2, declared)
+	if base == nil || !base.Identity.Equal(c1) {
+		t.Fatalf("ResolveBase = %+v, want the recorded content identity %s", base, c1.TreeHash)
+	}
+	// The first observation of the current identity is its own base (the
+	// unstable case), and a different content identity is never crossed into
+	// the git entry.
+	self := st.ResolveBase(c1, declared)
+	if self == nil || !self.Identity.Equal(c1) {
+		t.Fatalf("ResolveBase(current) = %+v, want the first observation of the current identity", self)
 	}
 }
 

@@ -208,7 +208,28 @@ func (e Entry) Covers(checks []Check) bool {
 // base, so re-measuring a tree compares it against itself and a disagreement
 // is reported `unstable` instead of blaming an edit that never happened
 // (S28.3).
+//
+// A content identity (faust-content-identity S6) has no base commit: its base
+// is the first observation of the same content identity, and failing that the
+// most recent recorded content identity that covers the declared set and is
+// not the current one. The two kinds never compare — a git-mode entry is never
+// the base of a content identity, and the reverse — because the four-tuple of
+// one kind says nothing about the content of the other.
 func (s *Store) ResolveBase(current Identity, declared []Check) *Entry {
+	if current.Kind == ContentKind {
+		if entry := s.Find(current); entry != nil && entry.Covers(declared) {
+			return entry
+		}
+		for i := len(s.file.Entries) - 1; i >= 0; i-- {
+			e := s.file.Entries[i]
+			if e.Identity.Kind != ContentKind || e.Identity.Equal(current) || !e.Covers(declared) {
+				continue
+			}
+			entry := e
+			return &entry
+		}
+		return nil
+	}
 	if entry := s.Find(current.Clean()); entry != nil && entry.Covers(declared) {
 		return entry
 	}

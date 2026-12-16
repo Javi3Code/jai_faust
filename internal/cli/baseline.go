@@ -7,8 +7,11 @@ package cli
 // answer it without adding any surface the repository author must maintain
 // (S14, S16): the check set is what faust.yml already declares
 // (verification.checks[] and commands.*), measured under the identity
-// (sha, tree_hash, diff_hash, dirty) (S17) and recorded in the state dir, never
-// in the repository (S20).
+// (sha, tree_hash, diff_hash, dirty) (S17) — or, where no git commit resolves,
+// under the content identity (faust-content-identity S3): the same verdicts,
+// the same exit codes, and a base that is the recorded content identity of the
+// same repo key (S6) — recorded in the state dir, never in the repository
+// (S20).
 //
 // Shapes:
 //   - faust baseline  measures and records the current identity.
@@ -245,7 +248,7 @@ func attributionEmptyFilter(f flags, cmdName, only string, declared int, stdout 
 // computeIdentity fills ctx.identity, or reports the S17 verdict: identity is
 // incomparable, nothing is measured, and the exit code is never 0.
 func (c *attributionCtx) computeIdentity(f flags, stdout io.Writer) int {
-	id, err := baseline.ComputeIdentity(c.repoRoot, f.BtRef)
+	id, err := baseline.ComputeIdentity(c.repoRoot, f.BtRef, c.stateDir)
 	if err != nil {
 		return attributionIncomparable(f, c.cmdName, err, c.checks, stdout)
 	}
@@ -734,8 +737,11 @@ func capabilityRef(cap *suite.Capability) string {
 	return ref
 }
 
-// attributionIncomparable is the S17 verdict: git is unavailable or the
-// identity cannot be computed, so nothing was measured and the exit is 4.
+// attributionIncomparable is the S17/S5 verdict: no identity could be
+// computed — an explicit --ref that does not resolve, or a content identity
+// whose walk failed (unreadable file, walk error) — so nothing was measured
+// and the exit is 4. Where no commit resolves at all, the content identity
+// stands in and this path is not taken (faust-content-identity S3).
 func attributionIncomparable(f flags, cmdName string, err error, checks []baseline.Check, stdout io.Writer) int {
 	msg := err.Error()
 	if f.JSON {
@@ -764,7 +770,7 @@ func attributionIncomparable(f flags, cmdName string, err error, checks []baseli
 			Next: []NextEntry{{
 				By:          "agent",
 				Command:     nil,
-				Description: "an identity needs git and a commit; nothing was measured and the verdict is incomparable",
+				Description: "no measurement identity could be computed (an explicit --ref that does not resolve, or a content identity whose walk failed); nothing was measured and the verdict is incomparable",
 			}},
 		})
 		return 4

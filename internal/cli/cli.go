@@ -193,8 +193,10 @@ Commands:
                                deny_paths, deny_classes, protected_paths and lifecycle script keys (read-only)
   receipt verify [path]        validate a committed work-unit receipt (read-only; exit 0/2/3)
   baseline                     measure and record every check faust.yml already declares
+                               (identity: the base commit, or a content identity where none resolves)
   check                        measure the declared checks now and attribute them in one invocation
   delta                        attribute the current tree against the recorded baseline
+                               (the recorded content identity where no commit resolves)
   suite plan|apply|check|lock  capability plan/apply/check/lock (v3 expander)
   grant --list|--add|--allow|--revoke|--all  manage machine grants (v4 grant boundary)
   mcp --list|--serve                 list or serve capabilities over MCP (v4)
@@ -295,7 +297,12 @@ background reaper. A grant without expires_at stays valid indefinitely.
 Baseline/check/delta flags:
   --ref <rev>        measure the identity against this commit instead of HEAD
                      (nothing is checked out; the base commit and tree of the
-                     identity are the named revision)
+                     identity are the named revision). A named revision that does
+                     not resolve stays incomparable; the content identity (a
+                     sha256 digest over the repository's files, kind "content")
+                     stands in only for the default HEAD, where no git commit
+                     resolves at all — no git binary, no repository, or a
+                     repository with no commit
   --only <substr>    narrow what this run measures to the declared checks whose
                      name or command contains <substr>; the checks it leaves out
                      are not_measured, which check and delta exit 4 on, and a
@@ -312,6 +319,8 @@ Exit codes: 0 ok, 1 usage, 2 config_invalid, 3 not_found, 4 external_failure, 5 
 
 validate, ls, show, schema, init, add, edit, rm and scan are implemented in this build; so are up, down and status (v2 runtime), guard (advisory boundary check, plus the --hook git|ci script generator), suite plan|check|lock|apply (v3 expander), and grant, mcp (v4 grant boundary), plus baseline and delta (failure attribution:
 measure the declared checks, record them under (sha, tree_hash, diff_hash, dirty)
+— or, where no git commit resolves, under a content identity (a sha256 digest
+over the repository's files, kind "content", deterministic across clones) —
 in the state dir, and attribute a later run against that record; check does both
 in one invocation), and diff check (the working-tree diff judged against
 deny_paths, deny_classes, protected_paths and lifecycle script keys, read-only),
