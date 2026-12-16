@@ -24,6 +24,8 @@ odd/
 /bench/runs*
 # wrapper build artifact; the command is committed, the binary never is
 /bench/wrapper/wrapper
+# faust binary built for the bench's --faust-bin flag; same rule as the wrapper
+/bench/faust-bin
 
 # macOS metadata
 .DS_Store
