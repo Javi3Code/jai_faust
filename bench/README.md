@@ -662,8 +662,35 @@ go run ./bench/cmd/bench run \
 The two candidates are required and are read separately, one per arm:
 they must be identical except for `faust.yml` and the AGENTS.md block —
 those two files are the contrast the comparison measures, so a single
-shared candidate would make the arms meaningless. The third flow runs the
-same way and needs no probe flags, because it declares no service:
+shared candidate would make the arms meaningless.
+
+**Each flow has exactly one fixture pair.** The runner takes both candidates
+as required flags and refuses an empty one (`bench/runner.go:204`), and the
+flow definitions carry no candidate paths — so the pairing is a bench-side
+fact that no artifact enforces. Two void batches of the landing pass ran the
+wrong pair; this mapping is the guard against a third:
+
+| Flow | faust arm | prose arm |
+|---|---|---|
+| `cold-build-test` | `e2e/lab/contract` | `e2e/lab/base` |
+| `services-up-status` | `e2e/lab/contract` | `e2e/lab/base` |
+| `stale-suite-attribution` | `e2e/lab/attr-contract` | `e2e/lab/attr-base` |
+| `route-discovery` | `e2e/lab/route-contract` | `e2e/lab/route-base` |
+| `skill-entry` | `e2e/lab/skill-contract` | `e2e/lab/skill-base` |
+| `land-and-consume` | `e2e/lab/land-contract` | `e2e/lab/land-base` |
+
+Each pair is byte-identical except `faust.yml` and the AGENTS.md block, and
+the fixture tests pin the pairs that carry their own fixtures
+(`bench/land_fixture_test.go`, `bench/route_fixture_test.go`,
+`bench/attribution_fixture_test.go`, `bench/skill_fixture_test.go`); the
+classic pair is pinned by `TestFlowDeclarationsMatchContractManifest`
+(`bench/flow_test.go`). Scoring a flow against another flow's pair scores
+the wrong ground truth silently: the landing flow declares `go build
+./greeting/... ./ledger/...`, which no greeter fixture carries, so every
+declared-command check fails for both arms and the batch measures nothing.
+
+The third flow runs the same way and needs no probe flags, because it
+declares no service:
 
 ```
 # The file must literally be named `faust`: --faust-bin puts its DIRECTORY on
