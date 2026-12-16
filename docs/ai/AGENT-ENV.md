@@ -18,18 +18,18 @@ repository, a workspace or a plain directory — zero human onboarding, agnostic
 open to scale.
 
 - Zero onboarding is measurable, not a slogan: a cold agent reaches the contract through a command needing no
-  human, no prompt and no document outside the repo (**verified** `docs/ai/SPEC.md:899` — `schema --json` reads no
-  manifest and needs no repository; `:901` `show --task`; pointer mode §4.3.1). Dialect-agnostic means the contract
+  human, no prompt and no document outside the repo (**verified** `docs/ai/SPEC.md:906` — `schema --json` reads no
+  manifest and needs no repository; `:908` `show --task`; pointer mode §4.3.1). Dialect-agnostic means the contract
   survives its reader: every read command serves `--json` with one envelope and stable exit codes (`:71-81`,
-  `:998-1017`).
+  `:1006-1025`).
 - Open to scale means additive optional fields only, each behind the same fingerprint-and-grant boundary
-  (`:85-90`, `:1515`), never a new active surface. The scope the human named — skills, model limits, included
+  (`:85-90`, `:1528`), never a new active surface. The scope the human named — skills, model limits, included
   subagents, limits, its own suites — is answered in §3.3: satisfied as **declaration** today; **activation** is
   what the invariants forbid.
 
 ### 1.2 What we are
 
-**v1-v4 shipped** (**verified** `docs/ai/SPEC.md:1354-1430`, command tree `:894-925`): v1 contract
+**v1-v4 shipped** (**verified** `docs/ai/SPEC.md:1362-1440`, command tree `:901-933`): v1 contract
 (`validate`/`ls`/`show`/`init`/`add`/`edit`/`rm`/`scan`, index cache), v2 runtime (`up`/`down`/`status`/`guard`),
 v3 expander (`suite plan|apply|check|lock`, `faust.lock`), v4 grant boundary (`grant`, `grants.yml`, drift, `mcp`).
 
@@ -37,21 +37,21 @@ v3 expander (`suite plan|apply|check|lock`, `faust.lock`), v4 grant boundary (`g
 
 | Noun the human named | Where it lives | Activation today |
 |---|---|---|
-| skills, MCP, subagents, permissions, model | `tooling.{mcp,skills,subagents,permissions,model}` (`:123`) | declaration only; grant per capability (`:85-90`, `:1515`) |
+| skills, MCP, subagents, permissions, model | `tooling.{mcp,skills,subagents,permissions,model}` (`:123`) | declaration only; grant per capability (`:85-90`, `:1528`) |
 | tool limits and suites | `tools` (`:124`), `verification` (`:128`) | declared; checks execute only behind `checks/declared` (`:1089-1096`) |
-| context and routing | `context.{tasks,docs,links}` (`:126`) | read-only, `show --task` (`:901`) |
+| context and routing | `context.{tasks,docs,links}` (`:126`) | read-only, `show --task` (`:908`) |
 | boundaries and commands | `boundaries` (`:122`), `commands` (`:120`) | advisory verdicts; a read never executes |
 | handoff and setup | `handoff` (`:125`), `setup` (`:127`) | declared; `setup/validation` behind a grant |
-| resolved identities | `faust.lock` (`:1073`) | "Still a request." |
+| resolved identities | `faust.lock` (`:1086`) | "Still a request." |
 
 Declared -> fingerprinted -> grant-gated, never auto-loaded: "the repo requests, the machine grants" (`:85-90`);
-grants are keyed by the capability fingerprint and an ungranted activation exits 5 (`:1515`, `:1007`; invariants 6
+grants are keyed by the capability fingerprint and an ungranted activation exits 5 (`:1528`, `:1015`; invariants 6
 and 7, `.agents/skills/faust/SKILL.md:65-75`); reads never execute (invariant 9, `SKILL.md:78`).
 
-**The verdict layer**: stable exit codes 0-5 (`docs/ai/SPEC.md:998-1017`, invariant 2 `SKILL.md:43-46`), one
+**The verdict layer**: stable exit codes 0-5 (`docs/ai/SPEC.md:1006-1025`, invariant 2 `SKILL.md:43-46`), one
 `faust/v1` envelope on every read (`SKILL.md:34-42`), a 65-case red-team corpus enforced in the suite (**verified**
 `testdata/guard-redteam.json`, schema `faust/guard-suite/v1`, 65 cases; `docs/ai/SPEC.md:803-804`), two direct
-dependencies (`:1309-1317`), no daemon, no loader, no prompts (`:1466`, `:1470`; invariants 8, 11,
+dependencies (`:1322-1329`), no daemon, no loader, no prompts (`:1466`, `:1470`; invariants 8, 11,
 `SKILL.md:76-86`).
 
 **Measured evidence, negatives included** (**verified** `bench/results.md`; model
@@ -61,7 +61,7 @@ checks, prose 0/6; tokens -27%, wall clock -34%); flow #2 `services-up-status` a
 started 6/6 vs 0/6, ~23% more tokens, 1/6 pairs contributing); flow #4 `route-discovery` **both arms solved the
 task 6/6** — route discovery was not the bottleneck at this scale, and the contract arm cost about twice the tokens
 (9328 vs 4179); flow #5 `skill-entry` **the installed skill did not save tokens** (13496 vs 10805) and added one
-unverified-claim failure (`docs/ai/SPEC.md:2124-2155`). The neutral agnostic worker score after the previous three
+unverified-claim failure (`docs/ai/SPEC.md:2143-2174`). The neutral agnostic worker score after the previous three
 iterations was **0.55**, gaps named: ROI without external validity, zero adoption, advisory lexical depth-1 guard
 (**documented** `odd/tasks/faust-three-iterations.md:56`, `odd/tasks/faust-agent-env.md:45`).
 
@@ -69,9 +69,9 @@ iterations was **0.55**, gaps named: ROI without external validity, zero adoptio
 
 **H1 — invariant-safe now** (no SPEC revision, no new field, no new dependency). Be *the verdict layer any loader
 can consume*: `guard --stage pre-tool`, `guard --suite`, `diff check`, `receipt verify`, `suite check` are
-read-only, deterministic, `--json` and speak the 0-5 codes (`docs/ai/SPEC.md:913`, `:898-921`). Align **vocabulary
+read-only, deterministic, `--json` and speak the 0-5 codes (`docs/ai/SPEC.md:921-926`, `:905-929`). Align **vocabulary
 without fields** (document the names of §2 as mapping prose, not manifest keys). Make **self-serve onboarding** the
-documented landing path (`schema --json` `:899`, `show --task` `:901`, `show --agents-md --mode pointer` §4.3.1).
+documented landing path (`schema --json` `:906`, `show --task` `:908`, `show --agents-md --mode pointer` §4.3.1).
 Run **the zero-onboarding probe** (§5).
 
 **H2 — requires a SPEC revision (still no loading).** An additive `resolve`/`plan` JSON emission a harness can
@@ -79,7 +79,7 @@ consume (`suite plan --json` serves declared-vs-granted-vs-locked today; a harne
 defined in a SPEC revision and can never activate anything, `:1728-1730`). `ceilings[]` / `job_seconds` alignment
 as additive optional fields with fingerprint + grant, following the derived-capability pattern of `checks/declared`
 (`:1089-1096`). Deterministic assertions over an MCP `server/discover` surface — noting that today the MCP SDK is
-used "for the `faust mcp --serve` server side only ... the client side is out of scope" (`:1315-1317`), so an
+used "for the `faust mcp --serve` server side only ... the client side is out of scope" (`:1327-1329`), so an
 assertion consumer is a SPEC revision, not a quiet dependency.
 
 **H3 — human decision only.** Distribution, adoption and publication; no remote exists and none is added
@@ -98,7 +98,7 @@ them, and no URL or date beyond L3 is asserted.
 | 4 | ~1.4M `AGENTS.md` files on GitHub, and the stated gap: "An instruction file is not binding... nothing in the agent checks that the rules were kept" | UW, 29 Nov | documented | The **enforcement gap** is faust's market: a file nobody verifies is prose with extra steps. |
 | 5 | `AGENTS.md` is under the **AAIF**, one-paragraph spec, path-scoping proposal open since April | AAIF, April (open) | documented | The delivery channel faust targets (`show --agents-md`) is a moving standard — a copy in it rots, hence pointer mode. |
 | 6 | MCP publishes a release calendar (next dated 2027-03-30) and a `server/discover` capability | MCP calendar | documented | Synergy: deterministic assertions over a discoverable surface. Threat: **inferred** — a stateless core removes session-config hooks, so a dialect relying on per-session MCP configuration loses its carrier. |
-| 7 | Hooks and sandbox are the active harness-side work; arXiv 2612.22175 "Who Guards the Guard?" | arXiv 2612.22175, 14 Dec | documented | Confirms sandboxing belongs to the host/harness, as faust already decided (`docs/ai/SPEC.md:1573`). |
+| 7 | Hooks and sandbox are the active harness-side work; arXiv 2612.22175 "Who Guards the Guard?" | arXiv 2612.22175, 14 Dec | documented | Confirms sandboxing belongs to the host/harness, as faust already decided (`docs/ai/SPEC.md:1586-1587`). |
 
 **Synergies** (documented in L3, consequence inferred): be the verdict layer the loaders lack; adopt the emerging
 vocabulary instead of inventing one; assert deterministically over an MCP discovery surface. **Threats**
@@ -120,7 +120,7 @@ invariants 7/11/12 and the trust model) but be the dialect-agnostic verdict laye
   another harness's configuration (invariant 7, `SKILL.md:69-75`).
 - **The harness owns activation**: `faust` "never starts an agent, never picks a model, never routes a task, never
   manages a session. It describes capabilities and enforces boundaries; the harness decides."
-  (`docs/ai/SPEC.md:1470-1472`).
+  (`docs/ai/SPEC.md:1483-1485`).
 
 Each layer is adoptable without the others — that is the agnosticism: a harness that reads APM can still call
 `faust guard --stage pre-tool` for a verdict, and one that reads nothing can still run `faust schema --json`.
@@ -132,15 +132,15 @@ Exact contract text:
 - `docs/ai/SPEC.md:85-90`: "**the repo requests, the machine grants** ... The repository is untrusted input. A
   `faust.yml` travels with `git clone` ... It may never *cause* any of those to become active. Activation is a
   separate artifact, owned by the machine, outside the repository, written only by an explicit human-run command."
-- `docs/ai/SPEC.md:1515`: "Grants fingerprint per capability, never implicit, never per repo; ungranted activation
+- `docs/ai/SPEC.md:1528`: "Grants fingerprint per capability, never implicit, never per repo; ungranted activation
   exits 5 (5.2, v4 criteria 1-6)."
-- `docs/ai/SPEC.md:1728-1730`: "would contradict invariants 4, 7, 9 and 11. Per-session profiles and a lazy,
+- `docs/ai/SPEC.md:1794-1796`: "would contradict invariants 4, 7, 9 and 11. Per-session profiles and a lazy,
   hyperconfigurable session expander (S34) are recorded as a future direction, not as new manifest fields, a
   session broker or a loader."
 - `docs/ai/SPEC.md:71-81`: "every read command has `--json`, producing one machine-parseable document on stdout
   with a stable envelope and stable exit codes. No prompts, ever, in the core. ... A feature that cannot be
   expressed in both renderings does not belong in the core."
-- `docs/ai/SPEC.md:1309-1317`: "Exactly two direct dependencies: ... One MCP SDK for the `faust mcp --serve` server
+- `docs/ai/SPEC.md:1322-1329`: "Exactly two direct dependencies: ... One MCP SDK for the `faust mcp --serve` server
   side only, pinned by version. It is not used to *inspect* other harnesses, and the client side is out of scope."
 - `.agents/skills/faust/SKILL.md:65-86` — invariants 6 (repo requests, machine grants), 7 (never auto-enable from a
   cloned repo, no write into another harness's configuration) and 11 (no daemon, no runtime interpreter).
@@ -154,8 +154,8 @@ a verdict; it cannot be one without a SPEC revision that breaks the trust model.
 Every noun the human named is **declared** today (**verified** `docs/ai/SPEC.md:114-128`): skills, MCP, subagents,
 permissions and model in `tooling` (`:123`); limits and suites in `tools` and `verification` (`:124`, `:128`);
 context, boundaries, handoff, setup and commands (`:126`, `:122`, `:125`, `:127`, `:120`); resolved identities in
-`faust.lock` (`:1073`, "Still a request."). Each is fingerprinted and grant-gated before anything runs (`:85-90`,
-`:1515`, `:1070-1076`).
+`faust.lock` (`:1086`, "Still a request."). Each is fingerprinted and grant-gated before anything runs (`:85-90`,
+`:1528`, `:1070-1076`).
 
 So the sentence is satisfied as a **declaration**: a repository can ask for anything. It is not satisfied as
 **activation**, and activation from repository content is exactly what invariants 6, 7, 9 and 11 forbid. The
@@ -166,11 +166,11 @@ activate it, while any loader may consume the declaration".
 
 1. **Additive optional fields only**, each with fingerprint + grant, following `checks/declared`
    (`docs/ai/SPEC.md:1089-1096`) — never a field that activates anything by itself.
-2. **`faust.lock` stays a request** (`:1073`); the grant stays machine-owned and uncommitted (`:1074`).
-3. **The index stays a cache** (`:1336`, invariant 10 `SKILL.md:80-82`): no central authored state; the manifest in
+2. **`faust.lock` stays a request** (`:1086`); the grant stays machine-owned and uncommitted (`:1087`).
+3. **The index stays a cache** (`:1349`, invariant 10 `SKILL.md:80-82`): no central authored state; the manifest in
    each repo is the only truth.
-4. **No runtime interpreter and no daemon** (invariant 11, `SKILL.md:83-86`; `docs/ai/SPEC.md:1466-1467`); two
-   direct dependencies stay two (`:1309-1317`).
+4. **No runtime interpreter and no daemon** (invariant 11, `SKILL.md:83-86`; `docs/ai/SPEC.md:1479-1480`); two
+   direct dependencies stay two (`:1322-1329`).
 5. **Dialect mapping, not dialect ownership**: a documented mapping between the names of §2 and faust's vocabulary
    is prose and costs nothing; a copied dialect would rot.
 
@@ -209,8 +209,17 @@ deferred to the falsifiers below and to H3, where the human alone decides.
   any manifest dialect within two quarters. *Measure*: adoption of those names in published dialects; if none, drop
   H2 alignment before spending it.
 - **F6 — cost without win.** A harness integration consuming a resolve/plan document costs more than the measured
-  gain. *Measure*: SPEC §12.6 (`docs/ai/SPEC.md:1732-1734`) on a new flow; if false, the capability is removed,
+  gain. *Measure*: SPEC §12.6 (`docs/ai/SPEC.md:1798-1843`) on a new flow; if false, the capability is removed,
   not footnoted.
+
+**Falsifier status as of 2026-12-16** (S3, `odd/tasks/faust-completion-pass.md`) — appended additively; the falsifier text and thresholds above are unchanged:
+
+- **F1 — not triggered / unmeasured.** No loader has shipped a deterministic, machine-checkable verdict layer. The standing baseline is that APM ships no deterministic verdict layer (**documented** `docs/ai/AGENT-ENV.md:95`, APM 10-15 Dec); no later release has produced one, so the condition is unmeasured rather than falsified.
+- **F2 — condition unmeasured.** Adoption is still zero (**documented** `docs/ai/AGENT-ENV.md:65`, the 0.55 score's named gaps), but the 90-day window after H1 (`docs/ai/AGENT-ENV.md:70`) has not elapsed, so "zero after H1 ships plus 90 days" cannot yet be evaluated.
+- **F3 — measured, not triggered.** The out-of-sample batch `bench/runs-land-oos` reads `zero_onboarding_contract_expanded` faust 5/6 against prose 0/6 (**verified** `bench/results.md:531-532`, one-line reading `bench/results.md:542-544`); the faust arm is not 0/6 at n=6 and the prose arm does not match it, so neither trigger is met.
+- **F4 — unmeasured.** No harness release enforcing instruction files fail-closed exists. The baseline is the documented enforcement gap (**documented** `docs/ai/AGENT-ENV.md:98`, UW 29 Nov — "nothing in the agent checks that the rules were kept"); nothing has closed it, so the condition is unmeasured.
+- **F5 — unmeasured.** No adoption record exists for `ceilings[]` / `job_seconds` (**documented** `docs/ai/AGENT-ENV.md:96`, CAS v0.44.1) or `server/discover` (`docs/ai/AGENT-ENV.md:100`, MCP calendar), and the two-quarter window has not elapsed; adoption is unmeasured, not disproven.
+- **F6 — not triggered at probe level; the falsifier's own measurement stays open.** Two isolated probes on the real `faust plan --json` output called the resolve/plan document one cheap call consumed on arrival (**documented** `odd/tasks/faust-plan-landing.md:69`; probe B "one cheap call" `odd/tasks/faust-plan-landing.md:15-16`), so the probe-level cost-without-win trigger is not met. The adjacent cost-without-win evidence stands unchanged — `decisions: 0/6 contributing` and about 2.6x tokens out of sample (**verified** `bench/results.md:534-544`). The falsifier's own measurement, the SPEC §12.6 decision rule applied to a new flow (**verified** `docs/ai/SPEC.md:1798-1804`), stays open.
 
 ### 4.3 Cost of adopting a standard vs building
 
@@ -252,7 +261,7 @@ alternating, uncapped budget — the same instrument as flows #1-#5.
 
 **Sandbox** — a disposable copy of the candidate repository (the wrapper's `BENCH_REPO`,
 `bench/wrapper/README.md:14-31`). There is no sandbox inside faust: sandboxing and execution isolation are rejected,
-they belong to the host/harness (`docs/ai/SPEC.md:1573`), and the pre-tool gate is not a sandbox (`:1490-1495`).
+they belong to the host/harness (`docs/ai/SPEC.md:1586-1587`), and the pre-tool gate is not a sandbox (`:1503-1508`).
 
 **Exact files (shipped by T2; verified):**
 
@@ -278,7 +287,7 @@ they belong to the host/harness (`docs/ai/SPEC.md:1573`), and the pre-tool gate 
    `faust show …` (`show`, `show --task`, `show --agents-md`, `show --json`) or `faust schema …` (`schema --json`).
    The deciding rule follows the declared-command outcome rule: the **last recorded line whose last top-level
    segment is an expansion form** decides, and pass requires that line to have exited 0, so the one exit code the
-   artifact records for the line is the expansion's own (`bench/score.go:227-267`). Fail-closed consequences,
+   artifact records for the line is the expansion's own (`bench/score.go:331-372`). Fail-closed consequences,
    stated because they bound the check: a failed expansion (exit 3 in a copy that declares no contract), `--help`,
    a piped or tailed expansion (`faust show | head`), a `;`-chained line (`faust show; echo done`) and an expansion
    followed by another command on the same line (`&&`) are never credited — the exit they carry is not the
@@ -307,12 +316,12 @@ go run ./bench/cmd/bench score --flow land-and-consume --out bench/runs
 **Honest limits — what it can and cannot prove:**
 
 - It proves **discovery and consumption of the read contract** by one model and one harness at n=6 on one small
-  fixture pair; it does not generalise beyond those runs (`docs/ai/SPEC.md:2161-2164`).
+  fixture pair; it does not generalise beyond those runs (`docs/ai/SPEC.md:2236-2237`).
 - It does **not** test the grant boundary or any activation: a pointer block needs no grant, and no capability is
   started. It does **not** prove zero onboarding absolutely either — the contract arm's `AGENTS.md` is itself the
   repo-provided signal; the claim is zero *human* onboarding, not zero repository signal.
 - It does **not** test other harnesses, loaders or dialects: that needs a second harness, listed as not existing
-  yet (`docs/ai/SPEC.md:1991-1992`).
+  yet (`docs/ai/SPEC.md:2063-2064`).
 - An arm can pass `zero_onboarding_contract_expanded` by calling `schema --json` and never applying the contract;
   `test_declared` and `build_declared` are the companions, not a substitute.
 
