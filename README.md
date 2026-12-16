@@ -70,9 +70,11 @@ The S11 batch adds the
 `registry_signature:` integrity verification, and the `check_input`
 output-liveness gate. The agent-env batch adds `plan`: the resolved
 environment plan an agent consumes on landing — declared capabilities with
-their grant status (a granted one carries the one-line `how` that exercises
+their grant status and a one-line `summary` of what each one is (a granted one
+also carries the one-line `how` that exercises
 it; an ungranted or expired one states the owner-only grant path in `next`,
-never a runnable grant), commands, checks, boundaries, context routes and
+never a runnable grant), commands, checks, boundaries, context routes, the
+manifest's declared `context.docs`/`context.links` and its `version`, and
 tooling — one `faust/v1` document, a pure read that loads nothing, executes
 nothing, writes nothing and makes no network call (the first shipped slice of
 `docs/ai/AGENT-ENV.md` H2). No release yet.

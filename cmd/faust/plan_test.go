@@ -548,7 +548,7 @@ func TestPlanUsage(t *testing.T) {
 
 // ---- S5/S6: schema --json serves the plan row, everything else byte-identical
 
-const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint and grant status (granted|not_granted|expired, expires_at when present); a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output"
+const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output"
 
 func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 	bin := faustBin(t)
@@ -813,6 +813,309 @@ func TestPlanGrantedCapabilitiesCarryHow(t *testing.T) {
 		if !strings.Contains(rt.stdout, want) {
 			t.Fatalf("text output missing %q:\n%s", want, rt.stdout)
 		}
+	}
+}
+
+// ---- faust-completion-pass T1 (S1/S2): context handover and summaries ----
+
+// planSummaryManifest declares one capability of every type suite.Resolve
+// emits (checks, services, setup, mcp, skills, subagents, permissions, model)
+// plus a context section with docs, links and a task route — enough for every
+// additive plan member to be observed at once.
+const planSummaryManifest = `version: 1
+name: summary
+short: summary
+purpose: Fixture for the plan context handover and capability summaries.
+path: "."
+stack:
+  - go
+commands:
+  build: go build ./...
+services:
+  - name: api
+    cmd: "sleep 30"
+    readiness:
+      port: 45873
+tooling:
+  mcp:
+    - name: demo
+      transport: stdio
+      command: echo
+      args: ["hello"]
+  skills:
+    - skills/demo.md
+  subagents:
+    - name: demo
+      path: agents/demo.md
+      description: "A demo subagent."
+  permissions:
+    allow:
+      - go
+  model:
+    hint: "local"
+    reason: "cheapest path"
+verification:
+  checks:
+    - echo one
+setup:
+  validation_commands:
+    - echo setup-ok
+context:
+  docs:
+    - docs/guide.md
+    - README.md
+  links:
+    - title: contract
+      url: "https://example.invalid/contract"
+  tasks:
+    - id: build-task
+      triggers: ["build"]
+      sections: ["commands"]
+`
+
+// planSummaryRepo builds the fixture repository: the manifest plus every file
+// the tooling and context sections declare (containment requires them to exist).
+func planSummaryRepo(t *testing.T) string {
+	t.Helper()
+	dir := fixtureRepo(t, planSummaryManifest)
+	for rel, body := range map[string]string{
+		"skills/demo.md": "# demo skill\n",
+		"agents/demo.md": "# demo subagent\n",
+		"docs/guide.md":  "# guide\n",
+		"README.md":      "# demo\n",
+	} {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// planSummaryWant pins the one-line summary per capability type: what the
+// capability IS in faust's vocabulary (declaration vs invocation; tooling
+// types are declared and never loaded by faust), gated on grant state, never
+// a runnable grant command.
+var planSummaryWant = map[string]string{
+	"checks":      "the declared check set: faust measures these commands (faust check, baseline, delta) only when this capability is granted",
+	"services":    "a declared service: faust starts it and probes its readiness (faust up) only when this capability is granted",
+	"setup":       "the declared setup validation commands: faust runs them with faust up after services are ready, only when this capability is granted",
+	"mcp":         "a declared MCP server: faust never loads it; the harness loads it when this capability is granted",
+	"skills":      "a declared skill file: faust never loads skills; the harness loads it when this capability is granted",
+	"subagents":   "a declared subagent definition: faust never loads subagents; the harness loads it when this capability is granted",
+	"permissions": "a declared permission token set: faust states the declaration and never applies it; any consumer sees the tokens only once this capability is granted",
+	"model":       "a declared model hint: faust never loads models; the harness selects one only when this capability is granted",
+}
+
+// TestPlanJSONHandsOverDeclaredContextAndVersion (S1): data gains the additive
+// context_docs, context_links and manifest_version members, carrying exactly
+// what the manifest declares — the same values show --json serves under
+// data.context — with context_routes untouched and a byte-identical rerun.
+func TestPlanJSONHandsOverDeclaredContextAndVersion(t *testing.T) {
+	bin := faustBin(t)
+	repo := planSummaryRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml") // never written
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	env := oneEnvelope(t, r)
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data is null: %v", env)
+	}
+
+	docs, okD := data["context_docs"].([]any)
+	if !okD || len(docs) != 2 || docs[0] != "docs/guide.md" || docs[1] != "README.md" {
+		t.Fatalf("data.context_docs wrong (declaration order): %v", data["context_docs"])
+	}
+	links, okL := data["context_links"].([]any)
+	if !okL || len(links) != 1 {
+		t.Fatalf("data.context_links wrong: %v", data["context_links"])
+	}
+	link, _ := links[0].(map[string]any)
+	if link == nil || link["title"] != "contract" || link["url"] != "https://example.invalid/contract" {
+		t.Fatalf("data.context_links[0] wrong: %v", links[0])
+	}
+	if data["manifest_version"] != float64(1) {
+		t.Fatalf("data.manifest_version = %v, want 1", data["manifest_version"])
+	}
+	// PRESERVE: context_routes stays exactly as it was.
+	routes, _ := data["context_routes"].([]any)
+	if len(routes) != 1 || routes[0] != "build-task" {
+		t.Fatalf("data.context_routes wrong: %v", data["context_routes"])
+	}
+
+	// The declared paths and links are the repo's own pointers: plan serves
+	// the same values show --json already serves under data.context.
+	s := runPlanCLI(t, bin, repo, grants, state, "show", "--json")
+	if s.exit != 0 {
+		t.Fatalf("show exit = %d, want 0 (stdout: %q stderr: %q)", s.exit, s.stdout, s.stderr)
+	}
+	showData, _ := oneEnvelope(t, s)["data"].(map[string]any)
+	showCtx, _ := showData["context"].(map[string]any)
+	if showCtx == nil {
+		t.Fatalf("show data.context missing: %v", showData)
+	}
+	showDocs, _ := showCtx["docs"].([]any)
+	if len(showDocs) != len(docs) {
+		t.Fatalf("context_docs divergence: plan %v vs show %v", docs, showDocs)
+	}
+	for i := range docs {
+		if showDocs[i] != docs[i] {
+			t.Fatalf("context_docs[%d] divergence: plan %v vs show %v", i, docs[i], showDocs[i])
+		}
+	}
+	showLinks, _ := showCtx["links"].([]any)
+	if len(showLinks) != len(links) {
+		t.Fatalf("context_links divergence: plan %v vs show %v", links, showLinks)
+	}
+	for i := range links {
+		sl, _ := showLinks[i].(map[string]any)
+		pl, _ := links[i].(map[string]any)
+		if sl == nil || sl["title"] != pl["title"] || sl["url"] != pl["url"] {
+			t.Fatalf("context_links[%d] divergence: plan %v vs show %v", i, pl, sl)
+		}
+	}
+
+	// S5: same inputs, byte-identical output.
+	second := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if second.exit != r.exit || second.stdout != r.stdout {
+		t.Fatalf("rerun diverges: %q vs %q", r.stdout, second.stdout)
+	}
+}
+
+// TestPlanJSONContextMembersEmptyWhenUndeclared (S1): a manifest that declares
+// no context.docs/context.links (not even a context section) gets empty
+// arrays, never null, and the declared manifest version.
+func TestPlanJSONContextMembersEmptyWhenUndeclared(t *testing.T) {
+	bin := faustBin(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	// No context section at all.
+	repo := fixtureRepo(t, planLandingManifest)
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	data, _ := oneEnvelope(t, r)["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data is null")
+	}
+	for key := range map[string]any{"context_docs": []any{}, "context_links": []any{}} {
+		if _, present := data[key]; !present {
+			t.Fatalf("data.%s must be present even when empty: %v", key, data)
+		}
+		if data[key] == nil {
+			t.Fatalf("data.%s must never be null: %v", key, data)
+		}
+		arr, ok := data[key].([]any)
+		if !ok || len(arr) != 0 {
+			t.Fatalf("data.%s = %v, want an empty array", key, data[key])
+		}
+	}
+	if data["manifest_version"] != float64(1) {
+		t.Fatalf("data.manifest_version = %v, want 1", data["manifest_version"])
+	}
+
+	// A context section with tasks but no docs/links: same empty arrays.
+	repo2 := planFixtureRepo(t)
+	r2 := runPlanCLI(t, bin, repo2, grants, state, "plan", "--json")
+	if r2.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r2.exit, r2.stdout, r2.stderr)
+	}
+	data2, _ := oneEnvelope(t, r2)["data"].(map[string]any)
+	if docs2, ok := data2["context_docs"].([]any); !ok || len(docs2) != 0 {
+		t.Fatalf("data.context_docs = %v, want an empty array", data2["context_docs"])
+	}
+	if links2, ok := data2["context_links"].([]any); !ok || len(links2) != 0 {
+		t.Fatalf("data.context_links = %v, want an empty array", data2["context_links"])
+	}
+}
+
+// TestPlanEveryCapabilityCarriesItsSummary (S2): every capability entry of
+// data.capabilities[] carries the additive one-line summary for its type, on
+// not_granted capabilities alike; the summary never presents an ungranted
+// capability as usable and never names a runnable grant command; granting a
+// capability moves nothing in its summary (how is separate).
+func TestPlanEveryCapabilityCarriesItsSummary(t *testing.T) {
+	bin := faustBin(t)
+	repo := planSummaryRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml") // never written
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	byID := planCapabilityByID(t, oneEnvelope(t, r))
+	if len(byID) != 8 {
+		t.Fatalf("capabilities = %d, want 8: %v", len(byID), byID)
+	}
+	seenTypes := map[string]bool{}
+	for id, cap := range byID {
+		typ, _ := cap["type"].(string)
+		seenTypes[typ] = true
+		summary, ok := cap["summary"].(string)
+		if !ok || summary == "" {
+			t.Fatalf("capability %q carries no summary: %v", id, cap)
+		}
+		want, pinned := planSummaryWant[typ]
+		if !pinned {
+			t.Fatalf("capability %q has type %q outside the pinned summary vocabulary", id, typ)
+		}
+		if summary != want {
+			t.Fatalf("capability %q summary = %q, want %q", id, summary, want)
+		}
+		if cap["status"] != "granted" && !strings.Contains(summary, "granted") {
+			t.Fatalf("ungranted capability %q summary must not present it as usable: %q", id, summary)
+		}
+		if _, hasHow := cap["how"]; hasHow {
+			t.Fatalf("not_granted capability %q must carry no how: %v", id, cap)
+		}
+	}
+	for _, typ := range []string{"checks", "services", "setup", "mcp", "skills", "subagents", "permissions", "model"} {
+		if !seenTypes[typ] {
+			t.Fatalf("no capability of type %q resolved: %v", typ, seenTypes)
+		}
+	}
+
+	// S2: never a runnable grant command, never faust grant --all.
+	if strings.Contains(r.stdout, "grant --allow") || strings.Contains(r.stdout, "grant --all") {
+		t.Fatalf("plan output carries a runnable grant: %q", r.stdout)
+	}
+
+	// Granting one capability moves nothing in its summary: how is separate,
+	// summary is what the capability IS.
+	g := runPlanCLI(t, bin, repo, grants, state, "grant", "--allow", "services/api")
+	if g.exit != 0 {
+		t.Fatalf("grant --allow services/api exit = %d (stdout: %q stderr: %q)", g.exit, g.stdout, g.stderr)
+	}
+	r2 := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r2.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r2.exit, r2.stdout, r2.stderr)
+	}
+	byID2 := planCapabilityByID(t, oneEnvelope(t, r2))
+	if byID2["services/api"]["summary"] != byID["services/api"]["summary"] {
+		t.Fatalf("summary moved with grant state: %v vs %v", byID2["services/api"]["summary"], byID["services/api"]["summary"])
+	}
+	if how, _ := byID2["services/api"]["how"].(string); how != "faust up api" {
+		t.Fatalf("granted services/api how = %q, want %q", how, "faust up api")
+	}
+	if strings.Contains(r2.stdout, "grant --allow") || strings.Contains(r2.stdout, "grant --all") {
+		t.Fatalf("plan output carries a runnable grant: %q", r2.stdout)
+	}
+
+	// S5: same inputs, byte-identical output.
+	second := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if second.exit != r2.exit || second.stdout != r2.stdout {
+		t.Fatalf("rerun diverges: %q vs %q", r2.stdout, second.stdout)
 	}
 }
 

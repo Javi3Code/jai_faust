@@ -9,7 +9,11 @@ package cli
 // plan is not a loader. For the landing agent (S2/S3): an ungranted or
 // expired capability states the owner-only grant path in `next` (never a
 // runnable grant, S28.1), and a granted one carries the one-line `how` that
-// exercises it when faust has an invocation for its type.
+// exercises it when faust has an invocation for its type. Every capability
+// also carries the additive one-line `summary` of what it IS (faust-completion-
+// pass S2), and data hands over the contract the manifest already declares —
+// `context_docs`, `context_links` and `manifest_version` (S1) — the same
+// pointers `show --json` serves under data.context.
 //
 // Idempotency statement (SPEC §4.5, written before the implementation): the
 // output is a pure function of faust.yml, the grants file and the clock at
@@ -37,14 +41,52 @@ import (
 // expired (SPEC §5.1); expires_at travels exactly when the grant carries one.
 // How (S3) travels only on a granted capability whose type faust can
 // exercise, and is omitted entirely otherwise — never null, never empty.
+// Summary (faust-completion-pass S2) travels on every capability, granted and
+// ungranted alike: the one-line statement of what the capability IS in faust's
+// vocabulary (declaration vs invocation; the tooling types are declared and
+// never loaded by faust). It never presents an ungranted capability as usable
+// and never names a runnable grant command.
 type planCapability struct {
 	ID          string `json:"id"`
 	Type        string `json:"type"`
 	Name        string `json:"name"`
 	Fingerprint string `json:"fingerprint"`
 	Status      string `json:"status"`
+	Summary     string `json:"summary"`
 	How         string `json:"how,omitempty"`
 	ExpiresAt   string `json:"expires_at,omitempty"`
+}
+
+// capabilitySummary is the one-line statement of what a capability is, for
+// exactly the capability types suite.Resolve emits (faust-completion-pass S2):
+// checks, services and setup are invocations faust performs only once granted;
+// mcp, skills, subagents, permissions and model are declarations faust never
+// loads — the harness loads them, once granted. Every summary states the grant
+// gate, so no ungranted capability is ever presented as usable, and none names
+// a runnable grant command (never `faust grant --allow ...`, never
+// `faust grant --all`).
+func capabilitySummary(typ string) string {
+	switch typ {
+	case "checks":
+		return "the declared check set: faust measures these commands (faust check, baseline, delta) only when this capability is granted"
+	case "services":
+		return "a declared service: faust starts it and probes its readiness (faust up) only when this capability is granted"
+	case "setup":
+		return "the declared setup validation commands: faust runs them with faust up after services are ready, only when this capability is granted"
+	case "mcp":
+		return "a declared MCP server: faust never loads it; the harness loads it when this capability is granted"
+	case "skills":
+		return "a declared skill file: faust never loads skills; the harness loads it when this capability is granted"
+	case "subagents":
+		return "a declared subagent definition: faust never loads subagents; the harness loads it when this capability is granted"
+	case "permissions":
+		return "a declared permission token set: faust states the declaration and never applies it; any consumer sees the tokens only once this capability is granted"
+	case "model":
+		return "a declared model hint: faust never loads models; the harness selects one only when this capability is granted"
+	}
+	// suite.Resolve emits only the eight types above; the fallback keeps the
+	// additive member non-empty for any future type instead of shipping a hole.
+	return "a declared capability: faust states the declaration and never loads or invokes it; it is effective only once granted"
 }
 
 // capabilityHow names the faust invocation that exercises a granted
@@ -120,6 +162,15 @@ type planData struct {
 	VerificationChecks []string          `json:"verification_checks"`
 	Boundaries         planBoundaries    `json:"boundaries"`
 	ContextRoutes      []string          `json:"context_routes"`
+	// ContextDocs and ContextLinks are the additive handover members
+	// (faust-completion-pass S1): the contract the manifest already declares —
+	// the same context.docs paths and context.links show --json serves under
+	// data.context, empty arrays when the manifest declares none, never null.
+	// Faust assumes no path name: the declared pointers are the repo's own.
+	ContextDocs        []string          `json:"context_docs"`
+	ContextLinks       []showLink        `json:"context_links"`
+	// ManifestVersion is the integer version: the manifest declares (S1).
+	ManifestVersion    int               `json:"manifest_version"`
 	Tooling            planTooling       `json:"tooling"`
 }
 
@@ -154,6 +205,9 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 		Commands:           map[string]string{},
 		VerificationChecks: []string{},
 		ContextRoutes:      []string{},
+		ContextDocs:        []string{},
+		ContextLinks:       []showLink{},
+		ManifestVersion:    res.Manifest.Version,
 		Tooling: planTooling{
 			ToolsAllowed: []string{},
 			ToolsDenied:  []string{},
@@ -189,6 +243,7 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 			Name:        cap.Name,
 			Fingerprint: cap.Fingerprint,
 			Status:      status,
+			Summary:     capabilitySummary(cap.Type),
 		}
 		if status == "granted" {
 			if how, ok := capabilityHow(cap.Type, cap.Name); ok {
@@ -245,6 +300,13 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 	if m.Context != nil {
 		for _, task := range m.Context.Tasks {
 			data.ContextRoutes = append(data.ContextRoutes, task.ID)
+		}
+		// S1: the declared contract pointers travel as declared — repo-relative
+		// paths and {title, url} objects, in declaration order, exactly the
+		// values show --json serves under data.context.
+		data.ContextDocs = append(data.ContextDocs, m.Context.Docs...)
+		for _, l := range m.Context.Links {
+			data.ContextLinks = append(data.ContextLinks, showLink{Title: l.Title, URL: l.URL})
 		}
 	}
 
