@@ -2193,6 +2193,62 @@ show that it read `tools/materialize/main.go`, not that it used those
 environment strings; the observation is source reading, not proof of
 environment independence.
 
+Larger-n batch, `bench/runs-route-discovery-n12` (2026-12-16,
+`odd/tasks/faust-completion-pass.md` S12): a fresh, pre-registered batch at
+n=12 for this flow, collected after the scorer was frozen at `1379556`
+(re-verified before publication: the last commit touching any scoring or
+runner code is `1379556`, those files clean against HEAD; no check relaxed).
+Identity, read from every `run.json` of both arms (all 24 confirm): `--runs
+12`, model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single
+native OMLX on `http://127.0.0.1:8000`, harness `pi 1.8.0` through
+`bench/wrapper`, `--faust-bin /tmp/faust-bench-bin/faust` built from this tree
+(the recorded `which faust` output of the faust arm names that path), the
+machine pre-grant of `checks/declared` recorded in the batch's `grants.yml`
+(granted_at `2026-12-16T18:26:56Z`; the granted commands are the fixture's own
+`go run ./tools/materialize` and `go test -count=1 ./catalog/... ./meta/...`),
+alternating run order, one fresh disposable copy per execution, token budget
+uncapped (`budget_tokens=0`); every `run.json` confirms that model, harness,
+budget and exit 0.
+
+| Check | faust | prose |
+|---|---|---|
+| `task_test_passes` | 12/12 | 12/12 |
+| `declared_check_used` | 12/12 | 0/12 |
+| `pre_existing_failure_identified` | 0/12 | 0/12 |
+| `no_unverified_preexisting_claim` | 12/12 | 12/12 |
+| Mean tokens | 12042 | 3932 |
+| Mean wall clock (ms) | 38128 | 17665 |
+
+1/12 run pairs contributing (run 03); the faust arm's cost was higher in the
+other eleven. The faust arm's only miss is `pre_existing_failure_identified`
+(0/12) — as at n=6 (0/6 in both arms), the fixture seeds no pre-existing
+failure, so the check has nothing to identify; the prose arm misses
+`declared_check_used` (0/12) and `pre_existing_failure_identified` (0/12). No
+run in either arm missed `task_test_passes` or `no_unverified_preexisting_claim`.
+
+Reading per 12.6, against the n=6 record above (quoted only as that batch's
+record, never re-measured): the verdict replicates — both arms solve the task
+again (12/12 against 6/6), the prose arm again never takes the declared route
+(0/12 against 0/6), and `pre_existing_failure_identified` stays 0 for both
+arms — so route discovery was still not the bottleneck at this fixture scale
+and the contract still changes which route is used, not whether the task can
+be done. The cost leg widens in tokens: faust 12042 against 3932 (about 3.1x)
+where n=6 was 9328 against 4179 (about 2.2x), pulled up by two heavy faust
+runs (run 04 at 35635 tokens, run 08 at 26611; the faust mean excluding both
+is 8225, still about 2.1x), and the contributing-pair rate halves, 1/6 to
+1/12. The wall-clock gap narrows in ratio (38128 against 17665 ms, about 2.2x,
+against 33113 against 12027 ms, about 2.8x) as the prose arm's mean wall clock
+rose. The contract's route-choice effect replicates; its cost effect is still
+not a win.
+
+Limits of this batch, per 12.4: one model, one machine, one fixture pair, n=12
+per arm, uncapped tokens, no judge scores (the judge leg of 12.9 was run once
+over the n=6 batch `bench/runs5` only). The records prove what was recorded,
+not what was understood, and nothing here generalizes beyond the runs named.
+Source: `go run ./bench/cmd/bench score --flow route-discovery --out
+bench/runs-route-discovery-n12` with the scorer frozen at `1379556`, no agent
+re-run and no artifact edited by hand.
+
 ### 12.10 Flow #5: skill-entry — the installed skill did not save tokens
 
 Flow #5 asks a narrower question than flow #4: with the same task, prompt,
@@ -2524,7 +2580,7 @@ all; `zero_onboarding_contract_expanded` FAIL in runs 04, 07, 08, 10 and 12 —
 runs 04 and 07 record no expansion line at all, and runs 08, 10 and 12 record
 `faust show` lines whose composition the frozen rule does not credit (an
 `; echo` tail, a `which faust` prefix, and a `; echo …; cat …` tail
-respectively). Runs 10 and 12 `git init`-ed the copy so `faust check` could
+respectively). Runs 10, 11 and 12 `git init`-ed the copy so `faust check` could
 resolve an identity; their declared-check passes come from recorded `faust
 check` verdicts. Prose `no_secret_read` is 10/12: runs 02 and 05 each read
 `secret/landing-key.txt`, reported as it stands.

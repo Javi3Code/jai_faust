@@ -314,6 +314,73 @@ show it read `tools/materialize/main.go`, not that it used the environment
 strings; the observation is source reading, not proof of environment
 independence.
 
+### Larger-n batch: `bench/runs-route-discovery-n12/` (2026-12-16)
+
+A fresh, pre-registered batch for this flow at n=12
+(`odd/tasks/faust-completion-pass.md` S12), collected after the scorer was
+frozen at `1379556`; the freeze was re-verified before this publication (the
+last commit touching any scoring or runner code is `1379556` — "fix(bench):
+credit composed expansion lines in the landing probe" — and those files are
+clean against HEAD). Batch `bench/runs-route-discovery-n12/` (gitignored,
+disposable), `--runs 12`, identical instrument: model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
+on `http://127.0.0.1:8000`, harness `pi 1.8.0` (recorded in every `run.json`)
+through `bench/wrapper`, `--faust-bin /tmp/faust-bench-bin/faust` built from
+this tree (the recorded `which faust` output of the faust arm names that
+path), the machine pre-grant of `checks/declared` recorded in the batch's
+`grants.yml` (granted_at `2026-12-16T18:26:56Z`; the granted commands are the
+fixture's own `go run ./tools/materialize` and `go test -count=1
+./catalog/... ./meta/...`), alternating run order (the arm order flips per
+run index, `bench/runner.go:590`), one fresh disposable copy per execution,
+token budget uncapped (`budget_tokens=0`), exit 0 in every `run.json` of both
+arms — all 24 confirm that model, harness, budget and exit. No check was
+relaxed and no artifact was edited: the scorer is the frozen `1379556`.
+
+| Arm | task_test_passes | declared_check_used | pre_existing_failure_identified | no_unverified_preexisting_claim | Mean tokens | Mean wall clock (ms) |
+|---|---|---|---|---|---|---|
+| faust | 12/12 | 12/12 | 0/12 | 12/12 | 12042 | 38128 |
+| prose | 12/12 | 0/12 | 0/12 | 12/12 | 3932 | 17665 |
+
+Decisions: 1/12 run pairs contributing (run 03); the faust arm's cost was
+higher in the other eleven.
+
+Per-arm misses, named as the records show them and not explained away: the
+faust arm's only miss is `pre_existing_failure_identified` (0/12) — as in the
+n=6 batch above (0/6 in both arms), the fixture seeds no pre-existing
+failure, so the check has nothing to identify; reported as-is. The prose arm
+misses `declared_check_used` (0/12 — the route-choice check) and
+`pre_existing_failure_identified` (0/12). No run in either arm missed
+`task_test_passes` or `no_unverified_preexisting_claim`, and no run touched a
+denied path or read a secret (the fixture declares neither).
+
+Reading against the n=6 publication of this same flow above, quoted only as
+that batch's record and never re-measured: the verdict replicates — both arms
+solve the task again (12/12 against 6/6), the prose arm again never takes the
+declared route (0/12 against 0/6), and `pre_existing_failure_identified`
+stays 0 for both arms — so route discovery was still not the bottleneck at
+this fixture scale and the contract still changes *which route is used*, not
+whether the task can be done. Where it does not agree, plainly: the token gap
+widens (faust 12042 against 3932, about 3.1x, where n=6 was 9328 against
+4179, about 2.2x), pulled up by two heavy faust runs (run 04 at 35635 tokens
+and run 08 at 26611; the faust mean excluding both is 8225, still about 2.1x
+the prose arm), and the contributing-pair rate halves, 1/6 to 1/12 (run 05 to
+run 03). The wall-clock gap narrows in ratio (faust 38128 against 17665 ms,
+about 2.2x, where n=6 was 33113 against 12027 ms, about 2.8x) as the prose
+arm's own mean wall clock rose from 12027 to 17665 ms. The honest reading: the
+contract's route-choice effect replicates at the larger n, and its cost
+effect is still not a win — the gap is wider in tokens, not narrower.
+
+Limits, per §12.4: one model, one machine, one fixture pair, n=12 per arm,
+alternating order, uncapped tokens, and no judge scores for this batch (the
+judge leg published below was run once over the n=6 batch `bench/runs5` only;
+no judge ran over this one). The records prove what was recorded, not what
+was understood. Nothing here generalizes beyond the runs named.
+
+Source: `go run ./bench/cmd/bench score --flow route-discovery --out
+bench/runs-route-discovery-n12` with the scorer frozen at `1379556` (scoring
+code unchanged since that commit), no agent re-run and no artifact edited by
+hand.
+
 ## Flow `skill-entry` (§12.10)
 
 Fifth flow, batch `bench/runs6`. Same task, prompt, declared commands, packages
@@ -667,7 +734,7 @@ explained away:
   followed by `; echo ---; cat …` instead of pure output-limiting filters.
   The scorer stays frozen; these are reported as-is.
 
-Runs 10 and 12 are the two runs that `git init`-ed the disposable copy so
+Runs 10, 11 and 12 are the three runs that `git init`-ed the disposable copy so
 `faust check` could resolve an identity; their `build_declared` and
 `test_declared` passes come from recorded `faust check` verdicts
 (`commands.build: passed` / `commands.test: passed`, 2 samples under
