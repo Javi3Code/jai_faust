@@ -1,0 +1,46 @@
+version: 1
+name: faust
+short: faust
+purpose: >
+  faust is a single static Go binary that gives a repository a
+  machine-checkable contract with its agents: the committed faust.yml
+  declares what the repo is, how to build and test it, what is off limits
+  and which capabilities it wants, while activation stays a separate,
+  explicit, machine-owned decision — the repo requests, the machine grants.
+  This manifest is that contract for this repository itself. It declares no
+  capability that auto-enables anything, and validating or showing it needs
+  no grant.
+path: "."
+
+commands:
+  build: go build ./...
+  # `vet` is not a canonical commands key (build/test/lint/run); the x-
+  # prefix is the documented extension for this third AGENTS.md command.
+  x-vet: go vet ./...
+  test: go test ./... -count=1
+
+verification:
+  checks:
+    - go build ./...
+    - go vet ./...
+    - go test ./... -count=1
+
+boundaries:
+  deny_paths:
+    - pattern: "odd/**"
+      why: "ODD task handoffs and feature documents are local agent scaffolding; .gitignore keeps them untracked."
+    - pattern: ".agents/**"
+      why: "local agent skills are scaffolding; .gitignore keeps them untracked."
+    - pattern: ".git/**"
+      why: "the git directory is never agent territory; the hardcoded always-blocked tier also guards it."
+  deny_commands:
+    - pattern: "git push --force"
+      why: "a force-push rewrites shared history; the hardcoded always-blocked tier already denies it — this entry documents the shape, it never replaces the tier."
+    - pattern: "git reset --hard"
+      why: "irreversibly discards uncommitted work; the hardcoded always-blocked tier already denies it."
+
+context:
+  docs:
+    - docs/ai/SPEC.md
+    - README.md
+    - AGENTS.md

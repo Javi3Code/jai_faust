@@ -166,6 +166,13 @@ The committed A/B contract experiment lives under `e2e/` (see
 Local agent scaffolding — `.agents/` (skills) and `odd/` (task tracking) — is
 gitignored on purpose: it is harness state, not project content.
 
+This repo declares its own contract: the root [`faust.yml`](faust.yml) is
+committed and `faust validate`, `faust show` and `faust plan` accept it (a test
+pins that). It declares the build/vet/test commands `AGENTS.md` names, the same
+checks for `faust check`, boundary denies for the untracked scaffolding above
+and `.git/`, and the committed contract documents — and no capability that
+auto-enables anything: validating or showing it needs no grant.
+
 ## Read this
 
 - [docs/ai/SPEC.md](docs/ai/SPEC.md) — the technical contract: data model, CLI
