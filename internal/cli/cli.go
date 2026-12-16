@@ -187,7 +187,7 @@ Commands:
   up [service...]              start declared services
   down [service...]            stop running services
   status                       show service status
-  plan                         resolved environment plan an agent consumes on landing (capabilities + grant state, commands, checks, boundaries; read-only)
+  plan                         resolved environment plan an agent consumes on landing (capabilities + grant state + the owner-only grant path, commands, checks, boundaries; read-only)
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
   diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
                                deny_paths, deny_classes, protected_paths and lifecycle script keys (read-only)
@@ -316,7 +316,9 @@ in the state dir, and attribute a later run against that record; check does both
 in one invocation), and diff check (the working-tree diff judged against
 deny_paths, deny_classes, protected_paths and lifecycle script keys, read-only),
 and plan (the resolved environment plan an agent consumes on landing: declared
-capabilities with grant status, commands, checks, boundaries, context routes and
+capabilities with grant status — a granted one carries the one-line invocation
+that exercises it, an ungranted or expired one states the owner-only grant path
+in next — commands, checks, boundaries, context routes and
 tooling — a pure read: loads nothing, executes nothing, writes nothing,
 no network call).
 Other commands

@@ -210,8 +210,20 @@ func TestPlanJSONGoldenEnvelope(t *testing.T) {
 	}
 	warnings, okW := env["warnings"].([]any)
 	next, okN := env["next"].([]any)
-	if !okW || !okN || len(warnings) != 0 || len(next) != 0 {
-		t.Fatalf("warnings/next must be empty arrays: %v %v", env["warnings"], env["next"])
+	if !okW || !okN || len(warnings) != 0 {
+		t.Fatalf("warnings must be an empty array: %v", env["warnings"])
+	}
+	// S2: one ask-the-human next entry per ungranted or expired capability —
+	// seven of the eight seeded capabilities are ungranted or expired; the
+	// granted one (mcp/demo) contributes nothing.
+	if len(next) != 7 {
+		t.Fatalf("next = %v, want 7 entries (one per ungranted/expired capability)", next)
+	}
+	for _, raw := range next {
+		entry, _ := raw.(map[string]any)
+		if entry["by"] != "user" || entry["command"] != nil {
+			t.Fatalf("next entry must be an ask-the-human entry (by user, command null): %v", raw)
+		}
 	}
 
 	data, _ := env["data"].(map[string]any)
@@ -536,7 +548,7 @@ func TestPlanUsage(t *testing.T) {
 
 // ---- S5/S6: schema --json serves the plan row, everything else byte-identical
 
-const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint and grant status (granted|not_granted|expired, expires_at when present); counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output"
+const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint and grant status (granted|not_granted|expired, expires_at when present); a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output"
 
 func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 	bin := faustBin(t)
@@ -614,6 +626,193 @@ func TestPlanJSONPipesToJSONParser(t *testing.T) {
 	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
 	if r.exit != 0 || !json.Valid([]byte(r.stdout)) {
 		t.Fatalf("stdout is not one JSON document: exit %d %q", r.exit, r.stdout)
+	}
+}
+
+// ---- S2/S3 golden: the plan is actionable for a landing agent ------------
+
+// planLandingManifest declares exactly the capability types faust can resolve
+// an invocation for, plus one tooling type without one: services/api,
+// checks/declared, setup/validation and mcp/demo.
+const planLandingManifest = `version: 1
+name: landing
+short: landing
+purpose: Fixture for the plan grant-path and how behavior.
+path: "."
+stack:
+  - go
+commands:
+  build: go build ./...
+services:
+  - name: api
+    cmd: "sleep 30"
+    readiness:
+      port: 45873
+tooling:
+  mcp:
+    - name: demo
+      transport: stdio
+      command: echo
+      args: ["hello"]
+verification:
+  checks:
+    - echo one
+setup:
+  validation_commands:
+    - echo setup-ok
+`
+
+// TestPlanUngrantedCapabilitiesCarryOwnerGrantNext: S2 — with no grants file,
+// every capability is not_granted and each one yields exactly one next entry
+// shaped by SPEC 4.2 (by user, command null, the capability named as type/name,
+// the owner-only statement). No capability carries a how, the output never
+// contains a runnable grant command and never names faust grant --all, counts
+// and exit codes are unchanged, and a rerun is byte-identical.
+func TestPlanUngrantedCapabilitiesCarryOwnerGrantNext(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, planLandingManifest)
+	grants := filepath.Join(t.TempDir(), "grants.yml") // never written
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	env := oneEnvelope(t, r)
+	byID := planCapabilityByID(t, env)
+	wantIDs := []string{"checks/declared", "mcp/demo", "services/api", "setup/validation"}
+	if len(byID) != len(wantIDs) {
+		t.Fatalf("capabilities = %d, want %d: %v", len(byID), len(wantIDs), byID)
+	}
+	for _, id := range wantIDs {
+		cap, present := byID[id]
+		if !present {
+			t.Fatalf("capability %q missing: %v", id, byID)
+		}
+		if cap["status"] != "not_granted" {
+			t.Fatalf("capability %q status = %v, want not_granted", id, cap["status"])
+		}
+		if _, hasHow := cap["how"]; hasHow {
+			t.Fatalf("not_granted capability %q must carry no how: %v", id, cap)
+		}
+	}
+
+	next, okN := env["next"].([]any)
+	if !okN || len(next) != len(wantIDs) {
+		t.Fatalf("next = %v, want one entry per ungranted capability (%d)", env["next"], len(wantIDs))
+	}
+	for _, raw := range next {
+		entry, _ := raw.(map[string]any)
+		if entry == nil {
+			t.Fatalf("next entry not an object: %v", raw)
+		}
+		if entry["by"] != "user" || entry["command"] != nil {
+			t.Fatalf("next entry must be {by: user, command: null}: %v", raw)
+		}
+		desc, _ := entry["description"].(string)
+		named := false
+		for _, id := range wantIDs {
+			if strings.Contains(desc, id) {
+				named = true
+				break
+			}
+		}
+		if !named {
+			t.Fatalf("next description must name a capability as type/name: %q", desc)
+		}
+		if !strings.Contains(desc, "owner") {
+			t.Fatalf("next description must state that only the machine's owner grants: %q", desc)
+		}
+	}
+
+	// S2: never a runnable grant command, never faust grant --all.
+	if strings.Contains(r.stdout, "grant --allow") || strings.Contains(r.stdout, "grant --all") {
+		t.Fatalf("plan output carries a runnable grant: %q", r.stdout)
+	}
+
+	// Counts and the grants path stay; the grants file is never created.
+	counts, _ := env["data"].(map[string]any)["counts"].(map[string]any)
+	if counts == nil || counts["total"] != float64(4) || counts["granted"] != float64(0) ||
+		counts["not_granted"] != float64(4) || counts["expired"] != float64(0) {
+		t.Fatalf("counts wrong: %v", counts)
+	}
+	if _, err := os.Stat(grants); !os.IsNotExist(err) {
+		t.Fatalf("plan must not create the grants file (%v)", err)
+	}
+
+	// S5: same inputs, byte-identical output.
+	second := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if second.exit != r.exit || second.stdout != r.stdout {
+		t.Fatalf("rerun diverges: %q vs %q", r.stdout, second.stdout)
+	}
+
+	// Text mode states the same owner-only path, still without a runnable grant.
+	rt := runPlanCLI(t, bin, repo, grants, state, "plan")
+	if rt.exit != 0 {
+		t.Fatalf("text mode exit = %d (stdout: %q)", rt.exit, rt.stdout)
+	}
+	if !strings.Contains(rt.stdout, "owner") {
+		t.Fatalf("text output must state the owner-only grant path:\n%s", rt.stdout)
+	}
+	if strings.Contains(rt.stdout, "grant --allow") || strings.Contains(rt.stdout, "grant --all") {
+		t.Fatalf("text output carries a runnable grant: %q", rt.stdout)
+	}
+}
+
+// TestPlanGrantedCapabilitiesCarryHow: S3 — every granted capability whose
+// type faust can exercise carries the one-line how (checks -> faust check,
+// services -> faust up <name>, setup -> faust up); a tooling type with no
+// faust invocation (mcp) carries no how key at all; with everything granted,
+// next is empty.
+func TestPlanGrantedCapabilitiesCarryHow(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, planLandingManifest)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+	for _, cap := range []string{"checks/declared", "mcp/demo", "services/api", "setup/validation"} {
+		g := runPlanCLI(t, bin, repo, grants, state, "grant", "--allow", cap)
+		if g.exit != 0 {
+			t.Fatalf("grant --allow %s exit = %d (stdout: %q stderr: %q)", cap, g.exit, g.stdout, g.stderr)
+		}
+	}
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	env := oneEnvelope(t, r)
+	byID := planCapabilityByID(t, env)
+	if next, _ := env["next"].([]any); len(next) != 0 {
+		t.Fatalf("next must be empty when everything is granted: %v", next)
+	}
+	for id, want := range map[string]string{
+		"checks/declared":  "faust check",
+		"services/api":     "faust up api",
+		"setup/validation": "faust up",
+	} {
+		got, _ := byID[id]["how"].(string)
+		if got != want {
+			t.Fatalf("capability %q how = %q, want %q", id, got, want)
+		}
+	}
+	if _, present := byID["mcp/demo"]["how"]; present {
+		t.Fatalf("mcp has no faust invocation: the how key must be absent, not null or empty: %v", byID["mcp/demo"])
+	}
+
+	// Text mode carries the invocation for the granted capabilities.
+	rt := runPlanCLI(t, bin, repo, grants, state, "plan")
+	if rt.exit != 0 {
+		t.Fatalf("text mode exit = %d (stdout: %q)", rt.exit, rt.stdout)
+	}
+	for _, want := range []string{
+		"checks/declared: granted (faust check)",
+		"services/api: granted (faust up api)",
+		"setup/validation: granted (faust up)",
+		"mcp/demo: granted\n",
+	} {
+		if !strings.Contains(rt.stdout, want) {
+			t.Fatalf("text output missing %q:\n%s", want, rt.stdout)
+		}
 	}
 }
 

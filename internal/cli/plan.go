@@ -6,7 +6,10 @@ package cli
 // (invariant 9): it loads nothing, executes nothing, writes nothing and makes
 // no network call. It states what the repository declares and what this
 // machine has granted; enabling anything stays a granted act elsewhere — the
-// plan is not a loader.
+// plan is not a loader. For the landing agent (S2/S3): an ungranted or
+// expired capability states the owner-only grant path in `next` (never a
+// runnable grant, S28.1), and a granted one carries the one-line `how` that
+// exercises it when faust has an invocation for its type.
 //
 // Idempotency statement (SPEC §4.5, written before the implementation): the
 // output is a pure function of faust.yml, the grants file and the clock at
@@ -32,13 +35,50 @@ import (
 // planCapability is one declared capability with its grant state. The status
 // vocabulary is the one mcp --list already serves: granted | not_granted |
 // expired (SPEC §5.1); expires_at travels exactly when the grant carries one.
+// How (S3) travels only on a granted capability whose type faust can
+// exercise, and is omitted entirely otherwise — never null, never empty.
 type planCapability struct {
 	ID          string `json:"id"`
 	Type        string `json:"type"`
 	Name        string `json:"name"`
 	Fingerprint string `json:"fingerprint"`
 	Status      string `json:"status"`
+	How         string `json:"how,omitempty"`
 	ExpiresAt   string `json:"expires_at,omitempty"`
+}
+
+// capabilityHow names the faust invocation that exercises a granted
+// capability (S3), for exactly the capability types suite.Resolve emits:
+// checks → faust check, services → faust up <name>, setup → faust up.
+// Every other type (mcp, skills, subagents, permissions, model) is loaded by
+// the harness, not by faust — faust has no loader semantics — so those carry
+// no invocation and no `how` key.
+func capabilityHow(typ, name string) (string, bool) {
+	switch typ {
+	case "checks":
+		return "faust check", true
+	case "services":
+		return "faust up " + name, true
+	case "setup":
+		return "faust up", true
+	}
+	return "", false
+}
+
+// planNext is the envelope's ask-the-human entry for one ungranted or
+// expired capability (S2, shaped by SPEC §4.2): by "user", command null, the
+// capability named as type/name, and the statement that only the machine's
+// owner grants it. Never a runnable grant command and never `faust grant
+// --all` (S28.1): the agent's ask is the proposal, the owner's disposition
+// is the grant.
+func planNext(cap planCapability) NextEntry {
+	return NextEntry{
+		By:     "user",
+		Command: nil,
+		Description: fmt.Sprintf(
+			"capability %s is %s: only the machine's owner grants capabilities; the agent asks with faust grant --propose %s and the owner decides",
+			cap.ID, cap.Status, cap.ID),
+	}
 }
 
 type planCounts struct {
@@ -125,6 +165,10 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 			ProtectedPaths: []string{},
 		},
 	}
+	// S2: one ask-the-human entry per ungranted or expired capability, in the
+	// same sorted-by-id order as data.capabilities; granted ones contribute
+	// nothing and next stays an empty array, never null.
+	next := []NextEntry{}
 
 	for _, cap := range caps {
 		state := store.State(cap.Fingerprint)
@@ -145,6 +189,13 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 			Name:        cap.Name,
 			Fingerprint: cap.Fingerprint,
 			Status:      status,
+		}
+		if status == "granted" {
+			if how, ok := capabilityHow(cap.Type, cap.Name); ok {
+				pc.How = how
+			}
+		} else {
+			next = append(next, planNext(pc))
 		}
 		if state != grant.GrantMissing {
 			pc.ExpiresAt = store.Expiry(cap.Fingerprint)
@@ -200,7 +251,7 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "plan", OK: true,
-			Data: data, Warnings: nonNil(res.Warnings), Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
+			Data: data, Warnings: nonNil(res.Warnings), Meta: Meta{ExitCode: 0}, Next: next,
 		})
 		return 0
 	}
@@ -215,7 +266,16 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 	fmt.Fprintf(stdout, "  counts: %d (%d granted, %d not granted, %d expired)\n",
 		data.Counts.Total, data.Counts.Granted, data.Counts.NotGranted, data.Counts.Expired)
 	for _, cap := range data.Capabilities {
-		fmt.Fprintf(stdout, "    %s: %s\n", cap.ID, cap.Status)
+		line := fmt.Sprintf("    %s: %s", cap.ID, cap.Status)
+		if cap.How != "" {
+			line += fmt.Sprintf(" (%s)", cap.How)
+		}
+		fmt.Fprintln(stdout, line)
+	}
+	// S2 in text: the same owner-only grant path the envelope's next carries,
+	// in the same sorted order, still never a runnable grant command.
+	for _, n := range next {
+		fmt.Fprintf(stdout, "  next: %s\n", n.Description)
 	}
 	cmdKeys := make([]string, 0, len(data.Commands))
 	for key := range data.Commands {
