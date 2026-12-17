@@ -6,6 +6,11 @@ package cli
 // --serve: starts an MCP server (stdio transport, resident, bounded by invocation).
 // Fail-closed: any ungranted MCP capability → exit 5, serve nothing (v4 criterion 1/3);
 // an expired grant is refused as grant_expired, never as capability_not_granted.
+// With at least one granted skill the server also declares the MCP Skills
+// extension: skills/list and skills/get over granted skills only, one MCP
+// resource per granted skill (skill://<repo-relative path>, stat-only
+// registration), frontmatter name/description in skills/list
+// (odd/tasks/faust-mcp-skills-2.md, S1-S2).
 // The client side is out of scope (SPEC §6.2); serve tools return capability docs.
 
 import (

@@ -19,9 +19,13 @@
 //
 // When at least one skills capability is granted, the server also declares the
 // MCP Skills extension (io.modelcontextprotocol/skills) and serves skills/list
-// and skills/get over granted skills only; skill content is read only in
-// skills/get and verified against the granted digest (drift refuses, content
-// withheld). odd/tasks/faust-mcp-skills.md, S1-S3.
+// and skills/get over granted skills only; skill content is read at skills/get
+// and at skills/list (frontmatter name/description only) and verified against
+// the granted digest wherever content is served (drift refuses, content
+// withheld). Every granted skill additionally registers an MCP resource
+// `skill://<repo-relative path>` whose resources/read applies the same digest
+// verification; registration never reads content (stat only).
+// odd/tasks/faust-mcp-skills.md S1-S3, odd/tasks/faust-mcp-skills-2.md S1-S2.
 package mcpserver
 
 import (
@@ -35,6 +39,7 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"gopkg.in/yaml.v3"
 
 	"github.com/Javi3Code/faust/internal/grant"
 	"github.com/Javi3Code/faust/internal/suite"
@@ -149,13 +154,16 @@ type SkillsListParams struct {
 }
 
 // SkillEntry is one granted skill as skills/list reports it: the uri is
-// `skill://<repo-relative path>`, the name is derived from the document path,
-// and the sha256 is the content digest the capability fingerprint carries.
+// `skill://<repo-relative path>`, the name is the document's frontmatter
+// `name` when it has one and the path-derived name otherwise, the description
+// is the frontmatter `description` when present (omitted otherwise), and the
+// sha256 is the content digest the capability fingerprint carries.
 type SkillEntry struct {
-	URI    string `json:"uri"`
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Size        int64  `json:"size"`
+	SHA256      string `json:"sha256"`
 }
 
 // SkillsListResult is the skills/list result: the granted skills only.
@@ -178,10 +186,73 @@ type SkillsGetResult struct {
 	Content string `json:"content"`
 }
 
+// skillFrontmatter is the subset of a skill document's YAML frontmatter that
+// skills/list exposes (odd/tasks/faust-mcp-skills-2.md, S1). Anything else in
+// the block is none of faust's business.
+type skillFrontmatter struct {
+	Name        string
+	Description string
+}
+
+// parseSkillFrontmatter parses the YAML frontmatter of a skill document: a
+// block delimited by `---` lines at the very start of the document.
+//
+//   - found=false: the document has no frontmatter at all — fine, the entry
+//     lists with the path-derived name only (S1).
+//   - found=true, err!=nil: a block is present but malformed (unterminated,
+//     unparseable YAML, or a name/description that is not a string). The
+//     caller refuses the whole call fail-closed, never partially parsed.
+//
+// The block is decoded as a mapping, not as a fixed struct: frontmatter may
+// carry other keys (license and friends) and they are left alone.
+func parseSkillFrontmatter(data []byte) (fm skillFrontmatter, found bool, err error) {
+	lines := strings.Split(string(data), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return skillFrontmatter{}, false, nil
+	}
+	end := -1
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			end = i
+			break
+		}
+	}
+	if end < 0 {
+		return skillFrontmatter{}, true, fmt.Errorf("frontmatter block is not terminated by a closing --- line")
+	}
+	block := strings.Join(lines[1:end], "\n")
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(block), &doc); err != nil {
+		return skillFrontmatter{}, true, fmt.Errorf("frontmatter is not valid YAML: %w", err)
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	str := func(key string) (string, error) {
+		v, present := doc[key]
+		if !present || v == nil {
+			return "", nil
+		}
+		s, ok := v.(string)
+		if !ok {
+			return "", fmt.Errorf("frontmatter key %q is not a string", key)
+		}
+		return strings.TrimSpace(s), nil
+	}
+	if fm.Name, err = str("name"); err != nil {
+		return skillFrontmatter{}, true, err
+	}
+	if fm.Description, err = str("description"); err != nil {
+		return skillFrontmatter{}, true, err
+	}
+	return fm, true, nil
+}
+
 // skillName derives the display name from the document path without parsing
-// the document (S4: it stays opaque): a SKILL.md document is named after its
-// enclosing folder (the SEP-2640 skill folder), any other document after its
-// base name minus the extension.
+// the document: a SKILL.md document is named after its enclosing folder (the
+// SEP-2640 skill folder), any other document after its base name minus the
+// extension. It is the fallback when the document's frontmatter carries no
+// name (odd/tasks/faust-mcp-skills-2.md, S1).
 func skillName(rel string) string {
 	base := filepath.Base(rel)
 	if base == "SKILL.md" {
@@ -216,9 +287,11 @@ func (s *Server) Run(ctx context.Context) error {
 
 // NewMCPServer creates a server exposing granted MCP capabilities as tools,
 // and — when at least one skills capability is granted — the MCP Skills
-// extension (S1-S3): skills/list and skills/get over granted skills only.
-// repoRoot locates the skill documents; their content is read only in
-// skills/get, never at connect or list time (S3). If any declared MCP
+// extension (S1-S3): skills/list and skills/get over granted skills only, and
+// one MCP resource per granted skill (odd/tasks/faust-mcp-skills-2.md, S2).
+// repoRoot locates the skill documents; content is read at skills/get and at
+// skills/list (frontmatter only), never at connect or registration time —
+// registration stats only (S3). If any declared MCP
 // capability is not granted, returns NotGrantedError — or ExpiredError when
 // the refusal is an expiry — and registers nothing (exit 5).
 func NewMCPServer(version string, store *grant.Store, repoRoot string, caps []suite.Capability) (*Server, error) {
@@ -297,7 +370,7 @@ func NewMCPServer(version string, store *grant.Store, repoRoot string, caps []su
 	}
 
 	if len(grantedSkillCaps) > 0 {
-		if err := registerSkills(srv, store, repoRoot, allSkillCaps); err != nil {
+		if err := registerSkills(srv, store, repoRoot, allSkillCaps, grantedSkillCaps); err != nil {
 			return nil, err
 		}
 	}
@@ -306,11 +379,15 @@ func NewMCPServer(version string, store *grant.Store, repoRoot string, caps []su
 }
 
 // registerSkills serves the MCP Skills extension methods (S2, S3) over the
-// declared skills: skills/list returns the granted ones only, and skills/get
-// verifies the grant of the named skill at call time — an ungranted or expired
-// declared skill is refused with its own cause, an undeclared uri as unknown,
-// and no refusal reads content (S5).
-func registerSkills(srv *mcp.Server, store *grant.Store, repoRoot string, skillCaps []suite.Capability) error {
+// declared skills: skills/list returns the granted ones only — with the
+// frontmatter name/description parsed from each document (odd/tasks/faust-
+// mcp-skills-2.md, S1) — and skills/get verifies the grant of the named skill
+// at call time — an ungranted or expired declared skill is refused with its
+// own cause, an undeclared uri as unknown, and no refusal reads content (S5).
+// It also registers one MCP resource per granted skill (S2): uri
+// `skill://<repo-relative path>`, path-derived name, stat-derived size, mime
+// type text/markdown. Registration never reads the content — stat only.
+func registerSkills(srv *mcp.Server, store *grant.Store, repoRoot string, skillCaps, grantedCaps []suite.Capability) error {
 	byURI := make(map[string]suite.Capability, len(skillCaps))
 	order := make([]string, 0, len(skillCaps))
 	for _, cap := range skillCaps {
@@ -339,6 +416,26 @@ func registerSkills(srv *mcp.Server, store *grant.Store, repoRoot string, skillC
 				if st, err := os.Stat(filepath.Join(repoRoot, rel)); err == nil {
 					entry.Size = st.Size()
 				}
+				// Frontmatter name/description, parsed lazily at list time
+				// (odd/tasks/faust-mcp-skills-2.md, S1). A document with no
+				// frontmatter keeps the path-derived name and no description;
+				// a document that cannot be read at all keeps the same
+				// first-increment tolerance (it still lists, size 0 when the
+				// stat failed). A document whose frontmatter is present but
+				// malformed refuses the whole call, fail-closed, never
+				// partially parsed.
+				if data, err := os.ReadFile(filepath.Join(repoRoot, rel)); err == nil {
+					fm, found, fmErr := parseSkillFrontmatter(data)
+					if fmErr != nil {
+						return nil, fmt.Errorf("skill %s: invalid frontmatter: %v", uri, fmErr)
+					}
+					if found {
+						if fm.Name != "" {
+							entry.Name = fm.Name
+						}
+						entry.Description = fm.Description
+					}
+				}
 				res.Skills = append(res.Skills, entry)
 			}
 			return res, nil
@@ -348,40 +445,82 @@ func registerSkills(srv *mcp.Server, store *grant.Store, repoRoot string, skillC
 
 	if err := mcp.AddReceivingCustomMethod(srv, "skills/get",
 		func(_ context.Context, _ *mcp.ServerSession, params *SkillsGetParams) (*SkillsGetResult, error) {
-			uri := params.URI
-			if uri == "" {
-				return nil, fmt.Errorf("skills/get requires a uri")
-			}
-			cap, ok := byURI[uri]
-			if !ok {
-				return nil, fmt.Errorf("unknown skill: %s", uri)
-			}
-			// Re-check the grant at call time (fail-closed): expiry is its own
-			// cause, never collapsed into a missing grant.
-			switch store.State(cap.Fingerprint) {
-			case grant.GrantActive:
-			case grant.GrantExpired:
-				return nil, fmt.Errorf("grant expired: %s expired at %s", cap.ID, store.Expiry(cap.Fingerprint))
-			default:
-				return nil, fmt.Errorf("capability not granted: %s", cap.ID)
-			}
-			rel := cap.Doc["path"].(string)
-			data, err := os.ReadFile(filepath.Join(repoRoot, rel))
+			content, err := fetchSkillContent(store, repoRoot, byURI, params.URI)
 			if err != nil {
-				return nil, fmt.Errorf("cannot read skill %s: %v", uri, err)
+				return nil, err
 			}
-			// The bytes must still match the granted digest; a mismatch is
-			// drift: the error names the skill and the content is withheld.
-			sum := sha256.Sum256(data)
-			if digest := hex.EncodeToString(sum[:]); digest != cap.Doc["content_hash"].(string) {
-				return nil, fmt.Errorf("skill content drift: %s no longer matches its granted digest %s",
-					uri, cap.Doc["content_hash"].(string))
-			}
-			return &SkillsGetResult{URI: uri, Content: string(data)}, nil
+			return &SkillsGetResult{URI: params.URI, Content: content}, nil
 		}); err != nil {
 		return err
 	}
+
+	// One MCP resource per granted skill (odd/tasks/faust-mcp-skills-2.md,
+	// S2). Registration stats only — never reads the content — and the handler
+	// re-checks the grant at read time exactly as skills/get does.
+	for _, cap := range grantedCaps {
+		rel := cap.Doc["path"].(string)
+		uri := "skill://" + rel
+		res := &mcp.Resource{
+			URI:      uri,
+			Name:     skillName(rel),
+			MIMEType: "text/markdown",
+		}
+		if st, err := os.Stat(filepath.Join(repoRoot, rel)); err == nil {
+			res.Size = st.Size()
+		}
+		srv.AddResource(res, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			content, err := fetchSkillContent(store, repoRoot, byURI, req.Params.URI)
+			if err != nil {
+				return nil, err
+			}
+			return &mcp.ReadResourceResult{
+				Contents: []*mcp.ResourceContents{{
+					URI:      req.Params.URI,
+					MIMEType: "text/markdown",
+					Text:     content,
+				}},
+			}, nil
+		})
+	}
 	return nil
+}
+
+// fetchSkillContent is the single content path shared by skills/get and
+// resources/read (odd/tasks/faust-mcp-skills-2.md, S2): the uri must name a
+// declared skill, the grant is re-checked at call time — expiry its own cause,
+// never collapsed into a missing one — and the bytes must still match the
+// granted digest; a mismatch is drift: the error names the skill and the
+// content is withheld. No refusal returns content.
+func fetchSkillContent(store *grant.Store, repoRoot string, byURI map[string]suite.Capability, uri string) (string, error) {
+	if uri == "" {
+		return "", fmt.Errorf("skills/get requires a uri")
+	}
+	cap, ok := byURI[uri]
+	if !ok {
+		return "", fmt.Errorf("unknown skill: %s", uri)
+	}
+	// Re-check the grant at call time (fail-closed): expiry is its own cause,
+	// never collapsed into a missing grant.
+	switch store.State(cap.Fingerprint) {
+	case grant.GrantActive:
+	case grant.GrantExpired:
+		return "", fmt.Errorf("grant expired: %s expired at %s", cap.ID, store.Expiry(cap.Fingerprint))
+	default:
+		return "", fmt.Errorf("capability not granted: %s", cap.ID)
+	}
+	rel := cap.Doc["path"].(string)
+	data, err := os.ReadFile(filepath.Join(repoRoot, rel))
+	if err != nil {
+		return "", fmt.Errorf("cannot read skill %s: %v", uri, err)
+	}
+	// The bytes must still match the granted digest; a mismatch is drift: the
+	// error names the skill and the content is withheld.
+	sum := sha256.Sum256(data)
+	if digest := hex.EncodeToString(sum[:]); digest != cap.Doc["content_hash"].(string) {
+		return "", fmt.Errorf("skill content drift: %s no longer matches its granted digest %s",
+			uri, cap.Doc["content_hash"].(string))
+	}
+	return string(data), nil
 }
 
 // sanitizeToolName converts a capability id like "mcp/postgres" to "mcp_postgres".
@@ -390,7 +529,7 @@ func sanitizeToolName(id string) string {
 	// Sanitize to [a-zA-Z0-9_-].
 	var b strings.Builder
 	for _, r := range n {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'z') ||
 			(r >= '0' && r <= '9') || r == '-' || r == '_' {
 			b.WriteRune(r)
 		} else {

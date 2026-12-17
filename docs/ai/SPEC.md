@@ -926,7 +926,7 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust suite check` | read | `--json`, `--lock <path>` | Read-only; exit 2 on lock drift, 5 on a missing grant. |
 | `faust suite lock` | write | `--update`, `--json`, `--dry-run` | Lockfile is sorted and timestamp-free: regenerating from unchanged inputs is byte-identical. |
 | `faust grant` | write (machine) | `--list`, `--add [--confirm]`, `--allow <cap> [--expires-in <dur>] [--from-proposal]`, `--revoke <cap>`, `--all`, `--propose <cap> [--requested-by <actor>] [--context <text>]`, `--pending`, `--granted-by <actor>`, `--json`, `--dry-run` | Granting an already-granted capability is a no-op; revoking an absent grant exits 3 with no write. `--propose` is the agent's ask: it writes a pending proposal in the state dir and grants nothing (5.5); `--pending` lists them (read); `--allow --from-proposal` is the owner's disposition: it consumes the proposal into `grants.yml`. `--expires-in` stamps `expires_at`; an expired grant exits 5 `grant_expired` at every consumption point (5.1, 5.5). |
-| `faust mcp` | read / serve | `--list`, `--serve`, `--json` | `--list` is read-only; `--serve` is a long-lived stdio server that mutates nothing. When at least one `skills` capability is granted, the server declares the MCP Skills extension `io.modelcontextprotocol/skills` and serves `skills/list` (granted only: `uri` `skill://<repo-relative path>`, `name` from the document path, `size`, `sha256` = the capability's content digest) and `skills/get` (granted only; the content is read at get and verified against the granted digest — drift, revocation, expiry or an unknown `uri` is an MCP error naming the skill, withholding the content and reading nothing); with no granted skill no extension is declared and no skills method is registered; `mcp/*` tool behaviour and every exit code are unchanged (see the skills paragraph below 4.3). |
+| `faust mcp` | read / serve | `--list`, `--serve`, `--json` | `--list` is read-only; `--serve` is a long-lived stdio server that mutates nothing. When at least one `skills` capability is granted, the server declares the MCP Skills extension `io.modelcontextprotocol/skills`, serves `skills/list` (granted only: `uri` `skill://<repo-relative path>`, `name` from the document's YAML frontmatter with the path-derived name as fallback, additive `description` when the frontmatter carries one, malformed frontmatter an MCP error naming the skill, `size`, `sha256` = the capability's content digest) and `skills/get` (granted only; the content is read at get and verified against the granted digest — drift, revocation, expiry or an unknown `uri` is an MCP error naming the skill, withholding the content and reading nothing), and registers one MCP resource per granted skill (`skill://<repo-relative path>`, name, size, `text/markdown`; registration stats only, never reads) whose `resources/read` applies the same digest verification; with no granted skill no extension is declared, no skills method registered and no resource registered; `mcp/*` tool behaviour and every exit code are unchanged (see the skills paragraph below 4.3). |
 
 Every command that reads has `--json`. Every command that writes accepts
 `--dry-run` and, under it, performs no filesystem write, no process spawn, and no
@@ -935,25 +935,25 @@ network call, while printing the exact effect it would have applied.
 **The `skills` capability surface** (4.3, `faust mcp` row). When the manifest
 declares `tooling.skills` and the machine has granted at least one of them,
 `faust mcp --serve` declares the MCP Skills extension
-`io.modelcontextprotocol/skills` in its server capabilities and serves two
-methods over the granted skills only (SEP-2640 shape; the documents stay
-opaque — no frontmatter parsing, no resource registration, no marketplace).
-`skills/list` returns one entry per granted skill: `uri`
-`skill://<repo-relative path>`, `name` derived from the document path (a
-`SKILL.md` document takes its enclosing folder's name, any other document its
-base name minus the extension), `size`, and `sha256` — the same content digest
-the capability fingerprint carries. `skills/get` takes the `uri` and returns
-the document's content, reading it only at get — never at connect or list
-time — and verifying the bytes against the granted digest. Refusals are
-fail-closed and name the skill and the cause: a drifted document (bytes no
-longer matching the granted digest) is an error that withholds the content; an
-ungranted or expired grant is refused at call time as `capability_not_granted`
-or `grant_expired`; an unknown `uri` is refused as unknown — and no refusal
-reads anything. Grants are re-checked at call time, so a revocation while the
-server runs drops the skill from the next list and refuses the next get. With
-no granted skill the server declares no extension and registers no skills
-method. `mcp --list` keeps listing only `mcp/*` capabilities — skills never
-enter it — and no exit code changes on `--list` or `--serve`.
+`io.modelcontextprotocol/skills`, serves two methods over the granted skills
+only and registers one MCP resource per granted skill (SEP-2640 shape; no
+marketplace, nothing executes). `skills/list` returns one entry per granted
+skill: `uri` `skill://<repo-relative path>`, `name` — the YAML frontmatter
+`name` when the document has one, the path-derived name otherwise (a
+`SKILL.md` takes its folder's name, another document its base minus the
+extension) — the additive `description` when the frontmatter carries one,
+`size`, and `sha256` — the same content digest the capability fingerprint
+carries. No frontmatter is fine; a malformed one is an MCP error naming the
+skill and its cause — fail-closed, never partially parsed. `skills/get`
+reads the content at get (skills/list reads only to parse frontmatter) and
+verifies the bytes against the granted digest; each granted skill also
+registers an MCP resource `skill://<repo-relative path>` (name, size,
+`text/markdown`; registration stats only) whose `resources/read` applies
+the same digest verification. Refusals name the skill and the cause, read
+nothing and withhold content on drift; ungranted or expired grants are
+refused at call time as `capability_not_granted` or `grant_expired`,
+unknown `uri` as unknown. Grants are re-checked at call time, so mid-session
+revocation drops the skill from the next list; with no granted skill nothing is declared or registered, and `mcp --list` keeps listing only `mcp/*`.
 
 #### 4.3.1 The `--agents-md` delivery channel
 
