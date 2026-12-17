@@ -1046,6 +1046,12 @@ func renderAgentsMDPointer(m *manifest.Manifest, contractPath string, w io.Write
 	// `plan` is named in the pointer itself: the block carries the reason to
 	// call it, and `plan --json` is where the orientation envelope is served.
 	fmt.Fprintln(w, "- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent")
+	// The attribution verbs ride in the pointer too: `check` is the one-shot
+	// form, and `baseline`/`delta` are named as its siblings, so the agent
+	// reading this block knows the verb that attributes a failure to the base
+	// instead of guessing at it. Unconditional: the pointer names the verbs,
+	// the manifest's declared checks decide what they measure (SPEC 4.3.1).
+	fmt.Fprintln(w, "- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`")
 	if t := m.Tools; t != nil && (len(t.Allowed) > 0 || len(t.Denied) > 0) {
 		var parts []string
 		if len(t.Allowed) > 0 {

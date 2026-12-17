@@ -974,7 +974,10 @@ harness does read: `AGENTS.md`.
   impossible because there is no copy to rot. The same list names
   `faust plan --json` — what is granted here, what is next, and the
   orientation prompt for an agent — so a reader of the pointer has the
-  reason to call `plan`. When the manifest declares the
+  reason to call `plan`, and the attribution verbs: `faust check` —
+  record the declared checks at this tree and attribute failures against
+  the recorded base — with `faust baseline` and `faust delta` named as its
+  siblings. When the manifest declares the
   `tools` or `handoff` sections, pointer mode names each as one line with the
   command that expands it. `--mode` governs the `--agents-md` block alone:
   without `--agents-md`, or with a value outside `pointer|compiled`, exit 1

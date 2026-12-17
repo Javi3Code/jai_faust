@@ -34,6 +34,7 @@ func TestAgentsMDPointerBlockPinned(t *testing.T) {
 		"- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
 		"- `faust show` — the full contract in text\n" +
 		"- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
+		"- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`\n" +
 		"Tools: allowed go (cheap), docker (expensive, when services); denied terraform — expand: `faust show`\n" +
 		"Handoff obligations: changed_files, proof, assumptions, open_loops — report every one at the end of every work unit; expand: `faust show`\n" +
 		"<!-- faust:end -->\n"
@@ -60,6 +61,7 @@ func TestAgentsMDPointerNoToolsHandoffPinned(t *testing.T) {
 		"- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
 		"- `faust show` — the full contract in text\n" +
 		"- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
+		"- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`\n" +
 		"<!-- faust:end -->\n"
 	if b.String() != want {
 		t.Fatalf("pointer block =\n%s\nwant =\n%s", b.String(), want)
