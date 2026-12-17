@@ -1043,6 +1043,9 @@ func renderAgentsMDPointer(m *manifest.Manifest, contractPath string, w io.Write
 	fmt.Fprintln(w, "Expand the contract with:")
 	fmt.Fprintln(w, "- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget")
 	fmt.Fprintln(w, "- `faust show` — the full contract in text")
+	// `plan` is named in the pointer itself: the block carries the reason to
+	// call it, and `plan --json` is where the orientation envelope is served.
+	fmt.Fprintln(w, "- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent")
 	if t := m.Tools; t != nil && (len(t.Allowed) > 0 || len(t.Denied) > 0) {
 		var parts []string
 		if len(t.Allowed) > 0 {

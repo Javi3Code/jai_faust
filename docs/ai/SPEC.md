@@ -971,7 +971,10 @@ harness does read: `AGENTS.md`.
   short block that names the contract path and the commands that expand it —
   `faust show --task "<task>"` for the budgeted slice, `faust show` for the
   full contract — and never inlines the contract, so drift becomes
-  impossible because there is no copy to rot. When the manifest declares the
+  impossible because there is no copy to rot. The same list names
+  `faust plan --json` — what is granted here, what is next, and the
+  orientation prompt for an agent — so a reader of the pointer has the
+  reason to call `plan`. When the manifest declares the
   `tools` or `handoff` sections, pointer mode names each as one line with the
   command that expands it. `--mode` governs the `--agents-md` block alone:
   without `--agents-md`, or with a value outside `pointer|compiled`, exit 1
