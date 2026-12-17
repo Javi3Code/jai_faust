@@ -1,126 +1,152 @@
-# Brief — faust 30-second promo explainer, second cut (2026-12-16)
+# Brief — faust promo, third cut (v3) — a three-act promo with tension
 
-## The request
+Run: `design/video/runs/2026-12-16-faust-promo-v3/`
+Request (verbatim, human, 2026-12-16): *"todo a main — pero creo que tenemos mucho mas
+potencial en FAUST para mejor video promo no??"* — everything is on main (HEAD `55da691`,
+tree clean); produce a substantially better faust promo video.
 
-Refresh the faust announcement video: a second pass over the previous run
-(`runs/2026-12-15-faust-promo/`) that improves on it and brings in what
-changed in the product since. Same deliverable shape: 30-second explainer for
-AI engineers, 16:9, 1080p, 30 fps, 900 frames, explanatory ad structure hook →
-problem → how faust works → proof → call to action. Local tools only, zero
-payments, no external network assets. Edits stay under `design/`; the faust
-git repo is read, never modified.
+## Honest critique of v2 (the starting point)
 
-## Product source of truth (read 2026-12-16, commit d185d72 on main)
+`runs/2026-12-16-faust-promo-v2/` is a feature walkthrough: eight shots of explanatory text, a
+static evidence table, a BEFORE/AFTER panel, a caption strip on every shot duplicating the
+narration, and four SFX hits over a continuous synth bed. It informs someone who already cares.
+It does not make a stranger feel the problem in the first four seconds, it never creates
+tension, and its refusal (the product's strongest moment) is a small line inside a busy shot.
+Too many words per card; no sonic identity beyond a bed; one format; no poster.
 
-- `jai_org_tools/faust/README.md` — intro, Names, Status, "Is this failure
-  mine?" (content identity paragraphs).
-- `jai_org_tools/faust/docs/ai/SPEC.md` — §4.3 command tree rows for
-  `faust baseline` / `check` / `delta` (lines 918–920, 1057); §12
-  self-measurement (flows, larger-n batches, §12.4 limits).
-- `jai_org_tools/faust/bench/results.md` — the four published n=12
-  larger-n batches (`bench/runs-cold-n12/`, `bench/runs-services-up-status-n12b/`,
-  `bench/runs-route-discovery-n12/`, `bench/runs-land-n12/`).
-- `jai_org_tools/faust/docs/ai/AGENT-ENV.md` — direction, limits, the n=6
-  record quoted for history.
-- `git show d185d72` — `feat(baseline): measure under a content identity where
-  no commit resolves` (2026-12-16).
-
-## What changed in the product since the 2026-12-15 cut
-
-1. **Larger-n benchmark evidence, n=12 per arm, four published flows**
-   (`bench/results.md` lines 74–75, 165–166, 429–430, 802–803). On the
-   declared-route column of each flow the faust arm reads 12/12 against the
-   prose arm's 0/12:
-   - `cold-build-test`: `build_declared` 12/12 vs 0/12; contributing pairs
-     5/12; mean tokens 4860 vs 4680 (1.0x); wall clock 6941 vs 10685 ms.
-   - `services-up-status`: `service_started_declared` 12/12 vs 0/12;
-     contributing pairs 0/12; mean tokens 4853 vs 2236 (2.2x).
-   - `route-discovery`: `declared_check_used` 12/12 vs 0/12; contributing
-     pairs 1/12; mean tokens 12042 vs 3932 (3.1x).
-   - `land-and-consume`: `test_declared` 12/12 vs 0/12 (expansion 7/12 vs
-     0/12); contributing pairs 0/12; mean tokens 5305 vs 2020 (2.6x).
-   The pattern: faust buys deterministic behaviour on the declared route,
-   never token economy (0–5/12 contributing pairs; ~1.0x to 3.1x tokens).
-   The n=6 record's "−27% tokens" did not replicate (results.md lines 99–103).
-2. **Content identity where no git commit resolves** (`d185d72`, main;
-   README lines 121–140; SPEC 918–920, 1057): `faust baseline`, `check` and
-   `delta` now measure under `kind: "content"`, empty `sha`, and a `sha256:`
-   digest over the repository's files when no git commit resolves. Before,
-   the same three commands refused with `identity is incomparable: cannot
-   resolve git revision "HEAD"`, which 6 of 12 faust runs in the
-   land-and-consume n=12 batch printed (bench results `runs-land-n12` faust
-   runs 01, 06, 09, 10, 11, 12; results.md lines 83–84, 810–813). The
-   identity is computed by reading only — no `git init`, no index, nothing
-   written into the worktree. Where git resolves a commit, the four-tuple,
-   the JSON (no kind field) and every exit code are unchanged (d185d72
-   message; README line ~122).
+This cut refuses that shape at the concept stage. No caption strip, no dense table, no
+BEFORE/AFTER panel, no uniform slide chrome.
 
 ## Decision the piece must enable
 
-An AI engineer who has never seen `faust` understands in 30 seconds that a
-cloned repo is untrusted input, that `faust.yml` turns what the repo needs
-into a committed request, that activation is a separate machine-owned grant
-(`~/.config/faust/grants.yml`), that the read-only/gated surfaces give
-deterministic verdicts, that at n=12 the declared route held 12/12 vs 0/12 at
-a measured token cost (never a token win), and that a clone with no git
-commit is now measured under a content identity instead of refusing.
+An AI engineer who has never heard of `faust` feels, in Act I, that a cloned repository is
+untrusted input that asks for power and that an auto-trusting agent will obey it; then sees in
+Act II that faust splits the request from the grant and that its refusal is the product; then
+sees in Act III the honest proof — deterministic behaviour bought, token economy not bought,
+limits declared — and leaves knowing the one command to run: `faust validate`.
 
-## Audience and constraints
+## Audience
 
-- Audience: AI engineers, skeptical of hype. Every on-screen number traces to
-  bench/results.md, README.md, docs/ai/SPEC.md or the commit message of
-  d185d72; nothing cited that was not read on 2026-12-16.
-- 30 s at 30 fps = 900 frames, 1920×1080, H.264/AAC MP4 via Blender 5.3.0
-  headless (in-process FFmpeg) with a stdlib-synthesised WAV mix.
-- Local narration through macOS built-in `say` (Samantha, rate 205); no
-  network, no installs, no paid calls.
-- Deterministic frames: pure function of frame index; fixed cue sheet.
-- Safe margin 96 px; text floor ceil(0.026 × 1080) = 29 px, and this cut's
-  declared minimum is 34 px (previous cut: 32 px).
-- Declared text pairs pass the gate-2 contrast thresholds.
+AI engineers, skeptical of hype, who read a terminal faster than a paragraph. Everything
+on-screen is a word, a code line or a number; the argument is carried by the narration.
+
+## One-line concept
+
+**A pact signed in the dark: the repository slides a request across the table, the machine
+holds the seal, and the seal is a refusal — a named boundary, a path, exit five, nothing
+executed.**
+
+## Emotional arc (three acts + coda)
+
+1. **Act I — the scene (0–14.0 s, 420 f): calm → dread.** A clone lands. Its config asks for
+   an MCP server, a skill, a service, a boundary. Auto-trust obeys and runs with your
+   credentials. A tension rule grows across the frame and the heartbeat bed tightens; the act
+   ends on a light flash (luminance wipe) — the turn.
+2. **Act II — the pact (14.0–36.0 s, 420–1080 f): order → precision → the slam.** A vertical
+   seam splits the frame into REPO (left, committed) and MACHINE (right, never committed).
+   Declare (`faust.yml`), fingerprint (`sha256:…`, one byte changes it), grant (`grants.yml`,
+   `0600`, `expires_at`, `granted_by`). Then 10 frames of true silence and the refusal lands:
+   `$ faust guard --stage pre-tool` → `cat secrets/key.pem` → **DENY** /
+   `boundaries.deny_paths[0]` / `secrets/key.pem` / `exit 5` / nothing executed.
+3. **Act III — proof and honesty (36.0–50.0 s, 1080–1500 f): dry relief.** `12/12` against
+   `0/12` on the declared route, four flows at n=12; then the honest half: "It buys behaviour.
+   Not tokens." — `0–5 / 12` pairs contributing, `1.0× – 3.1×` the prose tokens, limits
+   declared; then the quiet triad: no daemon, no LLM in the loop, one static Go binary.
+4. **Coda — wordmark and call to action (50.0–54.0 s, 1500–1620 f).** `faust`,
+   "the pact between a repo and your agent", `$ faust validate`, `README.md · docs/ai/SPEC.md`.
+   The last frame holds two seconds and is the poster.
+
+## Surprise mechanism
+
+The refusal is the hero, and it is designed twice over: **silence** (the pact bed ends 10
+frames before the hit; no cue spans the gap — declared in `audio-receipt.json` as a 10-frame
+silence window) followed by the one designed `hit-deny` event (sub drop 92→36 Hz + noise slam +
+metal partials), and a **visual verdict** that lands on the same frame (frame 922) as
+`DENY` / `exit 5`. The v2 cut had a table as its showpiece; this cut's showpiece is a refusal.
+
+Second surprise: the seam. It is introduced at the act turn and holds through declare,
+fingerprint, grant and refusal, so "the repo requests, the machine grants" is the geometry of
+the frame, not a sentence in a box.
+
+## Declared universe
+
+**Technological** (dominant, no accent universe) — `references/art-direction-universes.md`,
+Technological section. Palette seeds used: Terminal Black (`#0A0F0D`), Phosphor Green
+(`#4ADE80`), Circuit Blue (`#38BDF8`), Grid Grey (`#26302B`), Signal Amber (`#FBBF24`), plus
+Ink (`#F2F7F4`), Chrome (`#C9D1D9`) and Panel (`#121C18`) for text/secondary/surface.
+Grammar carried: grid-first geometry (the seam, the hairline rules, the 48 px hex lattice),
+monospace for data and commands, sans display for the claim lines, amber reserved for state
+change (danger, deny, the honest negative), no decoration without a datum. Pitfalls avoided:
+amber is not used for everything (acts II and III keep phosphor/circuit as their base), the
+lattice is sparser than the data, no constant micro-motion (the only pulse in the piece is the
+tension rule in Act I and the denial hold).
+
+## Recipe stack skeleton
+
+`{universe} × {composition} × {typography} × {motion} × {transition} × {finishing} × {sound cue}`
+
+- universe: **Technological**
+- composition: `editorial-grid-lockup` is **not** used as a uniform template; the piece uses a
+  per-act composition: asymmetric terminal stage (Act I), a two-owner seam split (Act II, the
+  declared deviation), a dry two-column proof and a centred wordmark (Act III/coda). The
+  shared grid is the 96 px safe margin and the 1920/16 column.
+- typography: `type-mask-reveal` — claim lines rise through a clipped mask (`rise`), terminal
+  lines type on in place (`type`); no pop-ins.
+- motion: `chart-race-sweep` reduced to the data callouts (the 12/12 / 0/12 stamps and the
+  `0–5 / 12` / `1.0× – 3.1×` callouts settle with an `easeOut` scale stamp); the tension rule
+  and hairline rules grow (`growx`) with linear easing.
+- transitions: two only — `luminance-wipe` (the Act I→II turn and the refusal→proof release)
+  and `cut` (every other beat, including the snap into the refusal). Every transition maps to
+  an S8 `transitionOut` id.
+- finishing: flat screen-emissive look, **no grain / vignette / halation**
+  (`grain-vignette-halation` explicitly absent by decision: the universe renders flat-on
+  screen and a grain layer would compete with 34 px monospace).
+- sound cue families: `ambient-bed` (three designed beds: threat / clean pad / airy pad +
+  resolved coda), `percussive-impact` (`impact-timed-to-cut`: the `hit-deny` hero hit, stamps,
+  seal clunk, confirm two-tone, riser into the turn), `voice-narration` (local `say`).
+
+Cards cited from `.agents/skills/video-studio/references/recipes/`.
+
+## Formats (one source of truth)
+
+All three cuts are emitted by one generator, `render/make_specs.py`, from one copy deck, one
+palette and one cue-sheet grammar; `render/scene.html` renders any spec whose `size` and
+`shots` it is given:
+
+| Cut | Format | Frames | Duration | Path |
+| --- | --- | --- | --- | --- |
+| main | 1920×1080, 30 fps | 1620 | 54.0 s | `video-spec.json`, `render/piece.mp4` |
+| short | 1920×1080, 30 fps | 450 | 15.0 s | `render/cuts/short/video-spec.json`, `render/cuts/short/piece.mp4` |
+| vertical | 1080×1920, 30 fps | 900 | 30.0 s | `render/cuts/vertical/video-spec.json`, `render/cuts/vertical/piece.mp4` |
+| poster | PNG 1920×1080 | — | — | `render/poster.png` (last frame of the main cut, 1619) |
+| vertical poster | PNG 1080×1920 | — | — | `render/cuts/vertical/poster.png` (last frame, 899) |
+
+The short cut reuses the same beat builders, retimed onto six beats; the vertical cut is a
+9:16 recomposition of the same copy deck with its own boxes and a 50 px text floor
+(`ceil(0.026 × 1920) = 50`).
+
+## Constraints
+
+- Local tools only: `node`, `python3`, `blender`, host `say`, the Playwright-cache
+  `chrome-headless-shell 1255` already on this host (used by the front's
+  `runs/2026-12-15-jai-context-retrieval-promo/`); zero payments, no network in the render
+  path, no installs.
+- Engine: `canvas-svg` scene (`render/scene.html`) captured frame by frame through the local
+  headless Chromium by CDP (`render/capture.mjs`, pure function of the frame index) and
+  encoded to H.264/AAC MP4 by Blender 5.3.0's in-process FFmpeg (`render/encode-mp4.py`).
+  `ffmpeg`/`ffprobe` are absent on the host (verified 2026-12-16); the MP4 probe is gate 3's
+  stdlib box probe. Gate 4 is `gate_unavailable`: no pinned browser MCP.
+- Safe margin 96 px (16:9) and 64 px (9:16); text floor 34 px (16:9) and 50 px (9:16), every
+  used size at or above it.
+- Every on-screen claim and number traces to a repo file:line at HEAD `55da691`; the mapping
+  lives in `verdict.md` (and in `storyboard.md` beside the copy).
+- Nothing inside `jai_org_tools/faust` is modified; all edits are under `design/`.
 
 ## Non-goals
 
-- No claim about adoption, quality or any conformance claim; measured numbers only.
-- No fake terminal output: values shown (`budget_tokens: 2000`, exit codes,
-  rule ids, attribution words, the incomparable message, the identity fields,
-  the four n=12 rows) come from README/SPEC/results.md/commit d185d72.
-- No external logo, stock footage, or generative weights.
-- No web engine and no gate 4 (no pinned browser MCP on this host).
-
-## Creative decision
-
-- One-line concept: **A terminal contract split into two owners — the repo
-  writes its request in committed text; the machine holds the grant outside
-  the repo, and the two later commands (a measured n=12 table and a content
-  identity for clones without git) show the contract holding where an agent
-  actually lands.**
-- Emotional arc: calm vigilance (a clone is untrusted) → tension (auto-trust
-  spawns code) → clarity (manifest vs grant boundary) → proof with numbers
-  (n=12: behaviour 12/12 vs 0/12, tokens never a win) → resolution (no git
-  commit? measured by content identity) → conviction (one binary, start with
-  `faust validate`).
-- Surprise mechanism: two new beats in the second half — the measured table
-  turns the claim into a row per flow with the losing column amber, and the
-  content-identity shot sets the same `faust check` command in a BEFORE panel
-  (amber, `incomparable`) and an AFTER panel (phosphor, `kind: "content"`) as
-  two literal columns.
-- Declared universe: **Technological** (dominant): terminal ground, phosphor
-  data, circuit structure, amber state change, monospace data/labels,
-  flat-on screen, cuts on state change and a scan-bar wipe. No accent
-  universe.
-- Recipe-stack skeleton:
-  `Technological × editorial-grid-lockup × type-mask-reveal ×
-  chart-race-sweep (progress readout) × {wipe, cut} × grain-vignette-halation
-  (flat Workbench finishing; grain/halation absent by decision) ×
-  ambient-bed + voice-narration + percussive-impact`.
-  Cards cited from `.agents/skills/video-studio/references/recipes/`.
-
-## Declared engine decision
-
-Blender 5.3.0 headless, Workbench engine, custom deterministic renderer at
-`render/render_scene.py` (text + shape elements, 1920×1080, in-process H.264
-MP4 with AAC audio), the same engine as the previous run. ffmpeg/ffprobe are
-absent on the host (verified 2026-12-16); MP4 integrity is measured by gate
-3's stdlib MP4 box probe. There is no usable pinned browser MCP, so gate 4 is
-`gate_unavailable`.
+- No conformance claim and no self-scored quality claim; measured numbers and named limits only.
+- No caption strip: narration is un-captioned by design (fewer words per card).
+- No dense table: the four measured flows appear as one comparison and one callout pair.
+- No fake terminal output: every command, rule, path, exit code, field and number shown was
+  read from `README.md`, `docs/ai/SPEC.md`, `bench/results.md` or `docs/ai/AGENT-ENV.md`.
+- No external asset, logo, stock footage or generative weight.
