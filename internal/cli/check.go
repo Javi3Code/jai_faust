@@ -13,9 +13,12 @@ package cli
 //
 // Shape of one run (S27.1):
 //   - no base for this identity: measure the declared set, record it as the
-//     base, exit 3 and name `faust check` to repeat, so the short path is one
-//     invocation (S14) and the base is measured against the tree the agent was
-//     handed, dirty or clean (S17);
+//     base, exit 3 and name both honest continuations — after editing files,
+//     `faust check`; on the unchanged tree, `faust check --remeasure` — so the
+//     short path is one invocation (S14) and the base is measured against the
+//     tree the agent was handed, dirty or clean (S17); a plain re-run on the
+//     unchanged tree lands on the replay (honest, S25.2, but a wasted call),
+//     so the envelope never invites only that;
 //   - a base exists: measure the head run now, compare, and exit 0 only when
 //     every declared check was measured now, passed and compared;
 //   - the identity is already recorded: replay it and exit 4, saying nothing was
@@ -147,8 +150,10 @@ func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []strin
 	}
 
 	if base == nil {
-		// No usable base: measure the declared set, record it as the base, name
-		// the command to repeat (S27.1, S14).
+		// No usable base: measure the declared set, record it as the base and
+		// name both honest continuations (S27.1, S14): a plain re-run on the
+		// unchanged tree replays, so the envelope names the --remeasure path
+		// beside the after-an-edit path.
 		if code := checkExecutionGrants(f, "check", ctx, stdout); code != 0 {
 			return code
 		}
@@ -164,11 +169,11 @@ func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []strin
 		}
 		data.Base = checkBaseRecordedNow
 		data.Checks = checkRowsRegistered(ctx.all, ctx.checks, records, ctx.only, samplesOf(ctx.store, ctx.identity, ctx.all))
-		msg := fmt.Sprintf("no baseline recorded for this identity (%s); registered it now with %d check(s). Re-run `faust check` to attribute against it",
+		msg := fmt.Sprintf("no baseline recorded for this identity (%s); registered it now with %d check(s). Re-run `faust check` after editing files to measure and attribute against it, or `faust check --remeasure` on the unchanged tree for a verdict against this base",
 			ctx.identity.Short(), len(records))
 		code := 3
 		if partial := len(ctx.checks) != len(ctx.all); partial {
-			msg = fmt.Sprintf("no baseline recorded for this identity (%s); registered the %d check(s) `--only %s` selected. A partial record is never used as a base (S25.5): re-run `faust check` without --only to record all %d declared check(s)",
+			msg = fmt.Sprintf("no baseline recorded for this identity (%s); registered the %d check(s) `--only %s` selected. A partial record is never used as a base (S25.5): re-run `faust check` without --only to record all %d declared check(s), then `faust check` after editing files, or `faust check --remeasure` on the unchanged tree for a verdict against that base",
 				ctx.identity.Short(), len(records), ctx.only, len(ctx.all))
 		}
 		if holes := unmeasuredRecords(records); holes > 0 {
@@ -342,9 +347,9 @@ func writeCheckResult(f flags, data checkData, warnings []string, code int, msg 
 		var envErr *EnvelopeError
 		switch code {
 		case 3:
-			// S28.6: repeating the same command is the documented next action
-			// after a registration, so the envelope is retryable — with the same
-			// error.code (not_found) and the same exit code (3).
+			// S28.6: the continuations named by the registration are the
+			// documented next actions, so the envelope is retryable — with the
+			// same error.code (not_found) and the same exit code (3).
 			envErr = &EnvelopeError{Code: "not_found", Message: msg, Retryable: true}
 		case 4:
 			// S28.5: a check that was measured and failed is not retryable.
@@ -370,7 +375,8 @@ func writeCheckResult(f flags, data checkData, warnings []string, code int, msg 
 	return code
 }
 
-// checkNext is the remediation hint: repeat the same verb after a registration,
+// checkNext is the remediation hint: after a registration name both honest
+// continuations instead of inviting a plain re-run that lands on the replay,
 // measure again instead of replaying, or look at the JSON after a failure.
 func checkNext(code int, base string) []NextEntry {
 	switch {
@@ -384,7 +390,7 @@ func checkNext(code int, base string) []NextEntry {
 		return []NextEntry{{
 			By:          "agent",
 			Command:     strPtr("faust check"),
-			Description: "a base is now recorded for this identity; repeat check to measure and attribute in one invocation",
+			Description: "a base is now recorded for this identity: after editing files, run `faust check` to measure and attribute in one invocation; on the unchanged tree, run `faust check --remeasure` for a verdict against this base",
 		}}
 	case code == 4:
 		return []NextEntry{{
