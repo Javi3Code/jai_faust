@@ -952,8 +952,8 @@ registers an MCP resource `skill://<repo-relative path>` (name, size,
 the same digest verification. Refusals name the skill and the cause, read
 nothing and withhold content on drift; ungranted or expired grants are
 refused at call time as `capability_not_granted` or `grant_expired`,
-unknown `uri` as unknown. Grants are re-checked at call time, so mid-session
-revocation drops the skill from the next list; with no granted skill nothing is declared or registered, and `mcp --list` keeps listing only `mcp/*`.
+unknown `uri` as unknown. Grants are read once when the server starts and
+expiry is evaluated per call against them, so a revocation made by another process takes effect at the next start — a documented limit, the same for the `mcp/*` tools; with no granted skill nothing is declared or registered, and `mcp --list` keeps listing only `mcp/*`.
 
 #### 4.3.1 The `--agents-md` delivery channel
 

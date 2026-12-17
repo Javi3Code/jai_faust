@@ -14,8 +14,14 @@
 // spawning it." — since ungranted tools are not registered, the SDK returns
 // "method not found" for unknown tool names (MCP error).
 //
-// Re-checks grants at call time: if grants.yml changes (human revoked) while
-// the server runs, the next call returns an MCP error (fail-closed).
+// Grants are read once when the server starts (the store is a startup
+// snapshot, loaded by internal/cli/mcp.go): expiry is evaluated per call
+// against the loaded grants, so a grant that expires during the run is
+// refused at the next call, but a revocation made by another process —
+// grants.yml changed while the server runs — is not seen until the next
+// start. That is a documented limit (SPEC §4.3), the same for the mcp tools;
+// revocations made through the loaded store itself (same process) are seen at
+// the next call (fail-closed).
 //
 // When at least one skills capability is granted, the server also declares the
 // MCP Skills extension (io.modelcontextprotocol/skills) and serves skills/list
@@ -401,8 +407,10 @@ func registerSkills(srv *mcp.Server, store *grant.Store, repoRoot string, skillC
 			res := &SkillsListResult{Skills: []SkillEntry{}}
 			for _, uri := range order {
 				cap := byURI[uri]
-				// Fail-closed: a grant revoked while the server runs drops the
-				// skill from the list at the next call.
+				// Fail-closed against the loaded store: a grant revoked in the
+				// startup snapshot drops the skill from the list at the next
+				// call; a grants.yml change from another process waits for the
+				// next start (documented limit, package comment).
 				if !store.IsGranted(cap.Fingerprint) {
 					continue
 				}

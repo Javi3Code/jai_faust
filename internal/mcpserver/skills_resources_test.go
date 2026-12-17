@@ -26,9 +26,10 @@ import (
 	"github.com/Javi3Code/faust/internal/suite"
 )
 
-// fmManifest declares four skills: one with full frontmatter, one with a
-// description but no name, one with no frontmatter at all, and one with
-// malformed frontmatter. Paths are repo-relative SKILL.md documents.
+// fmManifest declares five skills: one with full frontmatter, one with a
+// description but no name, one with a name but no description, one with no
+// frontmatter at all, and one with malformed frontmatter. Paths are
+// repo-relative SKILL.md documents.
 const fmManifest = `version: 1
 name: fmdemo
 short: fmdemo
@@ -39,17 +40,19 @@ tooling:
     - rich-domain/SKILL.md
     - nameless-domain/SKILL.md
     - plain-domain/SKILL.md
+    - named-domain/SKILL.md
     - broken-domain/SKILL.md
 `
 
 const (
 	richSkillContent     = "---\nname: Billing Expert\ndescription: Handles billing domain questions.\n---\n\n# Billing\n\nbilling skill document\n"
 	namelessSkillContent = "---\ndescription: Only a description, no name key.\n---\n\nnameless skill document\n"
+	nameOnlySkillContent = "---\nname: Named Only\n---\n\nnamed skill document\n"
 	plainSkillContent    = "plain skill document\n"
 	brokenSkillContent   = "---\nname: [unclosed\n---\n\nbroken skill document\n"
 )
 
-// fmRepo writes the temp repo with the four documents and resolves the
+// fmRepo writes the temp repo with the five documents and resolves the
 // manifest through the real parser.
 func fmRepo(t *testing.T) (string, []suite.Capability) {
 	t.Helper()
@@ -67,6 +70,7 @@ func fmRepo(t *testing.T) (string, []suite.Capability) {
 	write("rich-domain/SKILL.md", richSkillContent)
 	write("nameless-domain/SKILL.md", namelessSkillContent)
 	write("plain-domain/SKILL.md", plainSkillContent)
+	write("named-domain/SKILL.md", nameOnlySkillContent)
 	write("broken-domain/SKILL.md", brokenSkillContent)
 
 	m, issues := manifest.Parse([]byte(fmManifest))
@@ -455,5 +459,156 @@ func TestSkillResourceReadRefusesRevokedUnknown(t *testing.T) {
 	}
 	if res != nil && len(res.Contents) != 0 {
 		t.Fatalf("a refused read must withhold the content, got: %+v", res)
+	}
+}
+
+// TestSkillsListNameOnlyFrontmatterOmitsDescription pins the verifier probe
+// (increment 2 advisory): frontmatter that carries `name` but no
+// `description` parses the name from the frontmatter and omits the
+// description key from the marshaled wire entry entirely — the name is never
+// dropped, and the absent description never appears as an empty key.
+func TestSkillsListNameOnlyFrontmatterOmitsDescription(t *testing.T) {
+	repo, caps := fmRepo(t)
+	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/named-domain/SKILL.md"), repo, caps)
+	if err != nil {
+		t.Fatalf("NewMCPServer: %v", err)
+	}
+	cs := connectMCPServer(t, srv)
+
+	res, err := mcp.CallCustomMethod[*SkillsListParams, *SkillsListResult](
+		context.Background(), cs, "skills/list", &SkillsListParams{})
+	if err != nil {
+		t.Fatalf("skills/list: %v", err)
+	}
+	if len(res.Skills) != 1 {
+		t.Fatalf("skills/list returned %d entries, want 1: %+v", len(res.Skills), res.Skills)
+	}
+	e := res.Skills[0]
+	if e.URI != "skill://named-domain/SKILL.md" {
+		t.Fatalf("uri = %q, want skill://named-domain/SKILL.md", e.URI)
+	}
+	if e.Name != "Named Only" {
+		t.Fatalf("name = %q, want the frontmatter name %q", e.Name, "Named Only")
+	}
+	if e.Description != "" {
+		t.Fatalf("description = %q, want empty for frontmatter without one", e.Description)
+	}
+	wire, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(wire, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := fields["description"]; present {
+		t.Fatalf("wire entry carries a description key for frontmatter without one: %s", wire)
+	}
+	for _, key := range []string{"uri", "name", "size", "sha256"} {
+		if _, present := fields[key]; !present {
+			t.Fatalf("wire entry lost the key %q: %s", key, wire)
+		}
+	}
+}
+
+// TestSkillsStoreIsAStartupSnapshot pins the documented revocation limit
+// (SPEC §4.3 skills paragraph): the grant store is read once when the server
+// starts (internal/cli/mcp.go loads it before serve). A revocation written to
+// grants.yml by another process while the server runs is NOT seen by the
+// running server — it takes effect at the next start — while a revocation
+// through the loaded store (same process) is seen at the next call. Changing
+// this to reload grants.yml per call would be a deliberate decision, not an
+// oversight: the snapshot is the documented behaviour, the same for the mcp/*
+// tools.
+func TestSkillsStoreIsAStartupSnapshot(t *testing.T) {
+	repo, caps := fmRepo(t)
+	rich := fmCap(t, caps, "skills/rich-domain/SKILL.md")
+	plain := fmCap(t, caps, "skills/plain-domain/SKILL.md")
+	ctx := context.Background()
+
+	listSkills := func(cs *mcp.ClientSession) []string {
+		t.Helper()
+		res, err := mcp.CallCustomMethod[*SkillsListParams, *SkillsListResult](
+			ctx, cs, "skills/list", &SkillsListParams{})
+		if err != nil {
+			t.Fatalf("skills/list: %v", err)
+		}
+		uris := make([]string, 0, len(res.Skills))
+		for _, e := range res.Skills {
+			uris = append(uris, e.URI)
+		}
+		return uris
+	}
+
+	// A real grants file with both skills granted; the server's store is one
+	// Load of it, exactly as `faust mcp --serve` does at start.
+	path := filepath.Join(t.TempDir(), "grants.yml")
+	written := grant.NewStore(path)
+	written.Add(rich.Fingerprint, repo, "skills", rich.Name, rich.Doc, "fmdemo", "", "")
+	written.Add(plain.Fingerprint, repo, "skills", plain.Name, plain.Doc, "fmdemo", "", "")
+	if err := written.Save(); err != nil {
+		t.Fatal(err)
+	}
+	started := grant.NewStore(path)
+	if err := started.Load(); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewMCPServer("test", started, repo, caps)
+	if err != nil {
+		t.Fatalf("NewMCPServer: %v", err)
+	}
+	cs := connectMCPServer(t, srv)
+
+	// Another process revokes the rich grant while the server runs.
+	other := grant.NewStore(path)
+	if err := other.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if !other.Revoke(rich.Fingerprint) {
+		t.Fatal("fixture lost the grant to revoke in the other process")
+	}
+	if err := other.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The running server does NOT see it: the store was loaded once at start.
+	got := listSkills(cs)
+	if len(got) != 2 {
+		t.Fatalf("running server lists %v, want both skills (the store is a startup snapshot)", got)
+	}
+
+	// The next start reflects the revocation.
+	restarted := grant.NewStore(path)
+	if err := restarted.Load(); err != nil {
+		t.Fatal(err)
+	}
+	srv2, err := NewMCPServer("test", restarted, repo, caps)
+	if err != nil {
+		t.Fatalf("NewMCPServer after restart: %v", err)
+	}
+	cs2 := connectMCPServer(t, srv2)
+	got = listSkills(cs2)
+	if len(got) != 1 || got[0] != "skill://plain-domain/SKILL.md" {
+		t.Fatalf("restarted server lists %v, want only the plain skill", got)
+	}
+
+	// A revocation through the loaded store (same process) IS seen at the next
+	// call: the skill drops from the next list and skills/get refuses it.
+	// (A reload-per-call of grants.yml would be a deliberate change of this
+	// documented limit, not a bug fix.)
+	if !started.Revoke(rich.Fingerprint) {
+		t.Fatal("fixture lost the in-store grant to revoke")
+	}
+	got = listSkills(cs)
+	if len(got) != 1 || got[0] != "skill://plain-domain/SKILL.md" {
+		t.Fatalf("after the in-store revocation the server lists %v, want only the plain skill", got)
+	}
+	_, err = mcp.CallCustomMethod[*SkillsGetParams, *SkillsGetResult](
+		ctx, cs, "skills/get", &SkillsGetParams{URI: "skill://rich-domain/SKILL.md"})
+	if err == nil {
+		t.Fatal("skills/get on the in-store revoked skill must refuse")
+	}
+	if !strings.Contains(err.Error(), "skills/rich-domain/SKILL.md") {
+		t.Fatalf("error = %q, want it to name the skill", err.Error())
 	}
 }
