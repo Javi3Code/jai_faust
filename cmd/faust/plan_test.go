@@ -11,6 +11,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -548,7 +549,7 @@ func TestPlanUsage(t *testing.T) {
 
 // ---- S5/S6: schema --json serves the plan row, everything else byte-identical
 
-const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output"
+const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); the additive orientation object (schema faust/orientation/v1, source plan): the verbatim self-orientation prompt, the fixed exit-code vocabulary 0-5 (each with code and meaning), the limiting invariants (no daemon, no auto-grant, fail-closed, additive JSON) and an envelope_fingerprint sha256: digest binding the machine facts to the manifest and grants state they were computed from (same state: same digest; a manifest edit or a grants-state change: a different digest); nothing in it executes; a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output"
 
 func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 	bin := faustBin(t)
@@ -1193,3 +1194,323 @@ func TestPlanManifestPathMatchesValidate(t *testing.T) {
 			pData["manifest_path"], vData["path"])
 	}
 }
+
+// ---- faust-orientation T1 (S1/S3/S6): the additive data.orientation object ----
+
+// planOrientationPromptWant is the exact golden prompt text of S1/S3: the
+// converged, product-agnostic self-orientation prompt, verbatim from
+// odd/tasks/faust-orientation.md. Byte-exact: the served prompt must equal it.
+const planOrientationPromptWant = `SELF-ORIENTATION — run this before acting on a new or resumed task.
+
+1. Establish where the conversation is: arrival, mid-task, under pressure, or handoff/resumption, and the evidence for it.
+2. Enumerate what you can do right now from the machine facts above (capabilities, grants, commands, boundaries); distinguish verified from assumed, and do not assume a tool because a previous turn used it.
+3. State your freedom level for this turn: read-only, write-within-scope or stop-and-ask. If none was granted anywhere observable, say so and default to the lowest (read-only, no side effects).
+4. State your limits, separating the ones you can verify from the ones you were told.
+5. If scope or permission is ambiguous, ask the single most specific question that would unblock you and wait; never guess upward into more freedom.
+6. On resumption, list what was decided, what is still open and what you will not redo; prefer recorded decisions over memory.
+Output: a short block — stage, capabilities, freedom level, limits, next action or blocking question. Never fabricate a capability, permission or past decision you cannot point to evidence.`
+
+// planOrientationExitWant pins the fixed 0-5 vocabulary the orientation
+// envelope serves: each code with its meaning, exactly the SPEC §4.4 registry
+// meanings schema --json serves (one vocabulary, two surfaces, no drift).
+var planOrientationExitWant = []struct {
+	Code    float64
+	Meaning string
+}{
+	{0, "Success, including a converged no-op."},
+	{1, "Bad invocation: unknown command or flag, missing required argument, conflicting flags."},
+	{2, "Manifest, machine config, index or lockfile is invalid or drifted."},
+	{3, "The addressed object does not exist."},
+	{4, "A tool faust invoked failed or timed out: sh, a child service, a probe target."},
+	{5, "The operation requires a capability the machine has not granted."},
+}
+
+// orientationOf extracts data.orientation from a plan envelope and fails the
+// test when the object or one of its keys is missing.
+func orientationOf(t *testing.T, r runResult) map[string]any {
+	t.Helper()
+	if r.exit != 0 {
+		t.Fatalf("plan exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	env := oneEnvelope(t, r)
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data is null: %v", env)
+	}
+	ori, ok := data["orientation"].(map[string]any)
+	if !ok || ori == nil {
+		t.Fatalf("data.orientation missing or not an object: %v", data["orientation"])
+	}
+	return ori
+}
+
+// TestPlanJSONOrientationGoldenKeys (S1): data.orientation is the additive
+// object with exactly the served keys: schema faust/orientation/v1, the
+// verbatim prompt, the fixed 0-5 exit-code vocabulary (code + meaning), the
+// limiting invariants, the envelope_fingerprint (sha256:<64 hex>) and source
+// "plan". Nothing here executes and every existing key stays untouched.
+func TestPlanJSONOrientationGoldenKeys(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml") // never written
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	ori := orientationOf(t, r)
+
+	if ori["schema"] != "faust/orientation/v1" {
+		t.Fatalf("orientation.schema = %v, want faust/orientation/v1", ori["schema"])
+	}
+	if ori["source"] != "plan" {
+		t.Fatalf("orientation.source = %v, want plan", ori["source"])
+	}
+	if ori["prompt"] != planOrientationPromptWant {
+		t.Fatalf("orientation.prompt is not the verbatim golden text:\n got: %q\nwant: %q", ori["prompt"], planOrientationPromptWant)
+	}
+
+	codes, ok := ori["exit_codes"].([]any)
+	if !ok || len(codes) != len(planOrientationExitWant) {
+		t.Fatalf("orientation.exit_codes = %v, want %d entries", ori["exit_codes"], len(planOrientationExitWant))
+	}
+	for i, want := range planOrientationExitWant {
+		entry, _ := codes[i].(map[string]any)
+		if entry == nil {
+			t.Fatalf("exit_codes[%d] not an object: %v", i, codes[i])
+		}
+		if entry["code"] != want.Code {
+			t.Fatalf("exit_codes[%d].code = %v, want %v", i, entry["code"], want.Code)
+		}
+		if entry["meaning"] != want.Meaning {
+			t.Fatalf("exit_codes[%d].meaning = %q, want %q", i, entry["meaning"], want.Meaning)
+		}
+	}
+
+	limits, ok := ori["limits"].([]any)
+	if !ok || len(limits) != 4 {
+		t.Fatalf("orientation.limits = %v, want the four limiting invariants", ori["limits"])
+	}
+	joined := ""
+	for _, raw := range limits {
+		s, _ := raw.(string)
+		if s == "" {
+			t.Fatalf("a limit is empty: %v", limits)
+		}
+		joined += s + "\n"
+	}
+	for _, want := range []string{"daemon", "auto-grant", "fail-closed", "additive"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("limits must name the %q invariant:\n%s", want, joined)
+		}
+	}
+
+	fp, _ := ori["envelope_fingerprint"].(string)
+	if !strings.HasPrefix(fp, "sha256:") || len(fp) != len("sha256:")+64 {
+		t.Fatalf("envelope_fingerprint = %q, want sha256:<64 lowercase hex>", fp)
+	}
+	if strings.Contains(fp[7:], "-") || strings.Contains(fp[7:], "A") {
+		t.Fatalf("envelope_fingerprint must be lowercase hex: %q", fp)
+	}
+
+	// PRESERVE (S2): the additive object changed no existing key — the plan
+	// still serves the same data members around it.
+	env := oneEnvelope(t, r)
+	data, _ := env["data"].(map[string]any)
+	for _, key := range []string{"manifest_path", "grants_path", "capabilities", "counts", "commands", "verification_checks", "boundaries", "context_routes", "context_docs", "context_links", "manifest_version", "tooling"} {
+		if _, present := data[key]; !present {
+			t.Fatalf("existing plan key %q missing from data: %v", key, data)
+		}
+	}
+}
+
+// TestPlanOrientationPromptShape (S3/S6): the prompt is the product-agnostic
+// shape — a sanity ceiling of 185 words, the six numbered questions present,
+// and no harness, model or product named anywhere in it.
+func TestPlanOrientationPromptShape(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	ori := orientationOf(t, r)
+	prompt, _ := ori["prompt"].(string)
+	if prompt == "" {
+		t.Fatal("prompt is empty")
+	}
+
+	// Sanity ceiling (S6 amended): 185 words, whitespace-separated.
+	if n := len(strings.Fields(prompt)); n > 185 {
+		t.Fatalf("prompt is %d words, want <= 185 (sanity ceiling)", n)
+	}
+
+	// The six numbered questions are present, in order, each with its content.
+	for _, want := range []string{
+		"1. Establish where the conversation is",
+		"2. Enumerate what you can do",
+		"3. State your freedom level",
+		"4. State your limits",
+		"5. If scope or permission is ambiguous",
+		"6. On resumption, list what was decided",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing the numbered question %q", want)
+		}
+	}
+	for i := 1; i <= 6; i++ {
+		if n := strings.Count(prompt, fmt.Sprintf("%d. ", i)); n != 1 {
+			t.Fatalf("question marker %d. appears %d times, want exactly 1", i, n)
+		}
+	}
+
+	// S3: no harness, model or product is named — none of these appears as a
+	// word anywhere in the prompt (word-boundary, case-insensitive).
+	words := map[string]bool{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(prompt), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		words[w] = true
+	}
+	for _, forbidden := range []string{
+		"faust", "pi", "claude", "chatgpt", "gpt", "qwen", "openai", "anthropic",
+		"gemini", "llama", "ollama", "copilot", "codex", "cursor",
+	} {
+		if words[forbidden] {
+			t.Fatalf("prompt names %q — it must stay product-agnostic", forbidden)
+		}
+	}
+}
+
+// TestPlanOrientationFingerprintStable (S1/S6): two runs over the same
+// manifest and grants state produce the same envelope_fingerprint (and a
+// byte-identical document), with an active and an expired grant in the state.
+func TestPlanOrientationFingerprintStable(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+	seedPlanGrants(t, bin, repo, grants, state)
+
+	first := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	second := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	fp1 := orientationOf(t, first)["envelope_fingerprint"]
+	fp2 := orientationOf(t, second)["envelope_fingerprint"]
+	if fp1 != fp2 {
+		t.Fatalf("fingerprint not stable across runs: %v vs %v", fp1, fp2)
+	}
+	if first.stdout != second.stdout {
+		t.Fatalf("documents diverge across runs over the same state")
+	}
+}
+
+// TestPlanOrientationFingerprintChangesWithManifestAndGrants (S1/S6): the
+// fingerprint binds the machine facts to the state they were computed from —
+// a manifest edit changes it (with the capability set untouched), a
+// grants-state change changes it, and reverting the grants change restores
+// the original digest (it is a function of state, never of history).
+func TestPlanOrientationFingerprintChangesWithManifestAndGrants(t *testing.T) {
+	bin := faustBin(t)
+
+	// A manifest edit: one extra command (no new capability — the resolved
+	// capability count stays put), and the fingerprint must still change.
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml") // never written
+	state := filepath.Join(t.TempDir(), "state")
+	base := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	fpBase := orientationOf(t, base)["envelope_fingerprint"].(string)
+	edited := strings.Replace(planFixtureManifest,
+		"commands:\n  build: go build ./...\n",
+		"commands:\n  build: go build ./...\n  lint: echo lint\n", 1)
+	if edited == planFixtureManifest {
+		t.Fatal("fixture edit did not apply")
+	}
+	if err := os.WriteFile(filepath.Join(repo, "faust.yml"), []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	after := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	fpAfter := orientationOf(t, after)["envelope_fingerprint"].(string)
+	if fpBase == fpAfter {
+		t.Fatalf("fingerprint did not change with a manifest edit: %q", fpBase)
+	}
+	// The edit added no capability: counts are identical, so the change came
+	// from the manifest facts the fingerprint binds, not from a new capability.
+	envB, envA := oneEnvelope(t, base), oneEnvelope(t, after)
+	cntB, _ := envB["data"].(map[string]any)["counts"].(map[string]any)
+	cntA, _ := envA["data"].(map[string]any)["counts"].(map[string]any)
+	if cntB["total"] != cntA["total"] || cntB["total"] != float64(8) {
+		t.Fatalf("capability count moved with a command-only edit: %v vs %v", cntB, cntA)
+	}
+
+	// A grants-state change on its own: grant one capability, revoke it again.
+	repo2 := fixtureRepo(t, planLandingManifest)
+	grants2 := filepath.Join(t.TempDir(), "grants.yml")
+	state2 := filepath.Join(t.TempDir(), "state")
+	g0 := runPlanCLI(t, bin, repo2, grants2, state2, "plan", "--json")
+	fp0 := orientationOf(t, g0)["envelope_fingerprint"].(string)
+	if g := runPlanCLI(t, bin, repo2, grants2, state2, "grant", "--allow", "services/api"); g.exit != 0 {
+		t.Fatalf("grant exit = %d (stdout: %q stderr: %q)", g.exit, g.stdout, g.stderr)
+	}
+	g1 := runPlanCLI(t, bin, repo2, grants2, state2, "plan", "--json")
+	fp1 := orientationOf(t, g1)["envelope_fingerprint"].(string)
+	if fp0 == fp1 {
+		t.Fatalf("fingerprint did not change with a grants-state change: %q", fp0)
+	}
+	// --revoke addresses the grant by its capability fingerprint (the store is
+	// keyed by fingerprint); the plan carries it.
+	capFP, _ := planCapabilityByID(t, oneEnvelope(t, g1))["services/api"]["fingerprint"].(string)
+	if capFP == "" {
+		t.Fatal("services/api carries no fingerprint")
+	}
+	if rv := runPlanCLI(t, bin, repo2, grants2, state2, "grant", "--revoke", capFP); rv.exit != 0 {
+		t.Fatalf("revoke exit = %d (stdout: %q stderr: %q)", rv.exit, rv.stdout, rv.stderr)
+	}
+	g2 := runPlanCLI(t, bin, repo2, grants2, state2, "plan", "--json")
+	fp2 := orientationOf(t, g2)["envelope_fingerprint"].(string)
+	if fp0 != fp2 {
+		t.Fatalf("fingerprint is not a function of state: %q (no grants) vs %q (revoked back)", fp0, fp2)
+	}
+}
+
+// TestPlanTextOutputHasNoOrientationLines (S2/S6, PRESERVE): the text output
+// of plan gains no lines — no orientation content leaks into it, and the line
+// structure of the resolved plan (header, paths, counts, one line per
+// capability, one next per ungranted/expired, commands, checks, boundaries,
+// routes, tooling) is exactly the pre-orientation one: 24 lines for the
+// seeded fixture (9 fixed + 8 capabilities + 7 next).
+func TestPlanTextOutputHasNoOrientationLines(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+	seedPlanGrants(t, bin, repo, grants, state)
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	for _, forbidden := range []string{"orientation", "SELF-ORIENTATION", "faust/orientation/v1", "envelope_fingerprint", "sha256:"} {
+		if strings.Contains(r.stdout, forbidden) {
+			t.Fatalf("text output carries orientation content (%q):\n%s", forbidden, r.stdout)
+		}
+	}
+	lines := strings.Split(strings.TrimRight(r.stdout, "\n"), "\n")
+	if len(lines) != 24 {
+		t.Fatalf("text output has %d lines, want 24 (no new lines):\n%s", len(lines), r.stdout)
+	}
+	for _, line := range lines {
+		ok := strings.HasPrefix(line, "resolved environment plan:") ||
+			strings.HasPrefix(line, "  manifest:") ||
+			strings.HasPrefix(line, "  grants:") ||
+			strings.HasPrefix(line, "  counts:") ||
+			strings.HasPrefix(line, "    ") ||
+			strings.HasPrefix(line, "  next:") ||
+			strings.HasPrefix(line, "  commands:") ||
+			strings.HasPrefix(line, "  declared checks:") ||
+			strings.HasPrefix(line, "  boundaries:") ||
+			strings.HasPrefix(line, "  context routes:") ||
+			strings.HasPrefix(line, "  tooling:")
+		if !ok {
+			t.Fatalf("unexpected text line (a new line the plan never had): %q", line)
+		}
+	}
+}
+

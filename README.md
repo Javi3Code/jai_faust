@@ -46,7 +46,10 @@ The toolbox, briefly: `receipt verify` validates a committed work-unit receipt
 `diff check` judges the working-tree diff against `deny_paths`, `deny_classes`,
 `protected_paths` and lifecycle script keys read statically — never executed;
 `plan` is the resolved environment an agent lands on (capabilities with their
-grant status, commands, checks, boundaries, context routes, tooling — one
+grant status, commands, checks, boundaries, context routes, tooling, plus the
+additive `orientation` object — the self-orientation prompt, the exit-code
+vocabulary, the limiting invariants and an envelope fingerprint binding the
+machine facts to the manifest and grants state they were computed from — one
 `faust/v1` document that loads, executes and writes nothing; the first shipped
 slice of `docs/ai/AGENT-ENV.md` H2); `show --task` returns only the contract
 sections a task needs, never silently truncated; `show --agents-md --mode

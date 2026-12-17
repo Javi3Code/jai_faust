@@ -13,7 +13,11 @@ package cli
 // also carries the additive one-line `summary` of what it IS (faust-completion-
 // pass S2), and data hands over the contract the manifest already declares —
 // `context_docs`, `context_links` and `manifest_version` (S1) — the same
-// pointers `show --json` serves under data.context.
+// pointers `show --json` serves under data.context. The additive `orientation`
+// object (faust-orientation S1) hands over the machine facts a landing agent
+// cites — the self-orientation prompt, the fixed exit-code vocabulary, the
+// limiting invariants and an envelope fingerprint binding them to the manifest
+// and grants state they were computed from — and nothing in it executes.
 //
 // Idempotency statement (SPEC §4.5, written before the implementation): the
 // output is a pure function of faust.yml, the grants file and the clock at
@@ -172,6 +176,13 @@ type planData struct {
 	// ManifestVersion is the integer version: the manifest declares (S1).
 	ManifestVersion    int               `json:"manifest_version"`
 	Tooling            planTooling       `json:"tooling"`
+	// Orientation is the additive machine-facts envelope (faust-orientation
+	// S1): the prompt an agent runs before acting, the fixed exit-code
+	// vocabulary, the limiting invariants, and a fingerprint binding these
+	// facts to the manifest and grants state they were computed from. It is
+	// the last member of data, so every pre-existing key keeps its position,
+	// name, type and meaning (additive-only JSON).
+	Orientation        planOrientation   `json:"orientation"`
 }
 
 func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
@@ -308,6 +319,26 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 		for _, l := range m.Context.Links {
 			data.ContextLinks = append(data.ContextLinks, showLink{Title: l.Title, URL: l.URL})
 		}
+	}
+
+	// faust-orientation S1: the additive orientation object binds the machine
+	// facts above to the manifest and grants state they were computed from.
+	// S4: if it cannot be built, the existing plan failure path refuses
+	// fail-closed (exit 2, no new code, no partial document) — the envelope
+	// is never served without its fingerprint.
+	fp, built := planEnvelopeFingerprint(res.ManifestPath, data.Capabilities)
+	if !built {
+		return planOrientationFailure(f,
+			fmt.Sprintf("orientation envelope: manifest %s could not be re-read", res.ManifestPath),
+			stdout)
+	}
+	data.Orientation = planOrientation{
+		Schema:              "faust/orientation/v1",
+		Prompt:              orientationPrompt,
+		ExitCodes:           orientationExitCodes(),
+		Limits:              orientationLimits,
+		EnvelopeFingerprint: fp,
+		Source:              "plan",
 	}
 
 	if f.JSON {
