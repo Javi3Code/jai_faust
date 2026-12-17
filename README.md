@@ -37,7 +37,7 @@ full command surface:
 | v1 contract | `validate`, `schema`, `ls`, `show`, `init`, `add`, `edit`, `rm`, `scan` |
 | v2 runtime | `up`, `down`, `status`, `guard` — incl. the `--hook git\|ci` script generator and the `--stage pre-tool` lexical gate that judges both `boundaries` sides for one command line (a deterministic allow/deny verdict, never a sandbox; every violation carries a stable rule id and a failure-as-instruction reason) |
 | v3 expander | `suite plan\|apply\|check\|lock` |
-| v4 grant boundary | `grant`, `mcp` |
+| v4 grant boundary | `grant`, `mcp` — `mcp --serve` declares the MCP Skills extension (`io.modelcontextprotocol/skills`) and serves granted skills via `skills/list`/`skills/get` when at least one skill is granted |
 | failure attribution | `baseline`, `check`, `delta` (below) |
 | agent toolbox | `receipt verify`, `diff check`, `plan`, `show --task`, `show --agents-md --mode pointer` |
 

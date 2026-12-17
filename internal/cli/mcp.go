@@ -129,7 +129,8 @@ func runMcpServe(f flags, prog string, stdout, stderr io.Writer, positional []st
 	if code := manifestFailure("mcp --serve", f, res, stdout); code != 0 {
 		return code
 	}
-	caps := suite.Resolve(res.Manifest, filepath.Dir(res.ManifestPath))
+	repoRoot := filepath.Dir(res.ManifestPath)
+	caps := suite.Resolve(res.Manifest, repoRoot)
 
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
@@ -145,7 +146,7 @@ func runMcpServe(f flags, prog string, stdout, stderr io.Writer, positional []st
 	if len(caps) == 0 {
 		srv, err = mcpserver.NewEmptyServer()
 	} else {
-		srv, err = mcpserver.NewMCPServer("dev", store, caps)
+		srv, err = mcpserver.NewMCPServer("dev", store, repoRoot, caps)
 	}
 	if err != nil {
 		if ng, ok := err.(*mcpserver.NotGrantedError); ok {

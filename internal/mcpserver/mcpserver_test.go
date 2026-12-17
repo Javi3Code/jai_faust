@@ -44,7 +44,7 @@ func TestNewMCPServerDistinguishesExpiredFromMissingGrant(t *testing.T) {
 	caps := []suite.Capability{mcpCap("mcp/demo", "sha256:expired")}
 
 	st := mcpStore(map[string]string{"sha256:expired": mcpExpiredAt})
-	srv, err := NewMCPServer("test", st, caps)
+	srv, err := NewMCPServer("test", st, ".", caps)
 	if srv != nil {
 		t.Fatal("an expired grant must not produce a server")
 	}
@@ -61,7 +61,7 @@ func TestNewMCPServerDistinguishesExpiredFromMissingGrant(t *testing.T) {
 	}
 
 	// Missing grant: unchanged refusal.
-	srv, err = NewMCPServer("test", mcpStore(nil), caps)
+	srv, err = NewMCPServer("test", mcpStore(nil), ".", caps)
 	if srv != nil {
 		t.Fatal("a missing grant must not produce a server")
 	}
@@ -74,7 +74,7 @@ func TestNewMCPServerDistinguishesExpiredFromMissingGrant(t *testing.T) {
 
 	// Valid grant: the server is created (PRESERVE).
 	st = mcpStore(map[string]string{"sha256:active": mcpFutureAt})
-	srv, err = NewMCPServer("test", st, []suite.Capability{mcpCap("mcp/demo", "sha256:active")})
+	srv, err = NewMCPServer("test", st, ".", []suite.Capability{mcpCap("mcp/demo", "sha256:active")})
 	if err != nil || srv == nil {
 		t.Fatalf("a valid grant must create the server: srv=%v err=%v", srv, err)
 	}
@@ -91,7 +91,7 @@ func TestNewMCPServerExpiredOutranksMissing(t *testing.T) {
 	}
 	st := mcpStore(map[string]string{"sha256:expired": mcpExpiredAt})
 
-	srv, err := NewMCPServer("test", st, caps)
+	srv, err := NewMCPServer("test", st, ".", caps)
 	if srv != nil {
 		t.Fatal("a mixed refusal must not produce a server")
 	}

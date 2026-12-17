@@ -539,6 +539,125 @@ func TestMcpWrongModeGrantsFileIsConfigInvalid(t *testing.T) {
 	}
 }
 
+// ---- S6 preserve (faust-mcp-skills): declared skills never change the mcp
+// surface — `mcp --list` keeps listing only mcp capabilities and `mcp --serve`
+// keeps its fail-closed verdicts and exit codes.
+
+const mcpSkillsManifest = `version: 1
+name: mcpexp
+short: mcpexp
+purpose: A demo repository declaring skills beside an MCP server.
+path: "."
+tooling:
+  mcp:
+    - name: demo
+      transport: stdio
+      command: echo
+      args: ["hello"]
+  skills:
+    - billing-domain/SKILL.md
+`
+
+// mcpSkillsRepo isolates the machine and writes a repo declaring one MCP
+// capability and one skill (the document exists, per the containment rule).
+func mcpSkillsRepo(t *testing.T) string {
+	t.Helper()
+	hermeticCLI(t)
+	t.Setenv("FAUST_STATE_DIR", filepath.Join(t.TempDir(), "state"))
+	repo := envelopeFixtureRepo(t, mcpSkillsManifest)
+	if err := os.MkdirAll(filepath.Join(repo, "billing-domain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "billing-domain/SKILL.md"),
+		[]byte("billing skill document\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+// TestMcpListUnchangedWithSkillsDeclared: `mcp --list` keeps its exact output
+// when the repo also declares skills — only mcp capabilities are listed,
+// granted or not, and the exit codes do not move.
+func TestMcpListUnchangedWithSkillsDeclared(t *testing.T) {
+	repo := mcpSkillsRepo(t)
+
+	code, out, stderr := runCLIWithStderr(t, "mcp", "--list", "--json", repo)
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit = %d, stderr = %q, want exit 0 and empty stderr\n%s", code, stderr, out)
+	}
+	doc := listDoc(t, out)
+	if len(doc.Data.Capabilities) != 1 || doc.Data.Capabilities[0].ID != "mcp/demo" {
+		t.Fatalf("capabilities = %+v, want only mcp/demo: skills never enter the mcp list", doc.Data.Capabilities)
+	}
+	if doc.Data.GrantedCount != 0 || doc.Data.Total != 1 {
+		t.Fatalf("granted_count/total = %d/%d, want 0/1", doc.Data.GrantedCount, doc.Data.Total)
+	}
+	fp := doc.Data.Capabilities[0].Fingerprint
+	code, text, stderr := runCLIWithStderr(t, "mcp", "--list", repo)
+	if code != 0 || stderr != "" {
+		t.Fatalf("text list: exit = %d, stderr = %q", code, stderr)
+	}
+	if want := "declared mcp capabilities:\n  mcp/demo  not_granted  " + fp + "\n"; text != want {
+		t.Fatalf("text = %q, want %q", text, want)
+	}
+
+	// Granting the skill changes nothing in the mcp list: the capability set,
+	// the statuses and the counts are byte-identical.
+	if c, out := runCLI(t, "grant", "--allow", "skills/billing-domain/SKILL.md", repo); c != 0 {
+		t.Fatalf("grant --allow skills/billing-domain/SKILL.md: exit %d\n%s", c, out)
+	}
+	code, out2, stderr := runCLIWithStderr(t, "mcp", "--list", "--json", repo)
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit = %d, stderr = %q after the skill grant\n%s", code, stderr, out2)
+	}
+	doc2 := listDoc(t, out2)
+	if len(doc2.Data.Capabilities) != 1 || doc2.Data.Capabilities[0].ID != "mcp/demo" ||
+		doc2.Data.Capabilities[0].Status != "not_granted" || doc2.Data.GrantedCount != 0 || doc2.Data.Total != 1 {
+		t.Fatalf("the mcp list moved after a skill grant: %+v", doc2.Data)
+	}
+}
+
+// TestMcpServeStillFailsClosedWithSkillsDeclared: a granted skill never lifts
+// the mcp fail-closed verdict — an ungranted mcp capability still exits 5 with
+// its existing refusal, and the grants file is untouched.
+func TestMcpServeStillFailsClosedWithSkillsDeclared(t *testing.T) {
+	grantsPath := hermeticCLI(t)
+	t.Setenv("FAUST_STATE_DIR", filepath.Join(t.TempDir(), "state"))
+	repo := envelopeFixtureRepo(t, mcpSkillsManifest)
+	if err := os.MkdirAll(filepath.Join(repo, "billing-domain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "billing-domain/SKILL.md"),
+		[]byte("billing skill document\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runCLI(t, "grant", "--allow", "skills/billing-domain/SKILL.md", repo); code != 0 {
+		t.Fatalf("grant --allow skills/billing-domain/SKILL.md: exit %d\n%s", code, out)
+	}
+	before, err := os.ReadFile(grantsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, stderr := runCLIWithStderr(t, "mcp", "--serve", repo)
+	if code != 5 {
+		t.Fatalf("exit = %d, want 5 (the granted skill never lifts the mcp verdict)\nstdout: %s", code, out)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+	if want := "mcp --serve: capability not granted: mcp/demo\n"; out != want {
+		t.Fatalf("stdout = %q, want %q", out, want)
+	}
+	after, err := os.ReadFile(grantsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("a refused serve rewrote the grants file:\n%s\n%s", before, after)
+	}
+}
+
 // ---- S6: the verdicts are read-only and byte-identical on rerun ----
 
 func TestMcpVerdictsAreIdempotentAndWriteNothing(t *testing.T) {

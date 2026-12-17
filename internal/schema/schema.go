@@ -152,7 +152,7 @@ func commandTree() []Command {
 			Description: "manage machine grants in ~/.config/faust/grants.yml (0600, never committed); the repo requests, the machine grants; granting an already-granted capability is a no-op; drift fail-closed; exit 2 (wrong mode), 3 (not found), 5 (not granted)"},
 		{Name: "mcp", Class: "read",
 			Flags:       []string{"--list", "--serve", "--json"},
-			Description: "list or serve capabilities over MCP (stdio transport); --list is read-only; --serve is a long-lived resident process bounded by invocation; exposes exactly the granted MCP capabilities as tools; ungranted → exit 5 (fail-closed)"},
+			Description: "list or serve capabilities over MCP (stdio transport); --list is read-only; --serve is a long-lived resident process bounded by invocation; exposes exactly the granted MCP capabilities as tools; when at least one skills capability is granted, --serve also declares the MCP Skills extension io.modelcontextprotocol/skills and serves skills/list (granted only: uri skill://<repo-relative path>, name from the document path, size, sha256 = the capability's content digest) and skills/get (granted only; the content is read at get and verified against the granted digest — drift, revocation, expiry or an unknown uri is an MCP error naming the skill, withholding the content and reading nothing); with no granted skill no extension is declared and no skills method is registered; mcp tool behaviour and every exit code unchanged; ungranted → exit 5 (fail-closed)"},
 	}
 }
 
