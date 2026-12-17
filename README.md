@@ -210,9 +210,9 @@ attribution result and the judge leg for flows #4 and #5, is in
   by function, with what is kept and what is deliberately abandoned.
 - `.agents/skills/faust/SKILL.md` — local operating rules for anyone, human or
   model, changing this codebase. Not committed; it lives with the workspace.
-- [docs/promo/](docs/promo/) — the promo video (a 54 s main cut, plus a 15 s
-  short and a 30 s vertical cut) and its run records; the canonical run lives
-  in the workspace design layer, this is the in-repo copy.
+- [docs/promo/](docs/promo/) — the promo video (v4: a 54 s main cut, plus a
+  15 s short and a 30 s vertical cut) and its run records; the canonical run
+  lives in the workspace design layer, this is the in-repo copy.
 
 ## History
 
