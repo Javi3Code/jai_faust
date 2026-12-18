@@ -1335,17 +1335,21 @@ internal/manifest/    faust.yml types, strict decode, ${VAR} interpolation, enco
 internal/validate/    schema + invariant checks, stable error codes
 internal/atomicfs/    temp+fsync+rename, 0600/0644 modes, advisory locks
 internal/index/       scan, index cache read/write, staleness
-internal/supervise/   up/down/status, readiness probes, pidfiles, logs
+internal/service/     up/down/status lifecycle, readiness probes, pidfiles with command fingerprint
 internal/guard/       deny_paths glob match, deny_commands prefix match
 internal/suite/       capability resolution, plan/apply/check, faust.lock
 internal/grant/       grants.yml store, fingerprints, drift, pending proposals
 internal/mcpserver/   stdio MCP server exposing the index as tools
-internal/ux/          text rendering only; contains no prompts
+internal/hook/        deterministic git pre-commit / CI hook scripts wiring faust guard
+internal/baseline/    failure attribution: declared check runs, digests, classification, records
+internal/receipt/     work-unit receipt parsing and strict validation (never executes)
+internal/pack/        language packs for init --pack: markers, build/test/lint commands
+internal/schema/      the faust schema --json contract document: command tree, code registries
 ```
 
 Rules: `internal/manifest`, `internal/validate` and `internal/atomicfs` import no
 other internal package, so the data layer stays testable without a filesystem
-graph. `internal/mcpserver` and `internal/supervise` may import `grant`; nothing
+graph. `internal/cli` and `internal/mcpserver` may import `grant`; nothing
 imports `cli`.
 
 ### 6.2 Dependencies
