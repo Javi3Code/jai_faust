@@ -71,6 +71,8 @@ Services:
 
 Denied paths:
 - ` + "`secret/**`" + `
+
+Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
 <!-- faust:end -->
 `
 	got := renderAgentsMDString(m)
@@ -97,6 +99,8 @@ Attribution:
 
 Denied paths:
 - ` + "`secret/**`" + `
+
+Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
 <!-- faust:end -->
 `
 	got := renderAgentsMDString(testManifest())
@@ -147,10 +151,13 @@ func TestAgentsMDBlockSpecialCharsContained(t *testing.T) {
 	}
 }
 
-// The block must never tell the reader to go read faust.yml: that imperative
-// is the measured cost — the agent pays for the block AND the YAML. The block
-// is the summary; faust.yml is the detail source. Word-boundary match, so
-// "readiness" never trips it.
+// The block must never tell the reader to go read faust.yml as the primary
+// source: that imperative is the measured cost — the agent pays for the block
+// AND the YAML. The block is the summary; faust.yml is the detail source. The
+// degraded-mode fallback line (S1.1) is the documented exception: it names the
+// contract path only for the degraded case (`faust` unavailable or
+// `unknown_field`), never as the primary interface, so it is stripped before
+// the imperative scan. Word-boundary match, so "readiness" never trips it.
 func TestAgentsMDBlockNoReadImperative(t *testing.T) {
 	m := testManifest()
 	port := 5432
@@ -160,7 +167,8 @@ func TestAgentsMDBlockNoReadImperative(t *testing.T) {
 	re := regexp.MustCompile(`(?i)\b(read|reading|cat)\b`)
 	for name, m := range map[string]*manifest.Manifest{"with services": m, "without services": testManifest()} {
 		got := renderAgentsMDString(m)
-		if loc := re.FindString(got); loc != "" {
+		stripped := strings.ReplaceAll(got, agentsDegradedModeLine, "")
+		if loc := re.FindString(stripped); loc != "" {
 			t.Fatalf("%s block contains the imperative %q — the block must be the summary, not a pointer that forces a read:\n%s", name, loc, got)
 		}
 	}
@@ -206,6 +214,8 @@ Attribution:
 
 Denied paths:
 - ` + "`secret/**`" + `
+
+Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
 <!-- faust:end -->
 `
 	got := renderAgentsMDString(testManifest())
@@ -234,6 +244,8 @@ func TestAgentsMDBlockNoChecksPinned(t *testing.T) {
 
 Denied paths:
 - ` + "`secret/**`" + `
+
+Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
 <!-- faust:end -->
 `
 	got := renderAgentsMDString(m)

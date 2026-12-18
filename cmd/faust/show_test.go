@@ -28,6 +28,8 @@ const wantAgentsMDPointer = "<!-- faust:begin -->\n" +
 	"- `faust show` — the full contract in text\n" +
 	"- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
 	"- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`\n" +
+	"\n" +
+	"Degraded mode: the committed `faust.yml` at the repository root is the contract to read directly when `faust` is unavailable or reports `unknown_field`; machine grants are not in it. `faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n" +
 	"<!-- faust:end -->\n" +
 	"declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them\n"
 

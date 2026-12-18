@@ -594,6 +594,8 @@ Attribution:
 
 Denied paths:
 - ` + "`secrets/**`" + `
+
+Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
 <!-- faust:end -->
 ` + "declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them\n"
 
@@ -619,6 +621,8 @@ Services:
 
 Denied paths:
 - ` + "`secrets/**`" + `
+
+Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
 <!-- faust:end -->
 ` + "declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them\n"
 

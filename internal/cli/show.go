@@ -913,13 +913,24 @@ func truncateToBudget(s string, budget int) string {
 	return string(runes[:cut])
 }
 
-// agentsMD markers delimit the faust delivery block inside AGENTS.md
-// (SPEC §4.3.1). init --agents-md installs exactly this block; show
+// agentsBeginMarker / agentsEndMarker delimit the faust delivery block inside
+// AGENTS.md (SPEC §4.3.1). init --agents-md installs exactly this block; show
 // --agents-md renders it.
 const (
 	agentsBeginMarker = "<!-- faust:begin -->"
 	agentsEndMarker   = "<!-- faust:end -->"
 )
+
+// agentsDegradedModeLine is the one factual line both delivery modes carry
+// (SPEC §4.3.1, degraded-mode fallback, S1 of faust-agent-accessibility):
+// the committed contract path is named ONLY as the degraded-mode fallback —
+// never as the primary interface, the commands remain the interface — and it
+// states that machine grants are not in the committed file. Both modes render
+// the same bytes, so `init --agents-md` stays byte-identical to
+// `show --agents-md` and the pointer's fallback needs no second wording.
+// Behaviour-only: it names no grant command (S28.1), no service env values,
+// no readiness URLs and no manifest command strings.
+const agentsDegradedModeLine = "Degraded mode: the committed `faust.yml` at the repository root is the contract to read directly when `faust` is unavailable or reports `unknown_field`; machine grants are not in it. `faust show --task \"<task>\"` with a task matching no route renders the whole contract."
 
 // agentsMDBlock renders the AGENTS.md delivery block as a string. init
 // --agents-md installs it through this same rendering so the installed block
@@ -1024,6 +1035,10 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 			fmt.Fprintf(w, "- [ ] %s\n", agentsLineSafe(item))
 		}
 	}
+	// The degraded-mode fallback rides in both modes, immediately before the
+	// end marker: unconditional, same bytes as the pointer (S1.1/S1.2).
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, agentsDegradedModeLine)
 	fmt.Fprintln(w, agentsEndMarker)
 }
 
@@ -1085,6 +1100,11 @@ func renderAgentsMDPointer(m *manifest.Manifest, contractPath string, w io.Write
 		fmt.Fprintf(w, "Handoff obligations: %s — report every one at the end of every work unit; expand: `faust show`\n",
 			strings.Join(h.MustReport, ", "))
 	}
+	// Same degraded-mode fallback line as the compiled block, same bytes
+	// (SPEC §4.3.1): the pointer names the contract path at the top, and the
+	// fallback names it again as the degraded case only.
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, agentsDegradedModeLine)
 	fmt.Fprintln(w, agentsEndMarker)
 }
 

@@ -48,6 +48,8 @@ Attribution:
 - baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
 - delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
 - check: ` + "`faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
+
+Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
 <!-- faust:end -->
 `
 

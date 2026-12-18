@@ -37,6 +37,8 @@ func TestAgentsMDPointerBlockPinned(t *testing.T) {
 		"- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`\n" +
 		"Tools: allowed go (cheap), docker (expensive, when services); denied terraform — expand: `faust show`\n" +
 		"Handoff obligations: changed_files, proof, assumptions, open_loops — report every one at the end of every work unit; expand: `faust show`\n" +
+		"\n" +
+		"Degraded mode: the committed `faust.yml` at the repository root is the contract to read directly when `faust` is unavailable or reports `unknown_field`; machine grants are not in it. `faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n" +
 		"<!-- faust:end -->\n"
 	if b.String() != want {
 		t.Fatalf("pointer block =\n%s\nwant =\n%s", b.String(), want)
@@ -62,6 +64,8 @@ func TestAgentsMDPointerNoToolsHandoffPinned(t *testing.T) {
 		"- `faust show` — the full contract in text\n" +
 		"- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
 		"- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`\n" +
+		"\n" +
+		"Degraded mode: the committed `faust.yml` at the repository root is the contract to read directly when `faust` is unavailable or reports `unknown_field`; machine grants are not in it. `faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n" +
 		"<!-- faust:end -->\n"
 	if b.String() != want {
 		t.Fatalf("pointer block =\n%s\nwant =\n%s", b.String(), want)
@@ -103,6 +107,8 @@ func TestAgentsMDCompiledToolsHandoffBlock(t *testing.T) {
 		"- [ ] proof\n" +
 		"- [ ] assumptions\n" +
 		"- [ ] open_loops\n" +
+		"\n" +
+		"Degraded mode: the committed `faust.yml` at the repository root is the contract to read directly when `faust` is unavailable or reports `unknown_field`; machine grants are not in it. `faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n" +
 		"<!-- faust:end -->\n"
 	if got != want {
 		t.Fatalf("compiled block =\n%s\nwant =\n%s", got, want)
@@ -145,6 +151,29 @@ func TestAgentsMDPointerSpecialCharsContained(t *testing.T) {
 	}
 	if !strings.HasSuffix(cout, agentsEndMarker+"\n") {
 		t.Fatalf("compiled block must still end with the end marker:\n%s", cout)
+	}
+}
+
+// S1.3/S28.1 negative assertion: neither mode's block names a grant command.
+// The degraded-mode line and every other block line stay behaviour-only: the
+// word "grant" may appear as a fact (starting services needs one), never as a
+// command (`faust grant ...`) a committed file must not carry.
+func TestAgentsMDBlockNamesNoGrantCommand(t *testing.T) {
+	withServices := testManifest()
+	port := 5432
+	withServices.Services = []manifest.Service{
+		{Name: "db", Cmd: "true", Readiness: manifest.Readiness{Port: &port}},
+	}
+	for name, m := range map[string]*manifest.Manifest{"with services": withServices, "without services": testManifest()} {
+		compiled := renderAgentsMDString(m)
+		if strings.Contains(compiled, "faust grant") {
+			t.Fatalf("%s compiled block names a grant command:\n%s", name, compiled)
+		}
+		var b strings.Builder
+		renderAgentsMDPointer(m, "faust.yml", &b)
+		if strings.Contains(b.String(), "faust grant") {
+			t.Fatalf("%s pointer block names a grant command:\n%s", name, b.String())
+		}
 	}
 }
 

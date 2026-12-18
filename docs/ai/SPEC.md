@@ -969,8 +969,17 @@ harness does read: `AGENTS.md`.
   `check` in one factual line each, saying what each one answers and never
   issuing an imperative (S28.8). The block no longer opens with a provenance
   sentence: a line that states what the block is carries no behaviour, and the
-  reader who has the block has the commands. It also never states where
-  `faust.yml` lives — the commands are the interface. A manifest that declares
+  reader who has the block has the commands. It names the contract path ONLY
+  as the degraded-mode fallback — the committed `faust.yml` at the repository
+  root is the contract to read directly when `faust` is unavailable or reports
+  `unknown_field`, and machine grants are not in the committed file — never as
+  the primary interface: the commands remain the interface. The same factual
+  line also states that `faust show --task` with a task matching no route
+  renders the whole contract. This is a deliberate reversal of the earlier
+  "the block never states where `faust.yml` lives" decision (S1 of
+  odd/tasks/faust-agent-accessibility.md): the path appears once, as the
+  fallback, and the block still carries behaviour only — it never names a
+  grant command (S28.1), never prints service env values or readiness URLs. A manifest that declares
   no check renders the block without the attribution section. When the manifest
   declares `services[]`, the block also names each
   service with where it serves (`readiness.http.url` or the port) and states
@@ -1002,7 +1011,12 @@ harness does read: `AGENTS.md`.
   reason to call `plan`, and the attribution verbs: `faust check` —
   record the declared checks at this tree and attribute failures against
   the recorded base — with `faust baseline` and `faust delta` named as its
-  siblings. When the manifest declares the
+  siblings. The pointer carries the same degraded-mode fallback line as the
+  compiled block, immediately before its end marker: the committed `faust.yml`
+  at the repository root is the contract to read directly when `faust` is
+  unavailable or reports `unknown_field`; machine grants are not in it; and
+  `faust show --task` with a task matching no route renders the whole
+  contract. When the manifest declares the
   `tools` or `handoff` sections, pointer mode names each as one line with the
   command that expands it. `--mode` governs the `--agents-md` block alone:
   without `--agents-md`, or with a value outside `pointer|compiled`, exit 1
