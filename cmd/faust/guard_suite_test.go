@@ -10,6 +10,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,11 +50,14 @@ const guardSuiteMalformed = `{"schema":"faust/guard-suite/v1","cases":[{"id":"ba
 
 const (
 	wantSuitePassText = "guard suite: 2/2 cases pass\n"
-	wantSuitePassJSON = `{"schema":"faust/v1","command":"guard","ok":true,"data":{"suite":"suite.json","manifest":"faust.yml","total":2,"passed":2,"failed":0,"cases":[{"id":"allow-test","stage":"pre-tool","expect":"allow","actual":"allow","rule":"","pass":true,"message":""},{"id":"no-exec","stage":"pre-tool","expect":"allow","actual":"allow","rule":"","pass":true,"message":""}]},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[{"by":"user","command":null,"description":"run the committed suite in CI: exit 0 means every expected decision holds against the current manifest and the code tier"}]}` + "\n"
+	// The two data-bearing goldens carry one `%s`: the computed
+	// data.contract_generation value `schema --json` serves for this binary
+	// (S1.1), so the pin never hardcodes a hash that must be hand-maintained.
+	wantSuitePassJSON = `{"schema":"faust/v1","command":"guard","ok":true,"data":{"suite":"suite.json","manifest":"faust.yml","total":2,"passed":2,"failed":0,"cases":[{"id":"allow-test","stage":"pre-tool","expect":"allow","actual":"allow","rule":"","pass":true,"message":""},{"id":"no-exec","stage":"pre-tool","expect":"allow","actual":"allow","rule":"","pass":true,"message":""}],"contract_generation":"%s"},"warnings":[],"error":null,"meta":{"exit_code":0},"next":[{"by":"user","command":null,"description":"run the committed suite in CI: exit 0 means every expected decision holds against the current manifest and the code tier"}]}` + "\n"
 
 	wantSuiteMismatchText = "guard suite: FAIL miss (expect deny, actual allow): expected deny, actual allow\n" +
 		"guard suite: 1/2 cases pass\n"
-	wantSuiteMismatchJSON = `{"schema":"faust/v1","command":"guard","ok":false,"data":{"suite":"suite.json","manifest":"faust.yml","total":2,"passed":1,"failed":1,"cases":[{"id":"allow-test","stage":"pre-tool","expect":"allow","actual":"allow","rule":"","pass":true,"message":""},{"id":"miss","stage":"pre-tool","expect":"deny","actual":"allow","rule":"","pass":false,"message":"expected deny, actual allow"}]},"warnings":[],"error":{"code":"guard_suite_mismatch","message":"guard suite suite.json: 1 of 2 case(s) disagree with their expectation","path":"suite.json","retryable":false},"meta":{"exit_code":4},"next":[{"by":"user","command":null,"description":"a disagreeing case is a failing check, not a config error: review the per-case rows (id, expect, actual, rule), then fix the rule that changed or the expectation the incident case documented"}]}` + "\n"
+	wantSuiteMismatchJSON = `{"schema":"faust/v1","command":"guard","ok":false,"data":{"suite":"suite.json","manifest":"faust.yml","total":2,"passed":1,"failed":1,"cases":[{"id":"allow-test","stage":"pre-tool","expect":"allow","actual":"allow","rule":"","pass":true,"message":""},{"id":"miss","stage":"pre-tool","expect":"deny","actual":"allow","rule":"","pass":false,"message":"expected deny, actual allow"}],"contract_generation":"%s"},"warnings":[],"error":{"code":"guard_suite_mismatch","message":"guard suite suite.json: 1 of 2 case(s) disagree with their expectation","path":"suite.json","retryable":false},"meta":{"exit_code":4},"next":[{"by":"user","command":null,"description":"a disagreeing case is a failing check, not a config error: review the per-case rows (id, expect, actual, rule), then fix the rule that changed or the expectation the incident case documented"}]}` + "\n"
 
 	wantSuiteNotFoundText = "guard suite not found at absent.json\n"
 	wantSuiteNotFoundJSON = `{"schema":"faust/v1","command":"guard","ok":false,"data":null,"warnings":[],"error":{"code":"not_found","message":"guard suite not found at absent.json","path":"absent.json","retryable":false},"meta":{"exit_code":3},"next":[{"by":"user","command":null,"description":"commit a faust/guard-suite/v1 suite (default faust-guard-suite.json) or name one with --suite \u003cpath\u003e"}]}` + "\n"
@@ -109,10 +113,11 @@ func TestGuardSuiteE2EPassExit0(t *testing.T) {
 			text.exit, text.stdout, text.stderr, wantSuitePassText)
 	}
 
+	wantPassJSON := fmt.Sprintf(wantSuitePassJSON, servedContractGeneration(t))
 	js := runGuard(t, bin, repo, env, []string{"guard", "--suite", "suite.json", "--json"}, "")
-	if js.exit != 0 || js.stdout != wantSuitePassJSON || js.stderr != "" {
+	if js.exit != 0 || js.stdout != wantPassJSON || js.stderr != "" {
 		t.Fatalf("json: exit=%d stdout=%q stderr=%q; want exit=0 stdout=%q stderr=\"\"",
-			js.exit, js.stdout, js.stderr, wantSuitePassJSON)
+			js.exit, js.stdout, js.stderr, wantPassJSON)
 	}
 
 	// Idempotent: a second run against the same inputs is byte-identical.
@@ -136,10 +141,11 @@ func TestGuardSuiteE2EMismatchExit4(t *testing.T) {
 			text.exit, text.stdout, text.stderr, wantSuiteMismatchText)
 	}
 
+	wantMismatchJSON := fmt.Sprintf(wantSuiteMismatchJSON, servedContractGeneration(t))
 	js := runGuard(t, bin, repo, env, []string{"guard", "--suite", "suite.json", "--json"}, "")
-	if js.exit != 4 || js.stdout != wantSuiteMismatchJSON || js.stderr != "" {
+	if js.exit != 4 || js.stdout != wantMismatchJSON || js.stderr != "" {
 		t.Fatalf("json: exit=%d stdout=%q stderr=%q; want exit=4 stdout=%q stderr=\"\"",
-			js.exit, js.stdout, js.stderr, wantSuiteMismatchJSON)
+			js.exit, js.stdout, js.stderr, wantMismatchJSON)
 	}
 
 	// The emitted error.code is guard_suite_mismatch, its message names the
@@ -295,4 +301,35 @@ func TestGuardSuiteE2EJSONPipeableOnFailurePaths(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGuardSuiteJSONCarriesContractGeneration (S1.1/S1.2/S1.3): `guard --suite
+// --json` emits the additive data.contract_generation key — the value `schema
+// --json` serves for the same binary — as the last key of data, a repeat
+// invocation is byte-identical, and the data-null failure envelopes (not
+// found, malformed, usage conflict) stay byte-identical without it.
+func TestGuardSuiteJSONCarriesContractGeneration(t *testing.T) {
+	bin := faustBin(t)
+	repo, env := guardSuiteRepoE2E(t, "suite.json", guardSuitePass)
+	before := snapshot(t, repo)
+	want := servedContractGeneration(t)
+
+	first := runGuard(t, bin, repo, env, []string{"guard", "--suite", "suite.json", "--json"}, "")
+	if first.exit != 0 {
+		t.Fatalf("guard --suite --json exit = %d (stdout: %q stderr: %q)", first.exit, first.stdout, first.stderr)
+	}
+	env1 := oneEnvelope(t, first)
+	data, _ := env1["data"].(map[string]any)
+	if got, _ := data["contract_generation"].(string); got != want {
+		t.Fatalf("guard --suite data.contract_generation = %q, want schema --json's %q", got, want)
+	}
+	if !strings.Contains(first.stdout, `"contract_generation":"`+want+`"},"warnings":`) {
+		t.Fatalf("data.contract_generation must ride as the last key of data: %q", first.stdout)
+	}
+
+	second := runGuard(t, bin, repo, env, []string{"guard", "--suite", "suite.json", "--json"}, "")
+	if second != first {
+		t.Fatalf("guard --suite --json is not byte-identical on repeat:\nfirst:  %+v\nsecond: %+v", first, second)
+	}
+	assertSuiteUntouched(t, repo, before)
 }

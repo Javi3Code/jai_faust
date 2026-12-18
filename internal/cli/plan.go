@@ -36,6 +36,7 @@ import (
 	"strings"
 
 	"github.com/Javi3Code/faust/internal/grant"
+	"github.com/Javi3Code/faust/internal/schema"
 	"github.com/Javi3Code/faust/internal/suite"
 	"github.com/Javi3Code/faust/internal/validate"
 )
@@ -191,6 +192,14 @@ type planData struct {
 	// byte-identical to before (additive-only JSON). It rides last, after
 	// Orientation, so no pre-existing key moves.
 	TaskSlice          *showTaskData     `json:"task_slice,omitempty"`
+	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
+	// deterministic identifier of the contract generation this binary serves,
+	// the same value `schema --json` carries in its data. It is the last key
+	// of data, so every pre-existing key keeps its position, name, type and
+	// meaning (additive-only JSON). Computed by the binary, never
+	// hand-maintained: the same binary on the same state emits the same
+	// bytes (invariant 5).
+	ContractGeneration string `json:"contract_generation"`
 }
 
 func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
@@ -237,6 +246,7 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 			DenyClasses:    []string{},
 			ProtectedPaths: []string{},
 		},
+		ContractGeneration: schema.ContractGeneration(),
 	}
 	// S2: one ask-the-human entry per ungranted or expired capability, in the
 	// same sorted-by-id order as data.capabilities; granted ones contribute

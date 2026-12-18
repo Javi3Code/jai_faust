@@ -51,6 +51,7 @@ import (
 	"github.com/Javi3Code/faust/internal/guard"
 	"github.com/Javi3Code/faust/internal/hook"
 	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/faust/internal/schema"
 	"github.com/Javi3Code/faust/internal/validate"
 )
 
@@ -474,6 +475,13 @@ type suiteData struct {
 	Passed   int                `json:"passed"`
 	Failed   int                `json:"failed"`
 	Cases    []guard.CaseResult `json:"cases"`
+	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
+	// deterministic identifier of the contract generation this binary serves,
+	// the same value `schema --json` carries in its data, as the last key of
+	// data so every pre-existing key keeps its position, name, type and
+	// meaning (additive-only JSON). The data-null failure envelopes (not
+	// found, malformed, usage conflict) carry no data and stay byte-identical.
+	ContractGeneration string `json:"contract_generation"`
 }
 
 // runGuardSuite implements `faust guard --suite [path]` (T9, S3-S5): run every
@@ -539,7 +547,7 @@ func runGuardSuite(f flags, prog string, stdout, stderr io.Writer) int {
 			Schema:   "faust/v1",
 			Command:  "guard",
 			OK:       failed == 0,
-			Data:     suiteData{Suite: suitePath, Manifest: mp, Total: len(results), Passed: passed, Failed: failed, Cases: results},
+			Data:     suiteData{Suite: suitePath, Manifest: mp, Total: len(results), Passed: passed, Failed: failed, Cases: results, ContractGeneration: schema.ContractGeneration()},
 			Warnings: []string{},
 			Meta:     Meta{ExitCode: 0},
 			Next: []NextEntry{{

@@ -14,6 +14,7 @@ import (
 	"github.com/Javi3Code/faust/internal/baseline"
 	"github.com/Javi3Code/faust/internal/grant"
 	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/faust/internal/schema"
 	"github.com/Javi3Code/faust/internal/suite"
 	"github.com/Javi3Code/faust/internal/validate"
 )
@@ -708,6 +709,14 @@ type showTaskData struct {
 	// tokens. It rides last, so every pre-existing key keeps its position,
 	// name and type (additive-only JSON).
 	Digest *showTaskDigest `json:"digest,omitempty"`
+	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
+	// deterministic identifier of the contract generation this binary serves,
+	// the same value `schema --json` carries in its data, riding as the last
+	// key of data so every pre-existing key keeps its position, name, type
+	// and meaning (additive-only JSON). Because buildTaskSlice is the one
+	// shared builder, `plan --task`'s embedded task_slice carries the same
+	// value: it is the same object `show --task --json` serves.
+	ContractGeneration string `json:"contract_generation"`
 }
 
 // taskDigestBudget is the documented token budget of the compact digest
@@ -800,15 +809,16 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 		truncated = true
 	}
 	return showTaskData{
-		Task:           task,
-		Route:          routeID,
-		Sections:       sections,
-		TokensEstimate: estimate,
-		BudgetTokens:   budget,
-		OverBudget:     over,
-		Truncated:      truncated,
-		Content:        content,
-		Digest:         buildTaskDigest(m, repoRoot, routeID, sections),
+		Task:               task,
+		Route:              routeID,
+		Sections:           sections,
+		TokensEstimate:     estimate,
+		BudgetTokens:       budget,
+		OverBudget:         over,
+		Truncated:          truncated,
+		ContractGeneration: schema.ContractGeneration(),
+		Content:            content,
+		Digest:             buildTaskDigest(m, repoRoot, routeID, sections),
 	}
 }
 

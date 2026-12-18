@@ -11,6 +11,7 @@ package main
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -89,4 +90,45 @@ func TestShowTaskDigestJSONPipesAndCheaperThanFullRender(t *testing.T) {
 	if d, ok := data["digest"].(map[string]any); !ok || d["route"] != "build-task" {
 		t.Fatalf("routed digest wrong: %v", data["digest"])
 	}
+}
+
+// TestShowTaskJSONCarriesContractGeneration (S1.1/S1.2/S1.3): `show --task
+// --json` emits the additive data.contract_generation key — the value `schema
+// --json` serves for the same binary — as the last key of data; a repeat
+// invocation is byte-identical, the text output stays byte-identical and
+// carries no hash, and the read writes nothing.
+func TestShowTaskJSONCarriesContractGeneration(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+	want := servedContractGeneration(t)
+
+	before := snapshot(t, repo)
+	first := runPlanCLI(t, bin, repo, grants, state, "show", "--task", "build", "--json")
+	if first.exit != 0 {
+		t.Fatalf("show --task --json exit = %d (stdout: %q stderr: %q)", first.exit, first.stdout, first.stderr)
+	}
+	data, _ := oneEnvelope(t, first)["data"].(map[string]any)
+	if got, _ := data["contract_generation"].(string); got != want {
+		t.Fatalf("show --task data.contract_generation = %q, want schema --json's %q", got, want)
+	}
+	if !strings.Contains(first.stdout, `"contract_generation":"`+want+`"},"warnings":`) {
+		t.Fatalf("data.contract_generation must ride as the last key of data: %q", first.stdout)
+	}
+
+	second := runPlanCLI(t, bin, repo, grants, state, "show", "--task", "build", "--json")
+	if second != first {
+		t.Fatalf("show --task --json is not byte-identical on repeat:\nfirst:  %+v\nsecond: %+v", first, second)
+	}
+
+	textFirst := runPlanCLI(t, bin, repo, grants, state, "show", "--task", "build")
+	textSecond := runPlanCLI(t, bin, repo, grants, state, "show", "--task", "build")
+	if textFirst.exit != 0 || textFirst != textSecond {
+		t.Fatalf("show --task text not byte-identical on repeat: %+v vs %+v", textFirst, textSecond)
+	}
+	if strings.Contains(textFirst.stdout, "contract_generation") {
+		t.Fatalf("show --task text must stay byte-identical (no contract_generation): %q", textFirst.stdout)
+	}
+	assertSnapshotUnchanged(t, repo, before)
 }

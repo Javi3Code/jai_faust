@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/Javi3Code/faust/internal/baseline"
+	"github.com/Javi3Code/faust/internal/schema"
 )
 
 // data.base values (S27.1): which of the three things this run did with the
@@ -73,6 +74,14 @@ type checkData struct {
 	// base compared nothing, so its rows carry no attribution (S25.9).
 	Checks []deltaCheckData `json:"checks"`
 	Counts map[string]int   `json:"counts"`
+	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
+	// deterministic identifier of the contract generation this binary
+	// serves, the same value `schema --json` carries in its data, as the last
+	// key of data so every pre-existing key keeps its position, name, type
+	// and meaning (additive-only JSON). It rides every check envelope that
+	// carries data — the --dry-run plan, the base registration and the
+	// attributed run — never the data-null failure envelopes.
+	ContractGeneration string `json:"contract_generation"`
 }
 
 // ── faust check ───────────────────────────────────────────────────────────
@@ -90,13 +99,14 @@ func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []strin
 	}
 
 	data := checkData{
-		Path:      ctx.path,
-		StatePath: ctx.store.Path(),
-		Short:     ctx.m.Short,
-		Identity:  ctx.identity,
-		Ref:       f.BtRef,
-		Checks:    []deltaCheckData{},
-		Counts:    map[string]int{},
+		Path:               ctx.path,
+		StatePath:          ctx.store.Path(),
+		Short:              ctx.m.Short,
+		Identity:           ctx.identity,
+		Ref:                f.BtRef,
+		Checks:             []deltaCheckData{},
+		Counts:             map[string]int{},
+		ContractGeneration: schema.ContractGeneration(),
 	}
 
 	// S25.4: --dry-run comes before the replay, prints the plan and executes

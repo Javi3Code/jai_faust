@@ -205,3 +205,62 @@ commands:
 		t.Fatalf("hole message = %q, want it unchanged: %q", r.stdout, want)
 	}
 }
+
+// TestCheckJSONCarriesContractGeneration (S1.1/S1.2/S1.3): `check --json`
+// emits the additive data.contract_generation key — the value `schema --json`
+// serves for the same binary — on the read-only --dry-run envelope and on the
+// base-registration envelope alike, as the last key of data; a repeat of the
+// dry run is byte-identical, no exit code or error code moves, and the text
+// output stays byte-identical and carries no hash.
+func TestCheckJSONCarriesContractGeneration(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, attributionManifest)
+	state := t.TempDir()
+	want := servedContractGeneration(t)
+
+	// --dry-run: the read-only path (nothing measured, nothing written).
+	first := runBaselineCLI(t, bin, repo, state, "check", "--dry-run", "--json")
+	if first.exit != 0 {
+		t.Fatalf("check --dry-run --json exit = %d (stdout: %q stderr: %q)", first.exit, first.stdout, first.stderr)
+	}
+	data, _ := oneEnvelope(t, first)["data"].(map[string]any)
+	if got, _ := data["contract_generation"].(string); got != want {
+		t.Fatalf("check data.contract_generation = %q, want schema --json's %q", got, want)
+	}
+	if !strings.Contains(first.stdout, `"contract_generation":"`+want+`"},"warnings":`) {
+		t.Fatalf("data.contract_generation must ride as the last key of data: %q", first.stdout)
+	}
+	second := runBaselineCLI(t, bin, repo, state, "check", "--dry-run", "--json")
+	if second != first {
+		t.Fatalf("check --dry-run --json is not byte-identical on repeat:\nfirst:  %+v\nsecond: %+v", first, second)
+	}
+	if files := stateFiles(t, state); len(files) != 0 {
+		t.Fatalf("check --dry-run wrote state files: %v", files)
+	}
+
+	// Text: previous behavior unchanged — byte-identical on repeat, no hash.
+	textFirst := runBaselineCLI(t, bin, repo, state, "check", "--dry-run")
+	textSecond := runBaselineCLI(t, bin, repo, state, "check", "--dry-run")
+	if textFirst.exit != 0 || textFirst != textSecond {
+		t.Fatalf("check --dry-run text not byte-identical on repeat: %+v vs %+v", textFirst, textSecond)
+	}
+	if strings.Contains(textFirst.stdout, "contract_generation") {
+		t.Fatalf("check text must stay byte-identical (no contract_generation): %q", textFirst.stdout)
+	}
+
+	// Registration (exit 3, the base is measured and recorded): the same key,
+	// and the exit code and error.code are unchanged.
+	grantAllCLI(t, bin, repo, state)
+	reg := runBaselineCLI(t, bin, repo, state, "check", "--json")
+	if reg.exit != 3 {
+		t.Fatalf("check --json registration exit = %d, want 3 (stdout: %q stderr: %q)", reg.exit, reg.stdout, reg.stderr)
+	}
+	env := oneEnvelope(t, reg)
+	rdata, _ := env["data"].(map[string]any)
+	if got, _ := rdata["contract_generation"].(string); got != want {
+		t.Fatalf("check registration data.contract_generation = %q, want %q", got, want)
+	}
+	if errObj, _ := env["error"].(map[string]any); errObj == nil || errObj["code"] != "not_found" {
+		t.Fatalf("registration error.code drifted: %v", env["error"])
+	}
+}

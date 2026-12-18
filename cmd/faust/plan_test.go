@@ -550,7 +550,7 @@ func TestPlanUsage(t *testing.T) {
 
 // ---- S5/S6: schema --json serves the plan row, everything else byte-identical
 
-const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); the additive orientation object (schema faust/orientation/v1, source plan): the verbatim self-orientation prompt, the fixed exit-code vocabulary 0-5 (each with code and meaning), the limiting invariants (no daemon, no auto-grant, fail-closed, additive JSON) and an envelope_fingerprint sha256: digest binding the machine facts to the manifest and grants state they were computed from (same state: same digest; a manifest edit or a grants-state change: a different digest); nothing in it executes; a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output; --task <s> embeds the routed contract slice under the additive task_slice key: the same object show --task --json serves (task, route, sections, tokens_estimate, budget_tokens, over_budget, truncated, content, digest), built by the same route selection, measured budget, truncation and route: none full-render fallback; the key is absent without the flag, so plan --json without it stays byte-identical"
+const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); the additive orientation object (schema faust/orientation/v1, source plan): the verbatim self-orientation prompt, the fixed exit-code vocabulary 0-5 (each with code and meaning), the limiting invariants (no daemon, no auto-grant, fail-closed, additive JSON) and an envelope_fingerprint sha256: digest binding the machine facts to the manifest and grants state they were computed from (same state: same digest; a manifest edit or a grants-state change: a different digest); nothing in it executes; a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output; --task <s> embeds the routed contract slice under the additive task_slice key: the same object show --task --json serves (task, route, sections, tokens_estimate, budget_tokens, over_budget, truncated, content, digest), built by the same route selection, measured budget, truncation and route: none full-render fallback; the key is absent without the flag, so plan --json without it stays byte-identical; data.contract_generation rides last in data: the contract-generation identifier schema --json serves for the same binary (computed, never hand-maintained), and the embedded task_slice of plan --task carries the same value because it is the same object show --task --json serves"
 
 func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 	bin := faustBin(t)
@@ -1519,10 +1519,11 @@ func TestPlanTextOutputHasNoOrientationLines(t *testing.T) {
 // ---- S2 of faust-agent-accessibility: plan --task (one-call landing) ------
 
 // plan --task --json embeds the routed slice under the additive data.task_slice
-// key: the same object show --task --json serves, with exactly its nine keys
+// key: the same object show --task --json serves, with exactly its ten keys
 // (task, route, sections, tokens_estimate, budget_tokens, over_budget,
-// truncated, content, digest), byte for byte — one route-selection behaviour,
-// never restated (S2.1/S2.2).
+// truncated, digest, content, contract_generation — S1.1 made the last one
+// additive on the shared showTaskData object), byte for byte — one
+// route-selection behaviour, never restated (S2.1/S2.2).
 func TestPlanTaskSliceMatchesShowTaskSlice(t *testing.T) {
 	bin := faustBin(t)
 	repo := planFixtureRepo(t)
@@ -1546,7 +1547,7 @@ func TestPlanTaskSliceMatchesShowTaskSlice(t *testing.T) {
 		t.Fatalf("data.task_slice absent with --task: %v", planData)
 	}
 	sl, _ := slice.(map[string]any)
-	wantKeys := []string{"task", "route", "sections", "tokens_estimate", "budget_tokens", "over_budget", "truncated", "content", "digest"}
+	wantKeys := []string{"task", "route", "sections", "tokens_estimate", "budget_tokens", "over_budget", "truncated", "content", "digest", "contract_generation"}
 	if len(sl) != len(wantKeys) {
 		t.Fatalf("task_slice carries %d keys (%v), want exactly %d", len(sl), sl, len(wantKeys))
 	}
@@ -1774,4 +1775,81 @@ func TestPlanTaskExitCodesUnchanged(t *testing.T) {
 	if valueless.exit != 1 || !strings.Contains(valueless.stderr, "flag needs an argument: --task") {
 		t.Fatalf("valueless --task: exit = %d, stderr = %q (want 1, flag needs an argument)", valueless.exit, valueless.stderr)
 	}
+}
+
+// ---- S1: data.contract_generation on the four read surfaces ---------------
+
+// servedContractGeneration reads the one computed contract_generation value
+// `schema --json` serves for this binary: every read surface of S1.1 must
+// carry exactly this value (computed, never hand-maintained).
+func servedContractGeneration(t *testing.T) string {
+	t.Helper()
+	_, doc := schemaEnvelope(t)
+	data, _ := doc["data"].(map[string]any)
+	gen, _ := data["contract_generation"].(string)
+	if gen == "" {
+		t.Fatalf("schema --json data.contract_generation is empty: %v", data)
+	}
+	return gen
+}
+
+// TestPlanJSONCarriesContractGeneration (S1.1/S1.2/S1.3): `plan --json` emits
+// the additive data.contract_generation key — the value `schema --json` serves
+// for the same binary — as the last key of data; a repeat invocation is
+// byte-identical, no existing field moves, the text output stays byte-
+// identical and carries no hash, and the read writes nothing. The embedded
+// task_slice of `plan --task --json` is the same showTaskData object
+// `show --task --json` serves, so it carries the same key.
+func TestPlanJSONCarriesContractGeneration(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+	want := servedContractGeneration(t)
+
+	before := snapshot(t, repo)
+	first := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if first.exit != 0 {
+		t.Fatalf("plan --json exit = %d (stdout: %q stderr: %q)", first.exit, first.stdout, first.stderr)
+	}
+	data, _ := oneEnvelope(t, first)["data"].(map[string]any)
+	if got, _ := data["contract_generation"].(string); got != want {
+		t.Fatalf("plan data.contract_generation = %q, want schema --json's %q", got, want)
+	}
+	if !strings.Contains(first.stdout, `"contract_generation":"`+want+`"},"warnings":`) {
+		t.Fatalf("data.contract_generation must ride as the last key of data: %q", first.stdout)
+	}
+
+	// Deterministic: the second run is byte-identical (invariant 5).
+	second := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if second != first {
+		t.Fatalf("plan --json is not byte-identical on repeat:\nfirst:  %+v\nsecond: %+v", first, second)
+	}
+
+	// plan --task --json embeds the very showTaskData object show --task --json
+	// serves, so both carry the key.
+	task := runPlanCLI(t, bin, repo, grants, state, "plan", "--task", "build", "--json")
+	if task.exit != 0 {
+		t.Fatalf("plan --task --json exit = %d (stdout: %q stderr: %q)", task.exit, task.stdout, task.stderr)
+	}
+	tdata, _ := oneEnvelope(t, task)["data"].(map[string]any)
+	if got, _ := tdata["contract_generation"].(string); got != want {
+		t.Fatalf("plan --task data.contract_generation = %q, want %q", got, want)
+	}
+	slice, _ := tdata["task_slice"].(map[string]any)
+	if got, _ := slice["contract_generation"].(string); got != want {
+		t.Fatalf("plan --task data.task_slice.contract_generation = %q, want %q", got, want)
+	}
+
+	// Text: previous behavior unchanged — byte-identical on repeat, no hash.
+	textFirst := runPlanCLI(t, bin, repo, grants, state, "plan")
+	textSecond := runPlanCLI(t, bin, repo, grants, state, "plan")
+	if textFirst.exit != 0 || textFirst != textSecond {
+		t.Fatalf("plan text not byte-identical on repeat: %+v vs %+v", textFirst, textSecond)
+	}
+	if strings.Contains(textFirst.stdout, "contract_generation") || strings.Contains(textFirst.stdout, want) {
+		t.Fatalf("plan text must stay byte-identical (no contract_generation): %q", textFirst.stdout)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+	assertStateUntouched(t, state)
 }
