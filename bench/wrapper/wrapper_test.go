@@ -1265,6 +1265,119 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 }
 
+// TestResolvePiBin pins the S6.1 resolution order of the agent CLI:
+// PI_BIN wins over everything; with PI_BIN unset the pi on PATH is
+// resolved (exec.LookPath); the pinned absolute path is a fallback used
+// only when it actually exists; and when nothing resolves the error names
+// PI_BIN and PATH instead of forking a missing binary and losing the run.
+func TestResolvePiBin(t *testing.T) {
+	piDir := t.TempDir()
+	piOnPath := filepath.Join(piDir, "pi")
+	if err := os.WriteFile(piOnPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	emptyDir := t.TempDir()
+	fallbackDir := t.TempDir()
+	existingFallback := filepath.Join(fallbackDir, "pinned-pi")
+	if err := os.WriteFile(existingFallback, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missingFallback := filepath.Join(fallbackDir, "no-such-pi")
+
+	tests := []struct {
+		name            string
+		pathDir         string
+		piBin           string // PI_BIN value; "" means unset
+		fallback        string
+		want            string
+		wantErrContains []string
+	}{
+		{
+			name:     "PI_BIN wins over the pi on PATH and over the pinned fallback",
+			pathDir:  piDir,
+			piBin:    "/custom/pi",
+			fallback: existingFallback,
+			want:     "/custom/pi",
+		},
+		{
+			name:     "PI_BIN unset resolves the pi on PATH",
+			pathDir:  piDir,
+			fallback: missingFallback,
+			want:     piOnPath,
+		},
+		{
+			name:     "the pinned fallback is used only when PATH has no pi and it exists",
+			pathDir:  emptyDir,
+			fallback: existingFallback,
+			want:     existingFallback,
+		},
+		{
+			name:            "nothing resolves: the error names PI_BIN and PATH",
+			pathDir:         emptyDir,
+			fallback:        missingFallback,
+			wantErrContains: []string{"PI_BIN", "PATH"},
+		},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.pathDir)
+			env := map[string]string{}
+			if tc.piBin != "" {
+				env["PI_BIN"] = tc.piBin
+			}
+			got, err := resolvePiBin(func(k string) string { return env[k] }, tc.fallback)
+			if len(tc.wantErrContains) > 0 {
+				if err == nil {
+					t.Fatalf("resolvePiBin: got nil error, want error containing %v", tc.wantErrContains)
+				}
+				for _, want := range tc.wantErrContains {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error = %q, want it to name %q", err.Error(), want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolvePiBin: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("resolvePiBin = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPrepareResolvesPiFromPath is the S6.1 behavior test: with PI_BIN
+// unset, the wrapper must resolve the pi on PATH (exec.LookPath) instead
+// of forking a hard-coded absolute path that may no longer exist. The
+// harness identity is then derived from that resolved binary.
+func TestPrepareResolvesPiFromPath(t *testing.T) {
+	dir := t.TempDir()
+	piBin := filepath.Join(dir, "pi")
+	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"9.9.9\"\n  exit 0\nfi\necho '{\"type\":\"agent_end\"}'\n"
+	if err := os.WriteFile(piBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	env := map[string]string{
+		"BENCH_ARTIFACTS": filepath.Join(t.TempDir(), "run-x"),
+		"BENCH_ARM":       "faust",
+		"BENCH_REPO":      t.TempDir(),
+		// PI_BIN deliberately unset: the resolution under test is PATH.
+	}
+	cfg, err := prepare(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if cfg.piBin != piBin {
+		t.Errorf("cfg.piBin = %q, want the pi on PATH %q (PI_BIN unset)", cfg.piBin, piBin)
+	}
+	if cfg.harness != "pi 9.9.9" {
+		t.Errorf("harness = %q, want %q derived from the resolved pi", cfg.harness, "pi 9.9.9")
+	}
+}
+
 func TestWriteArtifactsShape(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run-7")
 	cfg := config{

@@ -940,8 +940,10 @@ go run ./bench/cmd/bench judge --flow <name> --out <dir> --model <id> [--harness
 ```
 
 `--model` is required and is the judge's identity, not a default; `PI_BIN`
-overrides the pi binary, otherwise the wrapper's verified absolute path is
-used. pi is invoked directly with the wrapper's non-interactive flags
+overrides the pi binary, otherwise the judge's own pinned absolute path is
+used (the judge does not resolve from `PATH`; the wrapper does — `PI_BIN`,
+then `PATH`, then the pinned fallback if it exists; see
+bench/wrapper/README.md). pi is invoked directly with the wrapper's non-interactive flags
 (`--print --mode json --no-session --no-extensions --no-mcp --no-skills
 --no-context-files`, so the harness repository's `AGENTS.md` cannot leak an
 arm into the blind reading); no arm-labeled artifact is written. `--harness <id>` records the harness

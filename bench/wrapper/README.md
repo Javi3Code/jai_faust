@@ -34,7 +34,7 @@ Honoured when present (the bench runner passes all of them):
 | `BENCH_HARNESS` | identity passthrough (see below) |
 | `BENCH_PROMPT` | the flow's task text (services-up-status carries one in its flow definition); when set, it is the prompt handed to the child instead of `prompt.md` beside the executable. Both arms get the identical value |
 | `BENCH_PATH_PREPEND` | the directory the bench prepends to the child's `PATH` so `faust` resolves to the batch's `--faust-bin` binary (see `bench/README.md`); the value is always the directory itself, never the binary's file path. The wrapper does not read it — it is child-facing only — but both arms receive the identical value, so the toolbox never differs between arms |
-| `PI_BIN` | override of the agent CLI path (tests, other machines) |
+| `PI_BIN` | the agent CLI path; it wins over every other resolution (tests, other machines). Unset means: the `pi` found on `PATH`, then the pinned fallback below if it exists |
 
 The wrapper's own flags carry the probe targets:
 
@@ -77,9 +77,14 @@ model is always the model that actually ran. `$(pi --version)` derives
 `run.json`.`harness`; `BENCH_HARNESS` overrides that identity string
 only, never the model.
 
-Defaults hardcoded in `main.go`: the pi binary lives at
-`~/.gentle-shell/versions/5.1.0-1.8.0/node_modules/.bin/pi` (overridable
-`PI_BIN`), the model as above. Context-file discovery stays **enabled**
+The pi binary is resolved in one order: `PI_BIN` when set; otherwise the
+`pi` found on `PATH` (`exec.LookPath`); otherwise the absolute path pinned
+in `main.go`
+(`~/.gentle-shell/versions/5.1.0-1.8.0/node_modules/.bin/pi`) — and only
+when that path actually exists. When nothing resolves, the wrapper fails
+before the agent runs with a message naming `PI_BIN` and `PATH`: it never
+silently forks a missing binary and loses the run. The model default is
+hardcoded in `main.go` as above. Context-file discovery stays **enabled**
 on purpose — `--no-context-files` is never passed; that is how
 `AGENTS.md`, the contract delivery channel, reaches the agent. The task
 prompt is `BENCH_PROMPT` when the flow definition carries one
@@ -236,8 +241,11 @@ bench, not the wrapper.
   will never be invented as 0.
 - No hard timeout inside the wrapper: a hung agent hangs the run (the
   bench owns budget enforcement).
-- The wrapper is machine-local by design: the default pi path is
-  absolute. `PI_BIN` exists so tests and other machines can run it.
+- The wrapper's pi binary resolves per machine: `PI_BIN`, then `PATH`,
+  then the pinned absolute fallback only when it exists. A machine with
+  none of the three must set `PI_BIN`; the wrapper fails with a message
+  naming `PI_BIN` and `PATH` instead of losing the run to a bare
+  `fork/exec` error.
 - Artifacts are written after the child exits, once; a wrapper killed
   mid-run leaves nothing behind rather than partial invented state.
 
