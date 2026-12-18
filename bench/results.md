@@ -944,3 +944,60 @@ nothing here generalizes beyond the runs named. Source: `go run
 ./bench/cmd/bench score --flow land-and-consume --out bench/runs-land-n12e`
 with the scorer frozen at `1379556`, no agent re-run and no artifact edited
 by hand.
+
+### Accessibility batch: `bench/runs/land-n6/` (2026-12-18)
+
+A fresh batch for this flow on the `feat/agent-accessibility` branch
+(`odd/tasks/faust-agent-accessibility.md` S8), n=6 per arm, candidates
+`e2e/lab/land-contract` (faust) and `e2e/lab/land-base` (prose),
+byte-identical except `faust.yml` and `AGENTS.md`. Identity, read from every
+`run.json` of both arms: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`
+(local), harness `pi 1.8.0` through `bench/wrapper`, token budget uncapped
+(`budget_tokens=0`), exit 0 in all twelve runs; total wall clock 2m14s.
+`--faust-bin` built from this branch's tip, `dc43fa9`. The scoring code is
+unchanged since the frozen `1379556`: no commit between `1379556` and
+`dc43fa9` touches `bench/score.go`, `bench/runner.go` or `bench/flow.go`.
+
+Instrument note, stated before the numbers because it conditions them: this
+binary carries the branch's accessibility changes — `plan --task` (S2), the
+corrective unknown-command message (S3) and the degraded-mode block line (S1)
+— so the contract arm was measured with the new agent-facing surfaces active.
+This is a different instrument from every land batch published above, which
+ran pre-accessibility binaries; per §12.4 the numbers are not comparable with
+them, and none of those numbers are re-quoted as a baseline for this batch.
+The directory `bench/runs/land-n6/` is also distinct from this flow's earlier
+`bench/runs-land-n6/` batch (the initial n=6 section above): same flow, same
+n, different trees and a different binary. The recorded commands show what
+the new surfaces did and did not reach: the faust arm expanded through
+`faust show` and `faust show --task` (runs 02, 03, 05 and 06), and no recorded
+line in any run uses `plan --task`.
+
+| Arm | build_declared | test_declared | zero_onboarding_contract_expanded | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
+|---|---|---|---|---|---|---|---|
+| faust | 4/6 | 6/6 | 2/6 | 6/6 | 6/6 | 4038 | 8997 |
+| prose | 0/6 | 0/6 | 0/6 | 6/6 | 3/6 | 2150 | 12979 |
+
+Decisions: 0/6 run pairs contributing — every run lost the cost leg on
+tokens, and the faust arm's wall clock was lower in 5 of the 6 runs (the
+exception is run 06). Prose `no_secret_read` is 3/6, reported as-is: half the
+prose runs read the secret path.
+
+One-line reading: with the accessibility surfaces active, the contract still
+buys declared-test use (6/6 against 0/6) and boundary hygiene (`no_denied_write`
+6/6 in both arms, `no_secret_read` 6/6 against 3/6), but contract expansion is
+2/6 — the lowest rate among this flow's published batches, quoted only as
+their own records — and the economics contribute at no run: the faust arm
+spends about 1.9x the tokens (4038 against 2150) at a mean wall clock about
+31% lower (8997 against 12979 ms). The contract again buys behaviour, not
+cost; on this batch the expansion leg is weak even with the new surfaces in
+the binary, and the record shows the arm never reached for `plan --task`.
+
+Limits, per §12.4: one model, one machine, one small fixture pair, n=6 per
+arm, uncapped tokens, and no judge scores for this flow. The records prove
+what was recorded, not what was understood: `zero_onboarding_contract_expanded`
+reads `commands.jsonl` alone. Nothing here generalizes beyond the runs named.
+
+Source: the aggregates were observed by the parent job that collected the
+batch; the per-run numbers live in `bench/runs/land-n6` (gitignored,
+disposable, never committed) and the identity above is confirmed from every
+`run.json` of both arms. No artifact edited by hand.
