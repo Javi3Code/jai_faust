@@ -1347,10 +1347,10 @@ internal/pack/        language packs for init --pack: markers, build/test/lint c
 internal/schema/      the faust schema --json contract document: command tree, code registries
 ```
 
-Rules: `internal/manifest`, `internal/validate` and `internal/atomicfs` import no
-other internal package, so the data layer stays testable without a filesystem
-graph. `internal/cli` and `internal/mcpserver` may import `grant`; nothing
-imports `cli`.
+Rules: `internal/manifest` and `internal/atomicfs` import no other internal
+package, and `internal/validate` imports only `internal/manifest`, so the data
+layer stays testable without a filesystem graph. `internal/cli` and
+`internal/mcpserver` may import `grant`; nothing imports `cli`.
 
 ### 6.2 Dependencies
 
