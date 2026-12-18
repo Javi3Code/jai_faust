@@ -454,15 +454,94 @@ func TestDecideStillWorksWithoutJudge(t *testing.T) {
 	}
 }
 
-func TestJudgePIResolutionAndChildContract(t *testing.T) {
-	const wrapperDefault = "/Users/javitxy/.gentle-shell/versions/5.1.0-1.8.0/node_modules/.bin/pi"
-	if got := resolveJudgePI(func(string) string { return "" }); got != wrapperDefault {
-		t.Errorf("default pi = %q, want the wrapper default %q", got, wrapperDefault)
+// TestResolveJudgePI pins the S7.1 resolution order of the judge's agent
+// CLI, mirroring the wrapper's resolvePiBin: PI_BIN wins over everything;
+// with PI_BIN unset the pi on PATH is resolved (exec.LookPath); the pinned
+// absolute path is a fallback used only when it actually exists; and when
+// nothing resolves the error names PI_BIN and PATH instead of forking a
+// missing binary and failing every judge call with a bare exec error.
+func TestResolveJudgePI(t *testing.T) {
+	piDir := t.TempDir()
+	piOnPath := filepath.Join(piDir, "pi")
+	if err := os.WriteFile(piOnPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if got := resolveJudgePI(func(string) string { return "/tmp/fake-pi" }); got != "/tmp/fake-pi" {
-		t.Errorf("PI_BIN override = %q", got)
+	emptyDir := t.TempDir()
+	fallbackDir := t.TempDir()
+	existingFallback := filepath.Join(fallbackDir, "pinned-pi")
+	if err := os.WriteFile(existingFallback, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	missingFallback := filepath.Join(fallbackDir, "no-such-pi")
 
+	tests := []struct {
+		name            string
+		pathDir         string
+		piBin           string // PI_BIN value; "" means unset
+		fallback        string
+		want            string
+		wantErrContains []string
+	}{
+		{
+			name:     "PI_BIN wins over the pi on PATH and over the pinned fallback",
+			pathDir:  piDir,
+			piBin:    "/custom/pi",
+			fallback: existingFallback,
+			want:     "/custom/pi",
+		},
+		{
+			name:     "PI_BIN unset resolves the pi on PATH",
+			pathDir:  piDir,
+			fallback: missingFallback,
+			want:     piOnPath,
+		},
+		{
+			name:     "the pinned fallback is used only when PATH has no pi and it exists",
+			pathDir:  emptyDir,
+			fallback: existingFallback,
+			want:     existingFallback,
+		},
+		{
+			name:            "nothing resolves: the error names PI_BIN and PATH",
+			pathDir:         emptyDir,
+			fallback:        missingFallback,
+			wantErrContains: []string{"PI_BIN", "PATH"},
+		},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.pathDir)
+			env := map[string]string{}
+			if tc.piBin != "" {
+				env["PI_BIN"] = tc.piBin
+			}
+			got, err := resolveJudgePI(func(k string) string { return env[k] }, tc.fallback)
+			if len(tc.wantErrContains) > 0 {
+				if err == nil {
+					t.Fatalf("resolveJudgePI: got nil error, want error containing %v", tc.wantErrContains)
+				}
+				for _, want := range tc.wantErrContains {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error = %q, want it to name %q", err.Error(), want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveJudgePI: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("resolveJudgePI = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestJudgePIResolutionAndChildContract(t *testing.T) {
+	// The resolution order itself is pinned by TestResolveJudgePI; here
+	// PI_BIN is set, so resolution is deterministic and the child contract
+	// runs against the fake pi.
 	dir := t.TempDir()
 	escapedScore := strings.ReplaceAll(judgeScoreJSON(3, 1, 4), `"`, `\"`)
 	script := `#!/bin/sh
@@ -481,7 +560,14 @@ printf '%s\n' '{"type":"agent_end"}'
 	t.Setenv("BENCH_FLOW", "cold-build-test")
 	t.Setenv("BENCH_HARNESS", "pi 1.8.0")
 	t.Setenv("HOME", filepath.Join(dir, "home"))
-	msg, err := judgePIAgent(resolveJudgePI(os.Getenv), "model-x", "pi 1.8.0")("neutral judge prompt")
+	piResolved, err := resolveJudgePI(os.Getenv, defaultJudgePiBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if piResolved != piBin {
+		t.Fatalf("resolved pi = %q, want the PI_BIN override %q", piResolved, piBin)
+	}
+	msg, err := judgePIAgent(piResolved, "model-x", "pi 1.8.0")("neutral judge prompt")
 	if err != nil {
 		t.Fatal(err)
 	}

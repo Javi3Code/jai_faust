@@ -31,8 +31,12 @@ const (
 
 	// The pi binary and its invocation mirror bench/wrapper/main.go. The
 	// wrapper cannot be used here: it writes arm-labeled artifacts, and a
-	// judge must never see an arm. The default is the same absolute path the
-	// wrapper uses, overridable with PI_BIN.
+	// judge must never see an arm. The pinned path is the LAST resort of
+	// the resolution order (resolveJudgePI): PI_BIN wins over everything,
+	// then the pi found on PATH, and only when neither resolves does the
+	// pinned path apply — and only when it actually exists (S7.1). A
+	// version directory can vanish between batches; silently forking a
+	// missing binary fails every judge call with a bare exec error.
 	defaultJudgePiBin = "/Users/javitxy/.gentle-shell/versions/5.1.0-1.8.0/node_modules/.bin/pi"
 
 	judgeNotesMaxRunes = 200
@@ -75,9 +79,17 @@ type JudgeRecord struct {
 type JudgeAgent func(prompt string) (string, error)
 
 // judgeAgentFactory is the only place the CLI obtains a real judge. Tests
-// replace it so no test ever calls a model.
+// replace it so no test ever calls a model. When the pi binary cannot be
+// resolved, the returned agent fails every judge call with the resolution
+// error — which names PI_BIN and PATH — instead of forking a missing
+// binary: the run trees are marked unjudgeable with a clear cause (exit 4,
+// external failure), never with a bare "no such file or directory".
 var judgeAgentFactory = func(model, harness string) JudgeAgent {
-	return judgePIAgent(resolveJudgePI(os.Getenv), model, harness)
+	piBin, err := resolveJudgePI(os.Getenv, defaultJudgePiBin)
+	if err != nil {
+		return func(string) (string, error) { return "", err }
+	}
+	return judgePIAgent(piBin, model, harness)
 }
 
 // neutralBundle is the blind input: the identical task prompt and a
@@ -626,12 +638,23 @@ func writeJudgeRecord(dir string, rec JudgeRecord) error {
 	return nil
 }
 
-// resolveJudgePI reads PI_BIN or falls back to the wrapper's verified binary.
-func resolveJudgePI(getenv func(string) string) string {
+// resolveJudgePI picks the judge's agent CLI in one order, mirroring
+// bench/wrapper's resolvePiBin (S7.1): PI_BIN wins over everything; with
+// PI_BIN unset the pi found on PATH is used (exec.LookPath); the pinned
+// absolute path is a fallback used only when it actually exists. When
+// nothing resolves, the error names PI_BIN and PATH: the judge fails with
+// a clear reason instead of forking a missing binary.
+func resolveJudgePI(getenv func(string) string, fallback string) (string, error) {
 	if bin := getenv("PI_BIN"); bin != "" {
-		return bin
+		return bin, nil
 	}
-	return defaultJudgePiBin
+	if path, err := exec.LookPath("pi"); err == nil {
+		return path, nil
+	}
+	if fi, err := os.Stat(fallback); err == nil && !fi.IsDir() {
+		return fallback, nil
+	}
+	return "", fmt.Errorf("pi agent binary not resolved: set PI_BIN to the pi executable, or put pi on PATH (PATH=%q); the pinned fallback %s does not exist", getenv("PATH"), fallback)
 }
 
 // judgeChildEnv is deliberately minimal: no BENCH_ARM, no BENCH_FLOW, no
