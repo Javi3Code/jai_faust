@@ -58,12 +58,21 @@ import (
 const SkillsExtensionID = "io.modelcontextprotocol/skills"
 
 // NotGrantedError is returned when a declared MCP capability has no grant.
-// mcp --serve exits code 5.
+// mcp --serve exits code 5. Fingerprint and ChangedTools are the additive S3
+// surfaces: a changed declaration names the changed tool ids in the refusal,
+// derived from declared metadata only (never from contacting a server).
 type NotGrantedError struct {
-	ID string
+	ID           string
+	Fingerprint  string
+	ChangedTools []string
 }
 
-func (e *NotGrantedError) Error() string { return "capability not granted: " + e.ID }
+func (e *NotGrantedError) Error() string {
+	if len(e.ChangedTools) > 0 {
+		return "capability not granted: " + e.ID + " (changed tools: " + strings.Join(e.ChangedTools, ", ") + ")"
+	}
+	return "capability not granted: " + e.ID
+}
 
 // ExpiredError is returned when a declared MCP capability has a grant whose
 // expires_at is in the past: the entry exists, so the refusal names the expiry
@@ -87,23 +96,23 @@ func (e *ExpiredError) Error() string {
 
 // ListOutput is the data for mcp --list --json.
 type ListOutput struct {
-	ManifestPath   string           `json:"manifest_path"`
-	Capabilities   []ListCapability `json:"capabilities"`
-	GrantedCount   int              `json:"granted_count"`
-	Total          int              `json:"total"`
+	ManifestPath string           `json:"manifest_path"`
+	Capabilities []ListCapability `json:"capabilities"`
+	GrantedCount int              `json:"granted_count"`
+	Total        int              `json:"total"`
 }
 
 // ListCapability is one MCP capability's declared + granted state.
 // Status is additive (`granted` | `not_granted` | `expired`): it carries the
 // same expired distinction `grant --list` reports, so the two surfaces agree.
 type ListCapability struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Transport   string         `json:"transport"`
-	Fingerprint string         `json:"fingerprint"`
-	Granted     bool           `json:"granted"`
-	GrantedAt   string         `json:"granted_at,omitempty"`
-	Status      string         `json:"status"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Transport   string `json:"transport"`
+	Fingerprint string `json:"fingerprint"`
+	Granted     bool   `json:"granted"`
+	GrantedAt   string `json:"granted_at,omitempty"`
+	Status      string `json:"status"`
 }
 
 // ListResult holds the result of listing MCP capabilities.
@@ -318,7 +327,8 @@ func NewMCPServer(version string, store *grant.Store, repoRoot string, caps []su
 	}
 	for _, cap := range mcpCaps {
 		if !store.IsGranted(cap.Fingerprint) {
-			return nil, &NotGrantedError{ID: cap.ID}
+			changed := store.StaleToolChanges(repoRoot, cap.Type, cap.Name, cap.Fingerprint, cap.Doc)
+			return nil, &NotGrantedError{ID: cap.ID, Fingerprint: cap.Fingerprint, ChangedTools: changed}
 		}
 	}
 

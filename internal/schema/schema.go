@@ -298,6 +298,7 @@ func violationCodes() map[string]string {
 		"readiness_ambiguous":      "A service declares more than one readiness probe (§3.5): exactly one.",
 		"mcp_name_dup":             "Two MCP servers share a name (§3.5).",
 		"mcp_transport_fields":     "stdio without command, http without url, or url on a stdio entry (§3.5).",
+		"mcp_tool_name_dup":        "Two declared tool identity entries under the same tooling.mcp[] server share a name (S3): a tool is identified by <capability id>/<name>, so the name is unique within its server. Reported at decode time, exit 2.",
 		"deny_path_absolute":       "A deny_paths entry is absolute; boundary globs are repo-relative by construction (§3.5).",
 		"deny_path_escape":         "A deny_paths entry contains .. or resolves outside the repo root (§3.5).",
 		"unknown_class":            "boundaries.deny_classes holds an id outside the documented boundary class set (git_hooks, ci_workflows, lifecycle_scripts, shell_startup, agent_config): the class table lives in code and a manifest can use a class, never invent one; reported at decode time, so validate exits 2 (T5).",

@@ -8,6 +8,7 @@ package mcpserver
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Javi3Code/faust/internal/grant"
@@ -146,5 +147,44 @@ func TestNewListOutputStatuses(t *testing.T) {
 		if c.Granted != w.granted || c.Status != w.status {
 			t.Fatalf("%s: granted/status = %v/%q, want %v/%q", c.ID, c.Granted, c.Status, w.granted, w.status)
 		}
+	}
+}
+
+// TestNotGrantedRefusalNamesChangedTool pins S3.1/S3.3: when an MCP capability
+// has a stored grant whose declared tool digests differ from the current
+// capability document, the fail-closed refusal names the changed tool id (and
+// never spawns or contacts the server).
+func TestNotGrantedRefusalNamesChangedTool(t *testing.T) {
+	oldDoc := map[string]any{
+		"type": "mcp", "name": "demo", "transport": "stdio", "command": "echo",
+		"tools": []any{
+			map[string]any{"id": "mcp/demo/query", "digest": "sha256:old"},
+		},
+	}
+	newDoc := map[string]any{
+		"type": "mcp", "name": "demo", "transport": "stdio", "command": "echo",
+		"tools": []any{
+			map[string]any{"id": "mcp/demo/query", "digest": "sha256:new"},
+		},
+	}
+	oldFP := suite.Fingerprint(oldDoc)
+	newFP := suite.Fingerprint(newDoc)
+	st := grant.NewStore("grants.yml")
+	st.Add(oldFP, ".", "mcp", "demo", oldDoc, "demo", "", "")
+	cap := suite.Capability{ID: "mcp/demo", Type: "mcp", Name: "demo", Fingerprint: newFP, Doc: newDoc}
+
+	srv, err := NewMCPServer("test", st, ".", []suite.Capability{cap})
+	if srv != nil {
+		t.Fatal("a changed tool identity must not produce a server")
+	}
+	var notGranted *NotGrantedError
+	if !errors.As(err, &notGranted) {
+		t.Fatalf("error = %v (%T), want *NotGrantedError", err, err)
+	}
+	if notGranted.ID != "mcp/demo" {
+		t.Fatalf("NotGrantedError.ID = %q, want mcp/demo", notGranted.ID)
+	}
+	if !strings.Contains(err.Error(), "mcp/demo/query") {
+		t.Fatalf("refusal %q must name the changed tool id mcp/demo/query", err.Error())
 	}
 }

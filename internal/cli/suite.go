@@ -89,15 +89,15 @@ func loadSuite(f flags, cmdName string, stdout io.Writer) (*suiteContext, int) {
 // ---- suite plan -------------------------------------------------------------
 
 type suitePlanData struct {
-	ManifestPath string         `json:"manifest_path"`
-	LockPath     string         `json:"lock_path"`
-	LockExists   bool           `json:"lock_exists"`
-	Capabilities []suite.Diff   `json:"capabilities"`
-	Added        int            `json:"added"`
-	Changed      int            `json:"changed"`
-	Removed      int            `json:"removed"`
-	Unchanged    int            `json:"unchanged"`
-	Pending      bool           `json:"pending"`
+	ManifestPath string       `json:"manifest_path"`
+	LockPath     string       `json:"lock_path"`
+	LockExists   bool         `json:"lock_exists"`
+	Capabilities []suite.Diff `json:"capabilities"`
+	Added        int          `json:"added"`
+	Changed      int          `json:"changed"`
+	Removed      int          `json:"removed"`
+	Unchanged    int          `json:"unchanged"`
+	Pending      bool         `json:"pending"`
 }
 
 func runSuitePlan(f flags, prog string, stdout, stderr io.Writer) int {
@@ -145,15 +145,19 @@ func runSuitePlan(f flags, prog string, stdout, stderr io.Writer) int {
 // ---- suite check --------------------------------------------------------------
 
 type suiteCheckData struct {
-	ManifestPath string       `json:"manifest_path"`
-	LockPath     string       `json:"lock_path"`
-	LockExists   bool         `json:"lock_exists"`
-	UpToDate     bool         `json:"up_to_date"`
-	Checked      int          `json:"capabilities_checked"`
-	Added        int          `json:"added"`
-	Changed      int          `json:"changed"`
-	Removed      int          `json:"removed"`
-	Drift        []manifest.Issue `json:"drift,omitempty"`
+	ManifestPath string `json:"manifest_path"`
+	LockPath     string `json:"lock_path"`
+	LockExists   bool   `json:"lock_exists"`
+	UpToDate     bool   `json:"up_to_date"`
+	Checked      int    `json:"capabilities_checked"`
+	Added        int    `json:"added"`
+	Changed      int    `json:"changed"`
+	Removed      int    `json:"removed"`
+	// Capabilities is the additive S3 surface: the same sorted diff rows
+	// suite plan serves, carrying each MCP capability's per-tool digests
+	// (tools[]) and, on drift, the changed tool ids (tool_changes[]).
+	Capabilities []suite.Diff         `json:"capabilities,omitempty"`
+	Drift        []manifest.Issue     `json:"drift,omitempty"`
 	Verification *verificationSummary `json:"verification,omitempty"` // T40/S11: surfaces verification declarations (not executed, invariant 9)
 }
 
@@ -161,8 +165,8 @@ type suiteCheckData struct {
 // faust does NOT execute these checks — reads never execute (invariant 9).
 // Execution belongs to the consumer/harness.
 type verificationSummary struct {
-	Declared bool   `json:"declared"`
-	Checks   int    `json:"checks"` // count of declared check commands
+	Declared bool `json:"declared"`
+	Checks   int  `json:"checks"` // count of declared check commands
 }
 
 func runSuiteCheck(f flags, prog string, stdout, stderr io.Writer) int {
@@ -183,6 +187,7 @@ func runSuiteCheck(f flags, prog string, stdout, stderr io.Writer) int {
 		Added:        plan.Added,
 		Changed:      plan.Changed,
 		Removed:      plan.Removed,
+		Capabilities: plan.Capabilities,
 	}
 
 	if plan.Pending() {
@@ -246,7 +251,7 @@ func runSuiteCheck(f flags, prog string, stdout, stderr io.Writer) int {
 	// Grant check (--require-grants): verify all capabilities are granted.
 	// Missing grant → exit 5; drift (fingerprint mismatch) → exit 2 grant_drift.
 	if f.SuiteRequireGrants {
-		if code := checkGrantsForSuite(f, ctx, stdout); code != 0 {
+		if code := checkGrantsForSuite(f, ctx, plan, stdout); code != 0 {
 			return code
 		}
 	}
@@ -280,7 +285,7 @@ func suiteLockfileFailure(f flags, cmdName string, err error, stdout io.Writer) 
 			Schema: "faust/v1", Command: cmdName, OK: false,
 			Data: nil, Warnings: []string{},
 			Error: &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
-			Meta: Meta{ExitCode: 2},
+			Meta:  Meta{ExitCode: 2},
 			Next: []NextEntry{{
 				By: "user", Command: strPtr("faust suite lock"),
 				Description: "regenerate faust.lock from the current manifest",
@@ -345,7 +350,7 @@ func suiteWriteFailure(f flags, cmdName, path string, err error, stdout io.Write
 			Schema: "faust/v1", Command: cmdName, OK: false,
 			Data: nil, Warnings: []string{},
 			Error: &EnvelopeError{Code: "external_failure", Message: msg, Path: path, Retryable: false},
-			Meta: Meta{ExitCode: 4},
+			Meta:  Meta{ExitCode: 4},
 			Next: []NextEntry{{
 				By: "user", Command: nil,
 				Description: "fix the filesystem error, then re-run the command",
@@ -447,7 +452,7 @@ func suiteApplyRefusal(f flags, ctx *suiteContext, ae *suite.ApplyError, stdout 
 // An unusable grants file (mode other than 0600, unparseable content or
 // expires_at, unreadable path) is a hard config_invalid (exit 2) at load
 // (SPEC §5.1, v4 criterion 4): it is never collapsed into exit 5.
-func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
+func checkGrantsForSuite(f flags, ctx *suiteContext, plan *suite.Plan, stdout io.Writer) int {
 	caps := suite.Resolve(ctx.m, ctx.repoRoot)
 
 	store := grant.NewStore(grant.GrantsPath())
@@ -465,15 +470,25 @@ func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
 
 	// Check each capability: if fingerprint not granted, it's missing. An
 	// expired grant is not granted (T8/S7): it reports the named grant_expired
-	// refusal instead of being silently missing.
-	var missing []string
+	// refusal instead of being silently missing. S3: a missing grant whose
+	// declared MCP tool digests drifted names the changed tool ids by id.
+	type missingGrant struct {
+		id           string
+		fingerprint  string
+		changedTools []string
+	}
+	var missing []missingGrant
 	var expired []expiredGrantItem
 	for _, cap := range caps {
 		if !store.IsGranted(cap.Fingerprint) {
 			if store.State(cap.Fingerprint) == grant.GrantExpired {
 				expired = append(expired, expiredGrantItem{id: cap.ID, fingerprint: cap.Fingerprint, expiresAt: store.Expiry(cap.Fingerprint)})
 			} else {
-				missing = append(missing, cap.ID)
+				missing = append(missing, missingGrant{
+					id:           cap.ID,
+					fingerprint:  cap.Fingerprint,
+					changedTools: store.StaleToolChanges(ctx.repoRoot, cap.Type, cap.Name, cap.Fingerprint, cap.Doc),
+				})
 			}
 		}
 	}
@@ -483,21 +498,67 @@ func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
 	}
 
 	if len(missing) > 0 {
-		msg := fmt.Sprintf("ungranted capability(s): %s", strings.Join(missing, ", "))
+		parts := make([]string, 0, len(missing))
+		for _, m := range missing {
+			if len(m.changedTools) > 0 {
+				parts = append(parts, fmt.Sprintf("%s (changed tools: %s)", m.id, strings.Join(m.changedTools, ", ")))
+			} else {
+				parts = append(parts, m.id)
+			}
+		}
+		msg := fmt.Sprintf("ungranted capability(s): %s", strings.Join(parts, ", "))
 		// S28.1: ask-the-human entry — capability named, no runnable command;
 		// a refusal must not hand the agent a grant it was just refused.
 		next := make([]NextEntry, 0, len(missing))
-		for _, id := range missing {
-			next = append(next, NextEntry{By: "user", Command: nil,
-				Description: "a human has to grant " + id + " on this machine before `faust suite check --require-grants` can pass"})
+		for _, m := range missing {
+			desc := "a human has to grant " + m.id + " on this machine before `faust suite check --require-grants` can pass"
+			if len(m.changedTools) > 0 {
+				desc += " (changed tools: " + strings.Join(m.changedTools, ", ") + ")"
+			}
+			next = append(next, NextEntry{By: "user", Command: nil, Description: desc})
 		}
 		if f.JSON {
+			// S3 additive refusal details only when a declared tool digest
+			// drifted: a refusal with no tool change stays byte-identical to
+			// its pre-S3 shape.
+			hasChangedTools := false
+			for _, m := range missing {
+				if len(m.changedTools) > 0 {
+					hasChangedTools = true
+					break
+				}
+			}
+			var details map[string]any
+			if hasChangedTools {
+				details = map[string]any{}
+				if len(missing) == 1 {
+					details["fingerprint"] = missing[0].fingerprint
+					details["changed_tools"] = missing[0].changedTools
+				} else {
+					rows := make([]map[string]any, 0, len(missing))
+					for _, m := range missing {
+						row := map[string]any{"id": m.id, "fingerprint": m.fingerprint}
+						if len(m.changedTools) > 0 {
+							row["changed_tools"] = m.changedTools
+						}
+						rows = append(rows, row)
+					}
+					details["ungranted"] = rows
+				}
+			}
+			data := suiteCheckData{
+				ManifestPath: ctx.manifestPath,
+				LockPath:     ctx.lockPath,
+				UpToDate:     true,
+				Checked:      len(caps),
+				Capabilities: planCapabilities(plan),
+			}
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "suite check", OK: false,
-				Data: suiteCheckData{ManifestPath: ctx.manifestPath, LockPath: ctx.lockPath, UpToDate: true, Checked: len(caps)},
+				Data:     data,
 				Warnings: ctx.warnings,
 				Error: &EnvelopeError{
-					Code: "capability_not_granted", Message: msg, Retryable: false,
+					Code: "capability_not_granted", Message: msg, Retryable: false, Details: details,
 				},
 				Meta: Meta{ExitCode: 5},
 				Next: next,
@@ -509,4 +570,13 @@ func checkGrantsForSuite(f flags, ctx *suiteContext, stdout io.Writer) int {
 	}
 
 	return 0
+}
+
+// planCapabilities returns the plan diff rows when a plan is available, so a
+// grant refusal carries the same additive per-tool digests plan/check serve.
+func planCapabilities(plan *suite.Plan) []suite.Diff {
+	if plan == nil {
+		return nil
+	}
+	return plan.Capabilities
 }

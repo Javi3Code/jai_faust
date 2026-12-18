@@ -43,25 +43,25 @@ type Issue struct {
 // Manifest is the decoded faust.yml. Both directions of encode/decode use
 // these structs so key order and formatting stay stable.
 type Manifest struct {
-	Version      int                 `yaml:"version"`
-	Name         string              `yaml:"name"`
-	Short        string              `yaml:"short"`
-	Purpose      string              `yaml:"purpose"`
-	Path         string              `yaml:"path"`
-	Stack        []string            `yaml:"stack"`
-	Commands     map[string]*Command `yaml:"-"`
-	Services     []Service           `yaml:"services"`
-	Boundaries   *Boundaries         `yaml:"boundaries"`
-	Tooling      *Tooling            `yaml:"tooling"`
+	Version    int                 `yaml:"version"`
+	Name       string              `yaml:"name"`
+	Short      string              `yaml:"short"`
+	Purpose    string              `yaml:"purpose"`
+	Path       string              `yaml:"path"`
+	Stack      []string            `yaml:"stack"`
+	Commands   map[string]*Command `yaml:"-"`
+	Services   []Service           `yaml:"services"`
+	Boundaries *Boundaries         `yaml:"boundaries"`
+	Tooling    *Tooling            `yaml:"tooling"`
 	// Tools and Handoff are the additive T7 sections: declarative knowledge
 	// (the sanctioned tools, the work-unit reporting obligations). Optional
 	// and omitempty: a manifest without them decodes and encodes exactly as
 	// before. Tools is never executed and never path-resolved.
-	Tools        *Tools              `yaml:"tools,omitempty"`
-	Handoff      *Handoff            `yaml:"handoff,omitempty"`
-	Context      *Context            `yaml:"context"`
-	Setup        *Setup              `yaml:"setup,omitempty"`
-	Verification *Verification       `yaml:"verification,omitempty"`
+	Tools        *Tools        `yaml:"tools,omitempty"`
+	Handoff      *Handoff      `yaml:"handoff,omitempty"`
+	Context      *Context      `yaml:"context"`
+	Setup        *Setup        `yaml:"setup,omitempty"`
+	Verification *Verification `yaml:"verification,omitempty"`
 	// RegistrySignature is the optional T43/S11 integrity attestation: a
 	// top-level string "sha256:<64 lowercase hex>" over the canonical form of
 	// the manifest (RegistrySignatureDigest). Optional and additive: absent
@@ -196,6 +196,20 @@ type MCPServer struct {
 	Args      []string `yaml:"args,omitempty"`
 	URL       string   `yaml:"url,omitempty"`
 	EnvAllow  []string `yaml:"env_allow,omitempty"`
+	// Tools is the additive S3 declaration of tool identity under the mcp
+	// capability: names, descriptions and input schemas declared here are
+	// committed data, never fetched from a running server (invariant 9).
+	Tools []MCPTool `yaml:"tools,omitempty"`
+}
+
+// MCPTool is one optional tool declaration of an MCP server (S3). Its
+// canonical sha256 digest over name, description and input schema enters the
+// MCP capability fingerprint document; faust never contacts the server to
+// verify runtime tool drift.
+type MCPTool struct {
+	Name        string         `yaml:"name"`
+	Description string         `yaml:"description,omitempty"`
+	InputSchema map[string]any `yaml:"input_schema,omitempty"`
 }
 
 type Subagent struct {
@@ -215,8 +229,8 @@ type Model struct {
 }
 
 type Context struct {
-	Links []Link        `yaml:"links,omitempty"`
-	Docs  []string      `yaml:"docs,omitempty"`
+	Links []Link   `yaml:"links,omitempty"`
+	Docs  []string `yaml:"docs,omitempty"`
 	// Tasks is the additive T6 routing surface: each entry maps task triggers
 	// to the contract sections `faust show --task` must render for them, under
 	// a measured token budget. Optional: a context without tasks behaves
@@ -259,8 +273,8 @@ type rawManifest struct {
 	// entry form and the optional {pattern, why} object form (T1), which a
 	// plain struct decode cannot express; decodeBoundaries decodes it with
 	// the same strict unknown-field semantics as the rest of the document.
-	Boundaries   yaml.Node     `yaml:"boundaries"`
-	Tooling      *Tooling      `yaml:"tooling"`
+	Boundaries yaml.Node `yaml:"boundaries"`
+	Tooling    *Tooling  `yaml:"tooling"`
 	// Tools and Handoff mirror Manifest for the strict top-level decode.
 	Tools        *Tools        `yaml:"tools,omitempty"`
 	Handoff      *Handoff      `yaml:"handoff,omitempty"`
@@ -419,6 +433,9 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	}
 	if m.Handoff != nil {
 		issues = append(issues, validateHandoff(m.Handoff)...)
+	}
+	if m.Tooling != nil && len(m.Tooling.MCP) > 0 {
+		issues = append(issues, validateMCPTools(m.Tooling.MCP)...)
 	}
 
 	// ── registry_signature verification (T43/S11) ────────────────────────
@@ -949,24 +966,24 @@ func LoadRoots(configPath string) ([]string, error) {
 // (SPEC §4.3 init idempotency). Map keys are sorted by yaml.v3, struct fields
 // marshal in declaration order.
 type manifestOut struct {
-	Version      int                 `yaml:"version"`
-	Name         string              `yaml:"name"`
-	Short        string              `yaml:"short"`
-	Purpose      string              `yaml:"purpose"`
-	Path         string              `yaml:"path"`
-	Stack        []string            `yaml:"stack,omitempty"`
-	Commands     map[string]*Command `yaml:"commands,omitempty"`
-	Services     []Service           `yaml:"services,omitempty"`
-	Boundaries   *Boundaries         `yaml:"boundaries,omitempty"`
-	Tooling      *Tooling            `yaml:"tooling,omitempty"`
+	Version    int                 `yaml:"version"`
+	Name       string              `yaml:"name"`
+	Short      string              `yaml:"short"`
+	Purpose    string              `yaml:"purpose"`
+	Path       string              `yaml:"path"`
+	Stack      []string            `yaml:"stack,omitempty"`
+	Commands   map[string]*Command `yaml:"commands,omitempty"`
+	Services   []Service           `yaml:"services,omitempty"`
+	Boundaries *Boundaries         `yaml:"boundaries,omitempty"`
+	Tooling    *Tooling            `yaml:"tooling,omitempty"`
 	// Tools and Handoff are emitted after tooling and before context (the
 	// canonical T7 field order), omitempty: a manifest without them encodes
 	// byte-identically to what it encoded before (S3).
-	Tools        *Tools              `yaml:"tools,omitempty"`
-	Handoff      *Handoff            `yaml:"handoff,omitempty"`
-	Context      *Context            `yaml:"context,omitempty"`
-	Setup        *Setup              `yaml:"setup,omitempty"`
-	Verification *Verification       `yaml:"verification,omitempty"`
+	Tools        *Tools        `yaml:"tools,omitempty"`
+	Handoff      *Handoff      `yaml:"handoff,omitempty"`
+	Context      *Context      `yaml:"context,omitempty"`
+	Setup        *Setup        `yaml:"setup,omitempty"`
+	Verification *Verification `yaml:"verification,omitempty"`
 	// RegistrySignature is emitted last (after verification) so the canonical
 	// field order of SPEC §3.2 stays stable and the field is additive.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`

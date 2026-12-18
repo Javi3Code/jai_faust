@@ -38,7 +38,9 @@ type ErrGrantsParse struct {
 	err  error
 }
 
-func (e *ErrGrantsParse) Error() string { return fmt.Sprintf("cannot parse grants file %s: %v", e.path, e.err) }
+func (e *ErrGrantsParse) Error() string {
+	return fmt.Sprintf("cannot parse grants file %s: %v", e.path, e.err)
+}
 
 // Entry is one grant stored in grants.yml.
 // Keyed by fingerprint (map key); fields are the entry value.
@@ -48,15 +50,15 @@ func (e *ErrGrantsParse) Error() string { return fmt.Sprintf("cannot parse grant
 // GrantedBy names the human/actor that granted. Omitted from the file when
 // empty, so grant files without them behave byte-identically.
 type Entry struct {
-	GrantedAt      string          `yaml:"granted_at"`
-	ExpiresAt      string          `yaml:"expires_at,omitempty"`
-	GrantedBy      string          `yaml:"granted_by,omitempty"`
-	Status         string          `yaml:"status"`
-	Short          string          `yaml:"short"`
-	RepoRoot       string          `yaml:"repo_root"`
-	CapabilityType string          `yaml:"capability_type"`
-	CapabilityName string          `yaml:"capability_name"`
-	CapabilityDoc  map[string]any  `yaml:"capability_doc"`
+	GrantedAt      string         `yaml:"granted_at"`
+	ExpiresAt      string         `yaml:"expires_at,omitempty"`
+	GrantedBy      string         `yaml:"granted_by,omitempty"`
+	Status         string         `yaml:"status"`
+	Short          string         `yaml:"short"`
+	RepoRoot       string         `yaml:"repo_root"`
+	CapabilityType string         `yaml:"capability_type"`
+	CapabilityName string         `yaml:"capability_name"`
+	CapabilityDoc  map[string]any `yaml:"capability_doc"`
 }
 
 // Store holds the grants map (fingerprint -> entry).
@@ -126,8 +128,8 @@ func (s *Store) load() error {
 		return &ErrGrantsMode{s.path, info.Mode().Perm()}
 	}
 	var raw struct {
-		Version int                 `yaml:"version"`
-		Grants  map[string]*Entry  `yaml:"grants"`
+		Version int               `yaml:"version"`
+		Grants  map[string]*Entry `yaml:"grants"`
 	}
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return &ErrGrantsParse{s.path, err}
@@ -173,8 +175,8 @@ func (s *Store) Save() error {
 	}
 	return atomicfs.Write(s.path, data, 0o600, func(staged string) error {
 		raw := struct {
-			Version int                 `yaml:"version"`
-			Grants  map[string]*Entry  `yaml:"grants"`
+			Version int               `yaml:"version"`
+			Grants  map[string]*Entry `yaml:"grants"`
 		}{}
 		b, err := os.ReadFile(staged)
 		if err != nil {
@@ -309,6 +311,34 @@ func (s *Store) SetGrants(grants map[string]*Entry) {
 	s.grants = grants
 }
 
+// StaleToolChanges returns the sorted ids of declared MCP tools whose digest
+// differs between currentDoc and any stored grant entry for the same
+// capability type/name AND repository root carrying a different fingerprint.
+// The grants file is machine-wide, so matching by repoRoot is load-bearing:
+// it keeps a refusal from naming wrong tool ids or leaking tool names across
+// repositories. It is how a refusal names a changed tool by id without
+// contacting the server (S3, invariant 9).
+func (s *Store) StaleToolChanges(repoRoot, capType, capName, currentFP string, currentDoc map[string]any) []string {
+	seen := map[string]bool{}
+	var out []string
+	for fp, e := range s.grants {
+		if fp == currentFP || e.RepoRoot != repoRoot || e.CapabilityType != capType || e.CapabilityName != capName {
+			continue
+		}
+		if e.CapabilityDoc == nil {
+			continue
+		}
+		for _, id := range manifest.ChangedTools(e.CapabilityDoc, currentDoc) {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ResolveCapabilities resolves the manifest at repoRoot and returns a map of
 // capability id to capability. Exported for use by CLI grant checker.
 func ResolveCapabilities(repoRoot string) (string, map[string]suite.Capability, error) {
@@ -368,16 +398,16 @@ type ListResult struct {
 
 // ListEntry is one grant entry in --list output.
 type ListEntry struct {
-	Fingerprint    string          `json:"fingerprint"`
-	GrantedAt      string          `json:"granted_at"`
-	ExpiresAt      string          `json:"expires_at,omitempty"`
-	GrantedBy      string          `json:"granted_by,omitempty"`
-	Status         string          `json:"status"`
-	Short          string          `json:"short"`
-	RepoRoot       string          `json:"repo_root"`
-	CapabilityType string          `json:"capability_type"`
-	CapabilityName string          `json:"capability_name"`
-	CapabilityDoc  map[string]any  `json:"capability_doc"`
+	Fingerprint    string         `json:"fingerprint"`
+	GrantedAt      string         `json:"granted_at"`
+	ExpiresAt      string         `json:"expires_at,omitempty"`
+	GrantedBy      string         `json:"granted_by,omitempty"`
+	Status         string         `json:"status"`
+	Short          string         `json:"short"`
+	RepoRoot       string         `json:"repo_root"`
+	CapabilityType string         `json:"capability_type"`
+	CapabilityName string         `json:"capability_name"`
+	CapabilityDoc  map[string]any `json:"capability_doc"`
 }
 
 // List returns all grants with live-computed status.

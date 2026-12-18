@@ -120,7 +120,7 @@ written only by an explicit human-run command.
 | `commands` | map | no | Build/test/lint/run drivers. Keys restricted to `build`, `test`, `lint`, `run`, plus `x-*`. Value: string (shorthand for `{cmd: <string>}`) or object (3.3). |
 | `services` | []object | no | Long-running processes the project depends on. See 3.3. |
 | `boundaries` | object | no | `deny_paths` (repo-relative globs), `deny_commands` (command-token prefixes), `deny_classes` (documented boundary class ids, T5) and `protected_paths` (protected/generated paths, T5). Each `deny_paths`/`deny_commands`/`protected_paths` entry is a bare string (the pattern) or an object `{pattern, why}`: `why` is optional pure documentation — rendered by `faust show` and carried in guard verdict reasons, never changing matching. Judged by `faust guard` (advisory; see below), including the `--stage pre-tool` lexical gate that judges both sides for one command line, and by `faust diff check`, which judges the working-tree diff against `deny_paths`, `deny_classes` and `protected_paths` plus lifecycle script keys (3.2). |
-| `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `permissions`, `model`. See 3.3. |
+| `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `permissions`, `model`. See 3.3. Each `tooling.mcp[]` entry may declare optional `tools` identity metadata (`{name, description?, input_schema?}`), hashed into per-tool digests inside the MCP capability fingerprint (S3). |
 | `tools` | object | no | Declarative tools allowlist (T7): `allowed` ([]object `{name, why?, cost?, when?}`) and `denied` ([]string). Names the sanctioned tools for this repo so an agent does not guess from training data or carry a full tool manifest in its window. Never executed, never resolved to a binary path. See 3.3. |
 | `handoff` | object | no | Handoff obligations (T7): `must_report` ([]string over `changed_files`, `proof`, `assumptions`, `open_loops`) declaring what a work unit must report at its end. Rendered declaratively; see 3.3. |
 | `context` | object | no | `links` ([]object `{title, url}`) and `docs` ([]string, repo-relative paths) that an agent should read first, plus optional `tasks` route declarations (3.3) that `faust show --task` renders per task. |
@@ -440,7 +440,7 @@ commands return status 0 without performing the requested action).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `mcp` | []object `{name, transport, command, args, url, env_allow}` | MCP servers this project wants. `transport`: `stdio` (requires `command`, optional `args`) or `http` (requires `url`). `env_allow` is an explicit list of variable names passed through; unlisted variables are not passed. |
+| `mcp` | []object `{name, transport, command, args, url, env_allow, tools?}` | MCP servers this project wants. `transport`: `stdio` (requires `command`, optional `args`) or `http` (requires `url`). `env_allow` is an explicit list of variable names passed through; unlisted variables are not passed. Optional `tools` is the additive S3 declaration of tool identity metadata: objects `{name, description?, input_schema?}` with `name` required and unique within the server (`missing_field` / `mcp_tool_name_dup`, fail-closed at decode). Each declared tool gets the stable id `mcp/<server>/<tool>` and the canonical digest `sha256:` over the JSON object `{name, description, input_schema}` (absent and empty `input_schema` both normalize to `{}`); the canonical MCP capability fingerprint document always carries the sorted digest list `tools: [{id, digest}]` (empty when none are declared; the plan/check JSON display omits `tools[]` when zero tools are declared). It is committed metadata only: faust never contacts or launches the server to fetch tool identity, so runtime server-side tool drift is NOT detected (invariant 9). |
 | `skills` | []string | Repo-relative paths to skill documents. Must exist, must be regular files, must not resolve outside the repo. |
 | `subagents` | []object `{name, path, description}` | Repo-relative agent definitions. Same containment rules as `skills`. |
 | `permissions.allow` | []string | Declared tool/permission grants the project wants. |
@@ -634,6 +634,7 @@ after decoding, and each is reported with a stable error code:
 | `readiness_missing` | A service sets none of them. |
 | `mcp_name_dup` | Two MCP servers share a `name`. |
 | `mcp_transport_fields` | `stdio` without `command`, or `http` without `url`, or `url` on a `stdio` entry. |
+| `mcp_tool_name_dup` | Two declared `tooling.mcp[].tools[]` entries under the same server share a `name` (S3): the tool id is `<capability id>/<name>`, so the name is unique within its server. Reported at decode time, exit 2. |
 | `containment_violation` | A `skills`/`subagents`/`context.docs` path is absolute, is a symlink resolving outside the repo, or does not exist. |
 | `unknown_field` | Strict decode rejects unknown keys at every level. A typo must not silently drop a boundary. A manifest failure carrying this code also carries an additive schema-skew hint (`error.hint` in JSON, a `hint:` line in text): the manifest may declare fields this binary does not know because this binary may be older than the manifest, and the hint names `faust schema --json` — which serves the `contract_generation` this binary computes — as the check (S1). The code name, the exit 2 and genuine syntax/type errors (`decode_error`, hint-free) are unchanged. |
 | `unknown_section` | A `context.tasks` `sections` entry is not a declared contract section (`commands`, `commands.<key>`, `services`, `boundaries`, `tooling`, `tools`, `context`, `environment`). Reported at decode time, so every manifest reader exits 2 (T6). |
@@ -939,11 +940,11 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust guard` | read | `--stage pre-commit\|pre-push\|pre-tool`, `--stdin`, `--paths`, `--hook <git\|ci>`, `--suite [path]`, `--json` | Read-only and deterministic: same input, same verdict. `--hook git|ci` is a read-only generator: `git` emits a POSIX sh pre-commit hook, `ci` a CI pre-job fragment; in text mode the script is the entire stdout, `--json` wraps it in the envelope (`data.hook`, `data.kind`, `data.body`). `--stage pre-tool` reads ONE command line from stdin and judges both sides of `boundaries` in one deterministic verdict: `deny_commands` by the token-prefix rule and `deny_paths` against the lexical path tokens the line names (3.2); `--json` carries `data.decision` allow\|deny, `data.stage: "pre-tool"`, violations naming the exact manifest boundary field plus the additive `rule`/`reason` explainability pair (3.2), and `data.limits` declaring the lexical limits (not a sandbox, not a shell parser; constructs faust cannot judge lexically are refused fail-closed with a named `unjudgeable_*` rule, 3.2); the advisory `--stdin`/`--paths` modes (and the `--stage pre-commit`/`pre-push` shorthands) carry the same pair on every `error.violations[]` row; exit 5 on deny, 0 on allow — no new exit code — and text is one tight line per violation carrying rule, pattern, input and reason; the verdict is a function of the repository's own manifest AND a code-hardcoded always-blocked tier that no manifest, grant or flag lifts (a tier command denies with rule `always_blocked` before the boundaries are consulted, 3.2; `--manifest` naming a different manifest than the one discovered from the working directory is exit 1 usage; unreadable input fails closed with decision deny, exit 5, `guard_unreadable_input`); idempotent: two invocations with the same input are byte-identical, execute nothing, and write nothing; no `--force` and no flag-based escape; faust never wraps or kills the process, the harness decides. `--suite [path]` runs a committed guard policy suite (3.7) against the current manifest and the code tier: exit 0 when every case holds, exit 4 when any case disagrees with its expectation (a failing check, not a config error — `error.code` `guard_suite_mismatch` names the count), exit 2 for a malformed suite (3.7, `config_invalid`) or an invalid manifest, exit 3 when the suite or the manifest is not found; default suite `faust-guard-suite.json` at the repo root; `--suite`'s optional path is the next token unless it is a flag; `--suite` conflicts with `--stdin`/`--paths`/`--stage`/`--hook` (exit 1, usage); read-only — it judges with the guard's own checks and never executes any judged line; deterministic. Exit 0 ok, 1 usage (unknown kind, pre-tool input-flag conflict, a pre-tool `--manifest` that is not the discovered manifest, or a `--suite` input-mode conflict), 2 config_invalid, 3 not_found. `--suite --json` carries the additive `data.contract_generation` key as the last key of data — the contract-generation identifier `schema --json` serves for the same binary (computed, never hand-maintained); the data-null failure envelopes are byte-identical without it. The guard verdict object carries the additive `data.provenance` key last (`declared`) on every `--stage pre-tool` verdict (allow, deny and the fail-closed unreadable refusal) and on the advisory success verdict, and every `data.cases[]` row of `guard --suite --json` carries `provenance` last (`declared`); the advisory deny envelope keeps `data: null` and its `error.violations[]` rows unchanged, additive-only. Nothing claims the reserved `inferred` class (4.6). |
 | `faust diff check [path]` | read | `--json` | Read-only and deterministic: reads the working-tree diff — tracked modifications (`git diff --name-only`) plus untracked paths (`git ls-files --others --exclude-standard`), shelling out to git only and never executing repository code — and reports every changed path that falls in `deny_paths`, in a `deny_classes` class (expanded to its documented globs; `git_hooks` additionally resolves a configured `core.hooksPath`), in `protected_paths` (protected/generated paths), or that introduces or modifies a lifecycle script key (`preinstall`, `install`, `postinstall`, `prepare`, `prepublish`) in a changed `package.json`/`deno.json` read statically against HEAD (3.2). Every violation carries the rule/reason pair and the exact manifest field; `--json` is one faust/v1 envelope (`data.changed`, `data.hooks_path`, `data.violations`; error code `diff_violations`). Exit 0 clean, 1 usage, 2 invalid manifest, 3 not found (not a git repository), 5 when blocked paths are found — no new exit code. Idempotent: two invocations against the same tree are byte-identical and write nothing. |
 | `faust receipt verify [path]` | read | `--json` | Read-only. Validates a committed work-unit receipt — the JSON document an agent fills at the end of a work unit and commits — against the receipt contract: strict JSON (unknown fields are errors), `schema: faust/receipt/v1`, required `schema`/`task`/`proof`, `proof[]` entries `{command, status: passed\|failed\|skipped, note?}` (the JSON Schema is served by `faust schema --json` as `receipt_schema`). It then cross-checks what the manifest can: every `proof` entry whose `command` is a key of `commands` in `faust.yml` must record `passed` — a failed or skipped declared proof is exit 2 with a structured reason (`proof_not_passed`, naming the command). It NEVER executes anything recorded in the receipt: the recorded results are validated, not re-run (invariant 9). Default path `faust-receipt.json` at the repository root; `path` overrides (a directory argument names the repository). Exit 0 verified, 1 usage, 2 invalid receipt or config, 3 not found (receipt or `faust.yml` missing). Idempotent: two invocations are byte-identical and write nothing. Each `data.proof[]` row carries the additive `provenance` key last, always `declared` — a recorded proof entry is validated, never re-executed, so it is never `observed` and never the reserved `inferred` class (4.6). |
-| `faust suite plan` | read | `--json`, `--lock <path>` | Deterministic diff of declared vs granted vs locked capabilities. |
+| `faust suite plan` | read | `--json`, `--lock <path>` | Deterministic diff of declared vs granted vs locked capabilities. Additive S3 surface: the canonical MCP capability fingerprint document always carries the sorted `tools` list (empty when none are declared), while the `suite plan`/`suite check` JSON display exposes `tools[]` (`{id, digest}` in sorted id order) only when the capability declares at least one tool (the key is omitted for zero tools); on a changed capability whose tool digests differ, `tool_changes[]` names the changed tool ids and `fields[]` also names `tools[<tool id>]`. Read-only: it never contacts or launches the MCP server. |
 | `faust suite apply` | write | `--yes`, `--json`, `--dry-run` | Applying an already-applied plan writes nothing (`changed:false`, exit 0). |
-| `faust suite check` | read | `--json`, `--lock <path>` | Read-only; exit 2 on lock drift, 5 on a missing grant. |
+| `faust suite check` | read | `--json`, `--lock <path>`, `--require-grants` | Read-only; exit 2 on lock drift, 5 on a missing grant. Additive S3 surface: `data.capabilities[]` carries the same diff rows as `suite plan` (including per-tool `tools[]` digests when declared and `tool_changes[]`; the display omits `tools` when zero tools are declared, while the canonical fingerprint document always carries the list); a lock-drift violation message names the changed tool id (`tools[<tool id>]`); an exit-5 grant refusal names changed declared tool ids in `error.message`, `error.details.changed_tools[]` (or `error.details.ungranted[].changed_tools[]` for several missing capabilities) and the human ask `next[]`, matching grants by repository root so another repo's tool ids are never named. It never auto-grants, never widens a grant, never rewrites `grants.yml`, and never contacts or launches the MCP server. |
 | `faust suite lock` | write | `--update`, `--json`, `--dry-run` | Lockfile is sorted and timestamp-free: regenerating from unchanged inputs is byte-identical. |
-| `faust grant` | write (machine) | `--list`, `--add [--confirm]`, `--allow <cap> [--expires-in <dur>] [--from-proposal]`, `--revoke <cap>`, `--all`, `--propose <cap> [--requested-by <actor>] [--context <text>]`, `--pending`, `--granted-by <actor>`, `--json`, `--dry-run` | Granting an already-granted capability is a no-op; revoking an absent grant exits 3 with no write. `--propose` is the agent's ask: it writes a pending proposal in the state dir and grants nothing (5.5); `--pending` lists them (read); `--allow --from-proposal` is the owner's disposition: it consumes the proposal into `grants.yml`. `--expires-in` stamps `expires_at`; an expired grant exits 5 `grant_expired` at every consumption point (5.1, 5.5). |
+| `faust grant` | write (machine) | `--list`, `--add [--confirm]`, `--allow <cap> [--expires-in <dur>] [--from-proposal]`, `--revoke <cap>`, `--all`, `--propose <cap> [--requested-by <actor>] [--context <text>]`, `--pending`, `--granted-by <actor>`, `--json`, `--dry-run` | Granting an already-granted capability is a no-op; revoking an absent grant exits 3 with no write. `--propose` is the agent's ask: it writes a pending proposal in the state dir and grants nothing (5.5); `--pending` lists them (read); `--allow --from-proposal` is the owner's disposition: it consumes the proposal into `grants.yml`. `--expires-in` stamps `expires_at`; an expired grant exits 5 `grant_expired` at every consumption point (5.1, 5.5). A changed declared MCP tool digest changes the MCP capability fingerprint, so existing grants are stale by design and exit 5 until the owner re-grants; a refusal names the changed tool ids by id, never auto-grants and never widens a grant (S3). |
 | `faust mcp` | read / serve | `--list`, `--serve`, `--json` | `--list` is read-only; `--serve` is a long-lived stdio server that mutates nothing. When at least one `skills` capability is granted, the server declares the MCP Skills extension `io.modelcontextprotocol/skills`, serves `skills/list` (granted only: `uri` `skill://<repo-relative path>`, `name` from the document's YAML frontmatter with the path-derived name as fallback, additive `description` when the frontmatter carries one, malformed frontmatter an MCP error naming the skill, `size`, `sha256` = the capability's content digest) and `skills/get` (granted only; the content is read at get and verified against the granted digest — drift, revocation, expiry or an unknown `uri` is an MCP error naming the skill, withholding the content and reading nothing), and registers one MCP resource per granted skill (`skill://<repo-relative path>`, name, size, `text/markdown`; registration stats only, never reads) whose `resources/read` applies the same digest verification; with no granted skill no extension is declared, no skills method registered and no resource registered; `mcp/*` tool behaviour and every exit code are unchanged (see the skills paragraph below 4.3). |
 
 Every command that reads has `--json`. Every command that writes accepts
@@ -1202,7 +1203,13 @@ documented replay, and reads stay read-only (invariant 9).
 
 A grant entry is keyed by `short` plus repo root plus capability `sha256` of the
 canonical capability document (name, transport, command, args, url, `env_allow`,
-allow/deny tokens, skill content hash; for the declared check set `checks/declared`,
+allow/deny tokens, skill content hash; for an MCP capability also the
+canonical document's always-present sorted per-tool digest list
+`tools: [{id, digest}]` (the plan/check JSON display omits `tools` when zero
+tools are declared), where each
+`digest` is the canonical `sha256:` over the declared tool `name`,
+`description` and `input_schema` and the `id` is `<capability id>/<tool name>`
+(for example `mcp/postgres/query`); for the declared check set `checks/declared`,
 each check's name, command, `cwd`, `env`, `timeout_s`, `max_output_bytes` and
 `stdin_mode`; for the setup validation set `setup/validation`, each command in
 declaration order with the repo-root cwd in declared form). `cwd` and `env` are the **declared** forms, never the strings
@@ -1210,6 +1217,21 @@ declaration order with the repo-root cwd in declared form). `cwd` and `env` are 
 `faust.lock` and must be identical in every clone, while what the child actually
 runs with is the resolved form. Nothing else identifies a capability: not
 the file path, not the entry order.
+
+**MCP tool identity is declared metadata, not a server probe (S3).** The
+per-tool digests come only from the committed `faust.yml` declaration
+(`tooling.mcp[].tools[]`) or a committed repo file; reading, planning, checking
+and refusing never contact, spawn or open a socket to the MCP server (invariant
+9). The fingerprint therefore detects drift in what the repository *declares*
+(tool name, description, input schema) and fails closed when that declaration
+changes. It honestly does **not** detect runtime server-side drift: a running
+server whose tool list, description or schema changes without the declaration
+changing produces the same fingerprint. Runtime probing would violate invariant
+9 and is not claimed. Because the fingerprint input now always includes the
+`tools` list (empty when no tools are declared), **every existing MCP grant
+becomes stale by design**: it fails closed with exit 5 until the owner grants the
+new fingerprint. Nothing auto-grants, nothing widens a grant, and no manifest
+path can influence the location of `grants.yml`.
 
 The declared check set is a capability with no manifest field of its own: it is
 derived from `verification.checks[]` and `commands.*` as they already are, and it
@@ -1314,6 +1336,7 @@ Three artifacts can disagree, and each disagreement has one verdict:
 | Manifest `short` changed under an existing grant | Grants marked stale; `validate` reports `short_changed`. |
 | Skill or subagent file content changed | New content hash, therefore a new fingerprint, therefore the old grant does not match. |
 | Any byte of a declared check changed (`cmd`, `cwd`, `env`, `timeout_s`, `max_output_bytes`, `stdin_mode`) | New `checks/declared` fingerprint: `baseline`/`delta` exit 5 with nothing executed, and `suite check` reports `lock_drift` until the lockfile is regenerated. |
+| A declared MCP tool's `name`, `description` or `input_schema` changed (S3) | New per-tool digest and new MCP capability fingerprint: `suite plan`/`suite check` report `tools[<tool id>]` in `fields[]` and name the tool id in `tool_changes[]`; `suite check --require-grants` and `mcp --serve` exit 5 naming the changed tool id, and the old grant is stale until the human re-grants. Changing only one tool description changes only that tool's digest. Runtime server-side tool drift is NOT detected because faust never probes the server. |
 
 Drift is never auto-resolved. `faust` reports, and the human re-grants.
 
@@ -1325,6 +1348,17 @@ fingerprints — nothing is retargeted (invariant 12) — and `--json` only gain
 that row. Until the author runs `faust suite lock` once, `suite check` exits 2
 with `lock_drift: checks/declared is declared but not locked`, which is the
 same verdict any newly declared capability already produces.
+
+**S3 upgrade step: existing MCP grants become stale by design.** Adding the
+per-tool digest list to the MCP capability document changes the fingerprint
+input for every `mcp/<name>` capability (the canonical document's list is
+always present, empty when the manifest declares no tools; the plan/check JSON
+display omits `tools` when zero tools are declared). Existing MCP grants
+therefore fail closed with
+exit 5 until the owner re-grants the new fingerprint with `faust grant --allow
+mcp/<name>`; no migration, auto-grant or widening exists. After `faust suite
+lock`, a refusal names the changed declared tool ids by id. This is deliberate:
+a changed fingerprint input must never keep working silently.
 
 ### 5.4 The grant flow end to end
 
@@ -1688,17 +1722,25 @@ re-litigated:
   requires state, so an ephemeral spawn-and-exit gateway cannot aggregate.
   Faust stays the fingerprint-and-spawn boundary; aggregation is delegated to
   external gateways (invariant 11; competitor READMEs/docs).
-- Tool-level fingerprints (sha256 of tool name+description+schema, in
-  addition to the binary/document hash) — deferred (known risk): the current
-  full-document fingerprint + fail-closed drift covers supply-chain
-  (malicious server) and trust-on-first-use, and only partially rug-pull. It
-  does not cover tool poisoning via descriptions, tool shadowing, preference
-  manipulation, confused deputy, indirect prompt injection, STDIO/command
-  injection, RCE via server flaws, sandbox escape, or identity impersonation
-  (arXiv 2508.12538 MCPLib; arXiv 2608.17275 Web3 survey; arXiv 2509.06572
-  MCP-UPD; arXiv 2510.16558 DSN 2026; CVE-2025-54136; CVE-2025-54135;
-  CVE-2025-6514; CVE-2025-68143/68144; CVE-2025-53109/53110). A v4-adjacent
-  SPEC revision candidate, not a v1 change.
+- Tool-level fingerprints — **adopted in S3** (FORMAL SPEC revision; the former
+  deferred item is closed as adopted, not re-litigated). The MCP capability
+  fingerprint document now carries a canonical per-tool digest list
+  (`tools: [{id, digest}]`, id `<capability id>/<tool>`, digest sha256 over the
+  declared tool name, description and input schema), exposed additively in
+  `suite plan --json`, `suite check --json` and grant refusals so a changed
+  declared tool is named by id and every existing MCP grant becomes stale by
+  design (exit 5, fail closed). **Honest limit:** tool identity is derived only
+  from committed manifest metadata, never from contacting or launching the
+  server (invariant 9), so runtime server-side drift is NOT detected — a server
+  that changes its tools without the declaration changing keeps the same
+  fingerprint. The adopted slice therefore covers declared-metadata drift and
+  rug-pull visible in the committed declaration, not runtime tool poisoning,
+  tool shadowing, preference manipulation, confused deputy, indirect prompt
+  injection, STDIO/command injection, RCE via server flaws, sandbox escape, or
+  identity impersonation (arXiv 2508.12538 MCPLib; arXiv 2608.17275 Web3
+  survey; arXiv 2509.06572 MCP-UPD; arXiv 2510.16558 DSN 2026;
+  CVE-2025-54136; CVE-2025-54135; CVE-2025-6514; CVE-2025-68143/68144;
+  CVE-2025-53109/53110).
 - Sandboxing / execution isolation inside faust — rejected: cost L, belongs
   to the host/harness.
 - `faust detect` auto-inference of boundaries — deferred: no precedent of

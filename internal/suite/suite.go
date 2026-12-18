@@ -39,11 +39,11 @@ const FileName = "faust.lock"
 
 // Capability is one declared capability with its resolved identity.
 type Capability struct {
-	ID          string           `json:"id"`
-	Type        string           `json:"type"`
-	Name        string           `json:"name"`
-	Fingerprint string           `json:"fingerprint"`
-	Doc         map[string]any   `json:"doc"`
+	ID          string         `json:"id"`
+	Type        string         `json:"type"`
+	Name        string         `json:"name"`
+	Fingerprint string         `json:"fingerprint"`
+	Doc         map[string]any `json:"doc"`
 }
 
 // Fingerprint hashes the canonical document: sha256 over the JSON encoding
@@ -99,15 +99,19 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 				doc["url"] = srv.URL
 			}
 			doc["env_allow"] = srv.EnvAllow
+			// S3: the canonical per-tool digest list always rides in the MCP
+			// capability document (empty when none are declared). The input set
+			// changed by design, so pre-S3 MCP grants are stale and fail closed.
+			doc["tools"] = manifest.ToolIdentities(srv.Name, srv.Tools)
 			add("mcp/"+srv.Name, "mcp", srv.Name, doc)
 		}
 
 		// skills/<path>: fingerprint covers the file content (§5.1, §5.3).
 		for _, sk := range t.Skills {
 			add("skills/"+sk, "skills", sk, map[string]any{
-				"type":          "skills",
-				"path":          sk,
-				"content_hash":  contentHash(repoRoot, sk),
+				"type":         "skills",
+				"path":         sk,
+				"content_hash": contentHash(repoRoot, sk),
 			})
 		}
 
@@ -365,28 +369,33 @@ const (
 )
 
 // Diff is one entry of the plan: the capability id, its state, and (for
-// changed) the document fields that differ.
+// changed) the document fields that differ. Tools and ToolChanges are the
+// additive S3 surfaces: Tools carries the capability document's canonical
+// per-tool digest list (present for MCP capabilities that declare tools), and
+// ToolChanges names by id every tool whose digest differs from the locked entry.
 type Diff struct {
-	ID          string   `json:"id"`
-	Type        string   `json:"type"`
-	Name        string   `json:"name"`
-	State       State    `json:"state"`
-	Fingerprint string   `json:"fingerprint"`
-	Fields      []string `json:"fields,omitempty"` // changed doc fields (§5.3)
+	ID          string                  `json:"id"`
+	Type        string                  `json:"type"`
+	Name        string                  `json:"name"`
+	State       State                   `json:"state"`
+	Fingerprint string                  `json:"fingerprint"`
+	Fields      []string                `json:"fields,omitempty"`       // changed doc fields (§5.3)
+	Tools       []manifest.ToolIdentity `json:"tools,omitempty"`        // S3: per-tool digests
+	ToolChanges []string                `json:"tool_changes,omitempty"` // S3: changed tool ids
 }
 
 // Plan is the full diff result. Capabilities is sorted by id; the whole
 // document is a pure function of (manifest, lockfile) with no map iteration
 // leaking (v3 criterion 5).
 type Plan struct {
-	ManifestPath string  `json:"manifest_path"`
-	LockPath     string  `json:"lock_path"`
-	HasLock      bool    `json:"lock_exists"`
-	Capabilities []Diff  `json:"capabilities"`
-	Added        int     `json:"added"`
-	Changed      int     `json:"changed"`
-	Removed      int     `json:"removed"`
-	Unchanged    int     `json:"unchanged"`
+	ManifestPath string `json:"manifest_path"`
+	LockPath     string `json:"lock_path"`
+	HasLock      bool   `json:"lock_exists"`
+	Capabilities []Diff `json:"capabilities"`
+	Added        int    `json:"added"`
+	Changed      int    `json:"changed"`
+	Removed      int    `json:"removed"`
+	Unchanged    int    `json:"unchanged"`
 }
 
 // Pending is true when the plan has anything to act on: on an untouched repo
@@ -415,6 +424,7 @@ func Compute(m *manifest.Manifest, repoRoot, manifestPath, lockPath string) (*Pl
 				p.Capabilities = append(p.Capabilities, Diff{
 					ID: c.ID, Type: c.Type, Name: c.Name,
 					State: StateAdded, Fingerprint: c.Fingerprint,
+					Tools: manifest.ToolsFromDoc(c.Doc),
 				})
 				p.Added++
 			}
@@ -436,19 +446,27 @@ func Compute(m *manifest.Manifest, repoRoot, manifestPath, lockPath string) (*Pl
 			p.Capabilities = append(p.Capabilities, Diff{
 				ID: c.ID, Type: c.Type, Name: c.Name,
 				State: StateAdded, Fingerprint: c.Fingerprint,
+				Tools: manifest.ToolsFromDoc(c.Doc),
 			})
 			p.Added++
 		case e.Fingerprint != c.Fingerprint:
 			fields := diffFields(e.Doc, c.Doc)
+			changes := manifest.ChangedTools(e.Doc, c.Doc)
+			for _, id := range changes {
+				fields = append(fields, "tools["+id+"]")
+			}
+			sort.Strings(fields)
 			p.Capabilities = append(p.Capabilities, Diff{
 				ID: c.ID, Type: c.Type, Name: c.Name,
 				State: StateChanged, Fingerprint: c.Fingerprint, Fields: fields,
+				Tools: manifest.ToolsFromDoc(c.Doc), ToolChanges: changes,
 			})
 			p.Changed++
 		default:
 			p.Capabilities = append(p.Capabilities, Diff{
 				ID: c.ID, Type: c.Type, Name: c.Name,
 				State: StateUnchanged, Fingerprint: c.Fingerprint,
+				Tools: manifest.ToolsFromDoc(c.Doc),
 			})
 			p.Unchanged++
 		}
@@ -460,6 +478,7 @@ func Compute(m *manifest.Manifest, repoRoot, manifestPath, lockPath string) (*Pl
 			p.Capabilities = append(p.Capabilities, Diff{
 				ID: e.ID, Type: e.Type, Name: e.Name,
 				State: StateRemoved, Fingerprint: e.Fingerprint,
+				Tools: manifest.ToolsFromDoc(e.Doc),
 			})
 			p.Removed++
 		}
@@ -499,8 +518,8 @@ func jsonEqual(a, b any) bool {
 // LockResult reports what `suite lock` did.
 type LockResult struct {
 	LockPath string `json:"lock_path"`
-	Changed  bool   `json:"changed"`  // lockfile bytes differ from disk before
-	Wrote    bool   `json:"wrote"`    // false under --dry-run
+	Changed  bool   `json:"changed"` // lockfile bytes differ from disk before
+	Wrote    bool   `json:"wrote"`   // false under --dry-run
 	Count    int    `json:"capabilities"`
 }
 
@@ -547,10 +566,10 @@ func lockEntriesOf(caps []Capability) []LockEntry {
 // capability fingerprints. It records, never executes (SPEC §5.4), and
 // carries no timestamp so the record is deterministic.
 type Resolution struct {
-	Version        int              `json:"version"`
-	Short          string           `json:"short"`
-	ManifestHash   string           `json:"manifest_hash"`
-	Capabilities   []ResolvedCap    `json:"capabilities"`
+	Version      int           `json:"version"`
+	Short        string        `json:"short"`
+	ManifestHash string        `json:"manifest_hash"`
+	Capabilities []ResolvedCap `json:"capabilities"`
 }
 
 // ResolvedCap is one recorded capability.
@@ -563,11 +582,11 @@ type ResolvedCap struct {
 
 // ApplyResult reports what `suite apply` did.
 type ApplyResult struct {
-	LockPath    string `json:"lock_path"`
+	LockPath       string `json:"lock_path"`
 	ResolutionPath string `json:"resolution_path"`
-	Changed     bool   `json:"changed"`
-	Wrote       bool   `json:"wrote"` // false under --dry-run
-	Count       int    `json:"capabilities"`
+	Changed        bool   `json:"changed"`
+	Wrote          bool   `json:"wrote"` // false under --dry-run
+	Count          int    `json:"capabilities"`
 }
 
 // ApplyError is a refusal: code is the envelope code, exit the exit code.

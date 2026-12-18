@@ -12,7 +12,11 @@ package manifest
 // byte-identically everywhere (S3: additive only within version 1).
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -118,6 +122,171 @@ func validateHandoff(h *Handoff) []Issue {
 					item, strings.Join(HandoffItemOrder, ", ")),
 				Field: fmt.Sprintf("handoff.must_report[%d]", j),
 			})
+		}
+	}
+	return issues
+}
+
+// ── MCP tool identity metadata (S3) ──────────────────────────────────────
+
+// ToolIdentity is one entry of an MCP capability's canonical per-tool digest
+// list. ID is the stable tool identity <capability id>/<tool name>
+// (for example mcp/postgres/query); Digest is the lowercase sha256:<64 hex>
+// over the canonical JSON of the tool's declared name, description and input
+// schema.
+type ToolIdentity struct {
+	ID     string `json:"id" yaml:"id"`
+	Digest string `json:"digest" yaml:"digest"`
+}
+
+// ToolID returns the stable id of a declared MCP tool: <capability id>/<name>.
+func ToolID(serverName, toolName string) string {
+	return "mcp/" + serverName + "/" + toolName
+}
+
+// ToolDigest computes the canonical per-tool sha256 over the declared tool
+// name, description and input schema. Absent and empty input schemas normalize
+// to {} so the digest does not depend on whether a manifest wrote an empty
+// mapping or omitted the field. Nothing here contacts or launches the server
+// (invariant 9): this is a fingerprint of committed manifest data only.
+func ToolDigest(t MCPTool) string {
+	schema := t.InputSchema
+	if schema == nil {
+		schema = map[string]any{}
+	}
+	doc := map[string]any{
+		"name":         t.Name,
+		"description":  t.Description,
+		"input_schema": schema,
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		// Values decoded from YAML into map[string]any are JSON-serialisable
+		// by construction; keep the read path deterministic rather than panic.
+		panic("manifest: non-serialisable MCP tool schema")
+	}
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// ToolIdentities returns the canonical per-tool digest list for one MCP
+// server, sorted by tool id. The result is non-nil so the capability document
+// always carries a "tools" list (empty when the manifest declares none): the
+// fingerprint input changed by design and existing MCP grants become stale.
+func ToolIdentities(serverName string, tools []MCPTool) []ToolIdentity {
+	out := make([]ToolIdentity, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, ToolIdentity{ID: ToolID(serverName, t.Name), Digest: ToolDigest(t)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// ToolsFromDoc extracts the per-tool identity list from a capability document's
+// "tools" field. It accepts both the in-memory []ToolIdentity shape and the
+// generic []any/map shape decoded from faust.lock or grants.yml, so callers
+// compare old and new documents through one path. Missing or malformed yields
+// nil.
+func ToolsFromDoc(doc map[string]any) []ToolIdentity {
+	if doc == nil {
+		return nil
+	}
+	raw, ok := doc["tools"]
+	if !ok || raw == nil {
+		return nil
+	}
+	var out []ToolIdentity
+	switch v := raw.(type) {
+	case []ToolIdentity:
+		out = append(out, v...)
+	case []any:
+		for _, item := range v {
+			id, digest, ok := toolIdentityFields(item)
+			if ok {
+				out = append(out, ToolIdentity{ID: id, Digest: digest})
+			}
+		}
+	default:
+		return nil
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func toolIdentityFields(item any) (id, digest string, ok bool) {
+	switch v := item.(type) {
+	case ToolIdentity:
+		return v.ID, v.Digest, v.ID != ""
+	case map[string]any:
+		id, _ = v["id"].(string)
+		digest, _ = v["digest"].(string)
+		return id, digest, id != ""
+	case map[any]any:
+		id, _ = v["id"].(string)
+		digest, _ = v["digest"].(string)
+		return id, digest, id != ""
+	default:
+		return "", "", false
+	}
+}
+
+// ChangedTools compares the per-tool digests of two capability documents and
+// returns the sorted ids whose digest differs, was added or was removed.
+func ChangedTools(oldDoc, newDoc map[string]any) []string {
+	oldMap := map[string]string{}
+	for _, t := range ToolsFromDoc(oldDoc) {
+		oldMap[t.ID] = t.Digest
+	}
+	newMap := map[string]string{}
+	for _, t := range ToolsFromDoc(newDoc) {
+		newMap[t.ID] = t.Digest
+	}
+	seen := map[string]bool{}
+	var out []string
+	for id, oldDigest := range oldMap {
+		seen[id] = true
+		if newDigest, ok := newMap[id]; !ok || newDigest != oldDigest {
+			out = append(out, id)
+		}
+	}
+	for id := range newMap {
+		if !seen[id] {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// validateMCPTools reports every structural problem of declared MCP tool
+// identity metadata as an Issue, fail-closed at decode time:
+//
+//   - name: required and unique within its server (missing_field /
+//     mcp_tool_name_dup)
+//   - description and input_schema: strict decoder types only
+func validateMCPTools(servers []MCPServer) []Issue {
+	var issues []Issue
+	for i := range servers {
+		seen := map[string]bool{}
+		for j, tool := range servers[i].Tools {
+			base := fmt.Sprintf("tooling.mcp[%d].tools[%d]", i, j)
+			if tool.Name == "" {
+				issues = append(issues, Issue{
+					Code:    "missing_field",
+					Message: base + ".name is required",
+					Field:   base + ".name",
+				})
+				continue
+			}
+			if seen[tool.Name] {
+				issues = append(issues, Issue{
+					Code: "mcp_tool_name_dup",
+					Message: fmt.Sprintf("%q is declared more than once under mcp server %q",
+						tool.Name, servers[i].Name),
+					Field: base + ".name",
+				})
+			}
+			seen[tool.Name] = true
 		}
 	}
 	return issues

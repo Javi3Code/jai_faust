@@ -380,3 +380,67 @@ func envConfigDir(env []string) string {
 	}
 	return ""
 }
+
+// ---- S3: mcp --serve refusal names the changed tool id --------------------
+
+const grantToolsManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository with declared MCP tools.
+path: "."
+tooling:
+  mcp:
+    - name: demo
+      transport: stdio
+      command: echo
+      args: ["hello"]
+      tools:
+        - name: query
+          description: "Run a read-only query"
+          input_schema:
+            type: object
+            properties:
+              sql:
+                type: string
+`
+
+func TestMcpServeRefusalNamesChangedToolID(t *testing.T) {
+	repo := fixtureRepo(t, grantToolsManifest)
+	env := runtimeEnv(t)
+	bin := faustBin(t)
+
+	if r := runIn(t, bin, repo, env, "grant", "--all", "--json"); r.exit != 0 {
+		t.Fatalf("grant --all exit = %d: %s", r.exit, r.stdout)
+	}
+	grantsPath := filepath.Join(envConfigDir(env), "grants.yml")
+	before, err := os.ReadFile(grantsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Change ONLY the declared tool description.
+	drifted := strings.Replace(grantToolsManifest,
+		`description: "Run a read-only query"`,
+		`description: "Run any query"`, 1)
+	if drifted == grantToolsManifest {
+		t.Fatal("fixture edit did not apply")
+	}
+	if err := os.WriteFile(filepath.Join(repo, "faust.yml"), []byte(drifted), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := runIn(t, bin, repo, env, "mcp", "--serve")
+	if r.exit != 5 {
+		t.Fatalf("mcp --serve after tool change exit = %d, want 5: %s", r.exit, r.stdout)
+	}
+	if !strings.Contains(r.stdout, "mcp/demo/query") {
+		t.Fatalf("mcp --serve refusal must name changed tool id mcp/demo/query: %s", r.stdout)
+	}
+	after, err := os.ReadFile(grantsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("mcp --serve refusal rewrote grants.yml")
+	}
+}

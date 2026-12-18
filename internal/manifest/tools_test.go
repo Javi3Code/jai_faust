@@ -296,3 +296,105 @@ func TestToolVocabularyConstants(t *testing.T) {
 		t.Fatalf("HandoffItemOrder = %v", HandoffItemOrder)
 	}
 }
+
+const mcpToolsManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  mcp:
+    - name: postgres
+      transport: stdio
+      command: npx
+      tools:
+        - name: query
+          description: "Run a read-only SQL query"
+          input_schema:
+            type: object
+            properties:
+              sql:
+                type: string
+            required: [sql]
+        - name: list_tables
+          description: "List tables"
+          input_schema:
+            type: object
+`
+
+// Declared MCP tool identity metadata decodes strictly, validates fail-closed
+// and round-trips through Encode.
+func TestParseMCPToolDeclarations(t *testing.T) {
+	m, issues := Parse([]byte(mcpToolsManifest))
+	if len(issues) != 0 {
+		t.Fatalf("unexpected issues: %+v", issues)
+	}
+	if m.Tooling == nil || len(m.Tooling.MCP) != 1 || len(m.Tooling.MCP[0].Tools) != 2 {
+		t.Fatalf("declared MCP tools missing: %+v", m.Tooling)
+	}
+	q := m.Tooling.MCP[0].Tools[0]
+	if q.Name != "query" || q.Description != "Run a read-only SQL query" || q.InputSchema["type"] != "object" {
+		t.Fatalf("query tool decoded wrong: %+v", q)
+	}
+	enc, err := Encode(m)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	m2, issues := Parse(enc)
+	if len(issues) != 0 {
+		t.Fatalf("round-trip issues: %+v\n%s", issues, enc)
+	}
+	if len(m2.Tooling.MCP[0].Tools) != 2 || m2.Tooling.MCP[0].Tools[1].Name != "list_tables" {
+		t.Fatalf("round-trip lost tool declarations: %+v", m2.Tooling.MCP[0].Tools)
+	}
+}
+
+func TestParseMCPToolValidationFailClosed(t *testing.T) {
+	base := "version: 1\nname: demo\nshort: demo\npurpose: p.\npath: \".\"\n" +
+		"tooling:\n  mcp:\n    - name: postgres\n      transport: stdio\n      command: npx\n      tools:\n"
+
+	cases := []struct {
+		label string
+		yaml  string
+		code  string
+		field string
+	}{
+		{"missing name", base + "        - description: no name\n", "missing_field", "tooling.mcp[0].tools[0].name"},
+		{"duplicate name", base + "        - name: query\n        - name: query\n", "mcp_tool_name_dup", "tooling.mcp[0].tools[1].name"},
+		{"unknown tool key", base + "        - name: query\n          bogus: x\n", "unknown_field", ""},
+	}
+	for _, c := range cases {
+		m, issues := Parse([]byte(c.yaml))
+		if m == nil {
+			m = &Manifest{}
+		}
+		found := false
+		for _, iss := range issues {
+			if iss.Code == c.code && (c.field == "" || iss.Field == c.field) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s: no %s (field %q) among %+v", c.label, c.code, c.field, issues)
+		}
+	}
+}
+
+// Absent and empty input_schema normalize to the same canonical digest, so a
+// manifest that omits the field and one that writes `{}` identify the same
+// declared tool; a non-empty schema still changes the digest.
+func TestToolDigestSchemaNormalization(t *testing.T) {
+	nilSchema := ToolDigest(MCPTool{Name: "query", Description: "read-only"})
+	emptySchema := ToolDigest(MCPTool{Name: "query", Description: "read-only", InputSchema: map[string]any{}})
+	if nilSchema != emptySchema {
+		t.Fatalf("nil and empty input_schema produced different digests: %s != %s", nilSchema, emptySchema)
+	}
+	nonEmpty := ToolDigest(MCPTool{
+		Name:        "query",
+		Description: "read-only",
+		InputSchema: map[string]any{"type": "object"},
+	})
+	if nonEmpty == nilSchema {
+		t.Fatalf("non-empty input_schema left the digest unchanged: %s", nonEmpty)
+	}
+}

@@ -49,7 +49,7 @@ func suiteRepo(t *testing.T) string {
 	skillDir := filepath.Join(repo, "hello")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		t.Fatal(err)
-}
+	}
 	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -676,5 +676,193 @@ func TestSuiteHelpFooter(t *testing.T) {
 		if !strings.Contains(h.stdout, want) {
 			t.Fatalf("help must document %q: %q", want, h.stdout)
 		}
+	}
+}
+
+// ---- S3: declared MCP tool identities and per-tool digests -----------------
+
+const suiteToolsManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository with declared MCP tool identity metadata.
+path: "."
+tooling:
+  mcp:
+    - name: postgres
+      transport: stdio
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-postgres"]
+      tools:
+        - name: query
+          description: "Run a read-only SQL query"
+          input_schema:
+            type: object
+            properties:
+              sql:
+                type: string
+            required: [sql]
+        - name: list_tables
+          description: "List tables"
+          input_schema:
+            type: object
+`
+
+func capabilityByID(t *testing.T, data map[string]any, id string) map[string]any {
+	t.Helper()
+	caps, _ := data["capabilities"].([]any)
+	for _, c := range caps {
+		cm, _ := c.(map[string]any)
+		if cm["id"] == id {
+			return cm
+		}
+	}
+	t.Fatalf("capability %q missing from %v", id, data["capabilities"])
+	return nil
+}
+
+// Only a declared tool description changes: the per-tool digest for that tool
+// changes, the other tool's digest does not, the capability fingerprint changes,
+// and the changed tool is named by id in suite plan/check/refusal output. The
+// ungranted new fingerprint exits 5 and never rewrites grants.yml.
+func TestSuiteDeclaredToolDescriptionChangeNamesToolID(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, suiteToolsManifest)
+	env := runtimeEnv(t)
+
+	if r := runIn(t, bin, repo, env, "suite", "lock", "--json"); r.exit != 0 {
+		t.Fatalf("lock exit = %d: %s", r.exit, r.stdout)
+	}
+	if r := runIn(t, bin, repo, env, "grant", "--all", "--json"); r.exit != 0 {
+		t.Fatalf("grant --all exit = %d: %s", r.exit, r.stdout)
+	}
+	grantsPath := filepath.Join(envConfigDir(env), "grants.yml")
+	grantsBefore, err := os.ReadFile(grantsPath)
+	if err != nil {
+		t.Fatalf("read grants before drift: %v", err)
+	}
+
+	planBefore := runIn(t, bin, repo, env, "suite", "plan", "--json")
+	if planBefore.exit != 0 {
+		t.Fatalf("plan before exit = %d: %s", planBefore.exit, planBefore.stdout)
+	}
+	capBefore := capabilityByID(t, envelopeData(t, planBefore), "mcp/postgres")
+	toolsBefore, _ := capBefore["tools"].([]any)
+	if len(toolsBefore) != 2 {
+		t.Fatalf("plan mcp/postgres tools = %v, want two declared tool digests", capBefore["tools"])
+	}
+	digestsBefore := map[string]string{}
+	for _, raw := range toolsBefore {
+		row, _ := raw.(map[string]any)
+		id, _ := row["id"].(string)
+		digest, _ := row["digest"].(string)
+		if !strings.HasPrefix(digest, "sha256:") || len(digest) != len("sha256:")+64 {
+			t.Fatalf("tool %q digest %q must be sha256:<64 hex>", id, digest)
+		}
+		digestsBefore[id] = digest
+	}
+	if digestsBefore["mcp/postgres/query"] == "" || digestsBefore["mcp/postgres/list_tables"] == "" {
+		t.Fatalf("tool ids wrong: %v", digestsBefore)
+	}
+
+	// Edit ONLY one declared tool description.
+	drifted := strings.Replace(suiteToolsManifest,
+		`description: "Run a read-only SQL query"`,
+		`description: "Run any SQL query"`, 1)
+	if drifted == suiteToolsManifest {
+		t.Fatal("fixture edit did not apply")
+	}
+	if err := os.WriteFile(filepath.Join(repo, "faust.yml"), []byte(drifted), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	planAfter := runIn(t, bin, repo, env, "suite", "plan", "--json")
+	if planAfter.exit != 0 {
+		t.Fatalf("plan after exit = %d: %s", planAfter.exit, planAfter.stdout)
+	}
+	capAfter := capabilityByID(t, envelopeData(t, planAfter), "mcp/postgres")
+	if capAfter["state"] != "changed" {
+		t.Fatalf("mcp/postgres state after tool description change = %v, want changed", capAfter["state"])
+	}
+	changes, _ := capAfter["tool_changes"].([]any)
+	if len(changes) != 1 || changes[0] != "mcp/postgres/query" {
+		t.Fatalf("tool_changes = %v, want only mcp/postgres/query", capAfter["tool_changes"])
+	}
+	fields, _ := capAfter["fields"].([]any)
+	foundField := false
+	for _, f := range fields {
+		if s, _ := f.(string); strings.Contains(s, "mcp/postgres/query") {
+			foundField = true
+		}
+	}
+	if !foundField {
+		t.Fatalf("plan fields %v must name the changed tool id", fields)
+	}
+	toolsAfter, _ := capAfter["tools"].([]any)
+	digestsAfter := map[string]string{}
+	for _, raw := range toolsAfter {
+		row, _ := raw.(map[string]any)
+		id, _ := row["id"].(string)
+		digest, _ := row["digest"].(string)
+		digestsAfter[id] = digest
+	}
+	if digestsAfter["mcp/postgres/query"] == digestsBefore["mcp/postgres/query"] {
+		t.Fatalf("query digest unchanged after description edit: %v", digestsAfter)
+	}
+	if digestsAfter["mcp/postgres/list_tables"] != digestsBefore["mcp/postgres/list_tables"] {
+		t.Fatalf("unchanged tool digest drifted: before %v after %v", digestsBefore, digestsAfter)
+	}
+
+	// suite check without relock: lock_drift verdict names the tool id.
+	check := runIn(t, bin, repo, env, "suite", "check", "--json")
+	if check.exit != 2 {
+		t.Fatalf("suite check after tool change exit = %d, want 2: %s", check.exit, check.stdout)
+	}
+	if !strings.Contains(check.stdout, "mcp/postgres/query") {
+		t.Fatalf("suite check --json must name changed tool id: %s", check.stdout)
+	}
+	checkEnv := map[string]any{}
+	if err := json.Unmarshal([]byte(check.stdout), &checkEnv); err != nil {
+		t.Fatal(err)
+	}
+	checkData, _ := checkEnv["data"].(map[string]any)
+	checkCap := capabilityByID(t, checkData, "mcp/postgres")
+	checkChanges, _ := checkCap["tool_changes"].([]any)
+	if len(checkChanges) != 1 || checkChanges[0] != "mcp/postgres/query" {
+		t.Fatalf("suite check data.capabilities tool_changes = %v", checkCap["tool_changes"])
+	}
+
+	// Relock: the new fingerprint is locked but not granted → exit 5.
+	if r := runIn(t, bin, repo, env, "suite", "lock", "--json"); r.exit != 0 {
+		t.Fatalf("relock exit = %d: %s", r.exit, r.stdout)
+	}
+	refusal := runIn(t, bin, repo, env, "suite", "check", "--require-grants", "--json")
+	if refusal.exit != 5 {
+		t.Fatalf("suite check --require-grants after tool change exit = %d, want 5: %s", refusal.exit, refusal.stdout)
+	}
+	if !strings.Contains(refusal.stdout, "mcp/postgres/query") {
+		t.Fatalf("exit-5 refusal must name changed tool id: %s", refusal.stdout)
+	}
+	var refusalEnv map[string]any
+	if err := json.Unmarshal([]byte(refusal.stdout), &refusalEnv); err != nil {
+		t.Fatal(err)
+	}
+	errObj, _ := refusalEnv["error"].(map[string]any)
+	details, _ := errObj["details"].(map[string]any)
+	changed, _ := details["changed_tools"].([]any)
+	if len(changed) != 1 || changed[0] != "mcp/postgres/query" {
+		t.Fatalf("error.details.changed_tools = %v, want [mcp/postgres/query]", details["changed_tools"])
+	}
+	refusalData, _ := refusalEnv["data"].(map[string]any)
+	refusalCap := capabilityByID(t, refusalData, "mcp/postgres")
+	refusalTools, _ := refusalCap["tools"].([]any)
+	if len(refusalTools) != 2 {
+		t.Fatalf("refusal data.capabilities[].tools = %v, want per-tool digests", refusalCap["tools"])
+	}
+	grantsAfter, err := os.ReadFile(grantsPath)
+	if err != nil {
+		t.Fatalf("read grants after refusal: %v", err)
+	}
+	if !bytes.Equal(grantsBefore, grantsAfter) {
+		t.Fatal("grant refusal rewrote grants.yml (must never auto-grant or widen)")
 	}
 }

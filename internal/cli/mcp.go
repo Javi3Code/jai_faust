@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/Javi3Code/faust/internal/grant"
@@ -155,7 +156,7 @@ func runMcpServe(f flags, prog string, stdout, stderr io.Writer, positional []st
 	}
 	if err != nil {
 		if ng, ok := err.(*mcpserver.NotGrantedError); ok {
-			return grantNotGrantedError(f, "mcp --serve", ng.ID, stdout)
+			return grantNotGrantedErrorDetail(f, "mcp --serve", ng.ID, ng.Fingerprint, ng.ChangedTools, stdout)
 		}
 		if ex, ok := err.(*mcpserver.ExpiredError); ok {
 			// An expired grant is refused as grant_expired (exit 5), never as a
@@ -183,16 +184,45 @@ func runMcpServe(f flags, prog string, stdout, stderr io.Writer, positional []st
 }
 
 func grantNotGrantedError(f flags, cmd, capID string, stdout io.Writer) int {
+	return grantNotGrantedErrorDetail(f, cmd, capID, "", nil, stdout)
+}
+
+// grantNotGrantedErrorDetail is the S3 additive refusal path: with no changed
+// tools it is byte-identical to grantNotGrantedError; with declared tool
+// digests that drifted it names the changed tool ids in the message and in
+// error.details.changed_tools. The refusal still never names a runnable grant
+// command and never rewrites grants.yml.
+func grantNotGrantedErrorDetail(f flags, cmd, capID, fingerprint string, changedTools []string, stdout io.Writer) int {
+	if len(changedTools) == 0 {
+		if f.JSON {
+			writeJSON(stdout, Envelope{
+				Schema: "faust/v1", Command: cmd, OK: false,
+				Error:    &EnvelopeError{Code: "capability_not_granted", Message: "ungranted capability: " + capID, Retryable: false},
+				Warnings: []string{},
+				// S28.1: ask-the-human entry — capability named, no runnable command.
+				Meta: Meta{ExitCode: 5}, Next: []NextEntry{{By: "user", Command: nil, Description: "a human has to grant " + capID + " on this machine"}},
+			})
+		} else {
+			fmt.Fprintf(stdout, "%s: capability not granted: %s\n", cmd, capID)
+		}
+		return 5
+	}
+	msg := fmt.Sprintf("ungranted capability: %s (changed tools: %s)", capID, strings.Join(changedTools, ", "))
 	if f.JSON {
+		details := map[string]any{"changed_tools": changedTools}
+		if fingerprint != "" {
+			details["fingerprint"] = fingerprint
+		}
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmd, OK: false,
-			Error: &EnvelopeError{Code: "capability_not_granted", Message: "ungranted capability: " + capID, Retryable: false},
+			Error:    &EnvelopeError{Code: "capability_not_granted", Message: msg, Retryable: false, Details: details},
 			Warnings: []string{},
-			// S28.1: ask-the-human entry — capability named, no runnable command.
-			Meta:  Meta{ExitCode: 5}, Next: []NextEntry{{By: "user", Command: nil, Description: "a human has to grant " + capID + " on this machine"}},
+			Meta:     Meta{ExitCode: 5},
+			Next: []NextEntry{{By: "user", Command: nil,
+				Description: "a human has to grant " + capID + " on this machine (changed tools: " + strings.Join(changedTools, ", ") + ")"}},
 		})
 	} else {
-		fmt.Fprintf(stdout, "%s: capability not granted: %s\n", cmd, capID)
+		fmt.Fprintf(stdout, "%s: capability not granted: %s (changed tools: %s)\n", cmd, capID, strings.Join(changedTools, ", "))
 	}
 	return 5
 }

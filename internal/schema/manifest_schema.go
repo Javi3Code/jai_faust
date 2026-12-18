@@ -204,8 +204,8 @@ func manifestSchema() map[string]any {
 						"name": map[string]any{"type": "string", "description": "The sanctioned tool; required and unique within tools.allowed (tool_name_dup). Never resolved to a binary path: declarative knowledge only."},
 						"why":  map[string]any{"type": "string", "description": "Optional but recommended: why the tool is sanctioned. Pure documentation, rendered by `faust show`."},
 						"cost": map[string]any{
-							"type": "string",
-							"enum": manifest.ToolCostOrder,
+							"type":        "string",
+							"enum":        manifest.ToolCostOrder,
 							"description": "Optional budget class so an agent can weigh the call: cheap, moderate or expensive. An outside value is unknown_tool_cost (exit 2, fail-closed at decode).",
 						},
 						"when": map[string]any{"type": "string", "description": "Optional free string naming the condition under which the tool is used (e.g. services)."},
@@ -255,6 +255,20 @@ func manifestSchema() map[string]any {
 						"args":      map[string]any{"type": "array", "items": map[string]any{"type": "string", "description": varNote}},
 						"url":       map[string]any{"type": "string"},
 						"env_allow": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit variable names passed through; unlisted variables are not passed."},
+						"tools": map[string]any{
+							"type":        "array",
+							"description": "Optional declared tool identity metadata (S3): each entry's canonical sha256 over name, description and input schema enters the mcp capability fingerprint document as a per-tool digest. Data only: faust never contacts or launches the server, so runtime server-side tool drift is NOT detected — a declared-metadata change makes the fingerprint change and existing MCP grants stale (exit 5, fail-closed).",
+							"items": map[string]any{
+								"type":                 "object",
+								"additionalProperties": false,
+								"required":             []string{"name"},
+								"properties": map[string]any{
+									"name":         map[string]any{"type": "string", "description": "Tool name; required and unique within its server (missing_field / mcp_tool_name_dup)."},
+									"description":  map[string]any{"type": "string", "description": "Declared tool description; hashed into the tool digest."},
+									"input_schema": map[string]any{"type": "object", "description": "Declared JSON Schema object of the tool input; canonicalized and hashed into the tool digest. Never fetched from the server."},
+								},
+							},
+						},
 					},
 				},
 			},
@@ -338,9 +352,9 @@ func manifestSchema() map[string]any {
 							"description": "Lowercase substrings matched against the task string (both sides lowercased at match time); at least one, none empty.",
 						},
 						"sections": map[string]any{
-							"type":     "array",
-							"minItems": 1,
-							"items":    map[string]any{"type": "string"},
+							"type":        "array",
+							"minItems":    1,
+							"items":       map[string]any{"type": "string"},
 							"description": "Contract sections the route renders, in order: commands, commands.<key> (a declared command key), services, boundaries, tooling, tools, context, environment. An unknown section is unknown_section (exit 2, fail-closed at decode).",
 						},
 						"budget_tokens": map[string]any{
