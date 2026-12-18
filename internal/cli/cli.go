@@ -453,24 +453,23 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 // the reachable manifest declares under `commands`, the usage error names the
 // real surface — the declared key and the contract-expanding commands —
 // instead of leaving the agent to guess. Read-only (invariant 9: reads never
-// execute): it reads and parses the manifest, spawns nothing, writes nothing.
-// A missing, unreadable or invalid manifest, or a name no manifest declares,
-// falls back to the plain unknown-command message; exit 1 and error.code
-// `usage` are unchanged in every case.
+// execute): it runs the same validation path the CLI uses and spawns nothing,
+// writes nothing. The correction requires the manifest to pass the FULL
+// validation phase with zero violations, not only decode (R3-003): a missing,
+// unreadable, symlinked, decode-failing or validation-failing manifest (such
+// as unknown_class at decode or invalid_name at validation), or a name no
+// manifest declares, falls back to the plain unknown-command message; exit 1
+// and error.code `usage` are unchanged in every case.
 func declaredCommandCorrection(f flags, cmdName string) (string, bool) {
 	mp := f.Manifest
 	if mp == "" {
 		mp = "faust.yml"
 	}
-	data, err := os.ReadFile(mp)
-	if err != nil {
+	res := validate.Run(validate.Options{ManifestPath: mp, Strict: f.Strict, ConfigPath: f.Config})
+	if res.NotFound || res.Manifest == nil || len(res.Violations) > 0 {
 		return "", false
 	}
-	m, issues := manifest.Parse(data)
-	if m == nil || len(issues) > 0 {
-		return "", false
-	}
-	if _, ok := m.Commands[cmdName]; !ok {
+	if _, ok := res.Manifest.Commands[cmdName]; !ok {
 		return "", false
 	}
 	return fmt.Sprintf("unknown command %q: %s declares commands.%s; faust expands contracts "+

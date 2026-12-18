@@ -96,10 +96,16 @@ func TestUnknownCommandDeclaredKeyCorrectiveJSON(t *testing.T) {
 }
 
 // S3.1 via --manifest: a manifest named with the flag is reachable too, and
-// the message names that manifest path.
+// the message names that manifest path. The go.mod marker keeps the fixture
+// a repo-root-like directory: the correction now requires the manifest to
+// pass the full validation phase with zero violations (R3-003), and the
+// manifest's path "." must resolve to a repository root.
 func TestUnknownCommandDeclaredKeyViaManifestFlag(t *testing.T) {
 	dir := correctiveRepo(t, "")
 	if err := os.WriteFile(filepath.Join(dir, "other.yml"), []byte(correctiveManifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module demo\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr strings.Builder
@@ -165,5 +171,35 @@ func TestUnknownCommandInvalidManifestUnchanged(t *testing.T) {
 	want := "faust: unknown command \"test\"\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+// R3-003: a manifest that DECODES but fails the separate validation phase
+// (here: an uppercase name violates invalid_name, which manifest.Parse never
+// reports) keeps the plain unknown-command message: the correction requires
+// the manifest to pass the full validation path, not only decode.
+func TestUnknownCommandManifestFailsValidationUnchanged(t *testing.T) {
+	manifest := `version: 1
+name: Demo
+short: demo
+purpose: A demo repository used by faust tests.
+path: "."
+stack:
+  - go
+commands:
+  test: go test ./...
+`
+	correctiveRepo(t, manifest)
+	var stdout, stderr strings.Builder
+	code := Main([]string{"test"}, "faust", &stdout, &stderr, "test")
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if stdout.String() != "" {
+		t.Fatalf("stdout must be empty on usage error, got %q", stdout.String())
+	}
+	want := "faust: unknown command \"test\"\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want the plain message, got %q (the corrective branch must not fire for a manifest that fails validation)", stderr.String(), want)
 	}
 }

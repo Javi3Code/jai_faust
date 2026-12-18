@@ -1315,6 +1315,22 @@ func TestResolvePiBin(t *testing.T) {
 			wantErrContains: []string{"PI_BIN", "PATH"},
 		},
 		{
+			// R3-001: a bare PI_BIN name is resolved through PATH, exactly as
+			// exec.Command did before the existence check existed.
+			name:     "a bare PI_BIN name resolves through PATH",
+			pathDir:  piDir,
+			piBin:    "pi",
+			fallback: missingFallback,
+			want:     piOnPath,
+		},
+		{
+			name:            "a bare PI_BIN not on PATH fails naming PI_BIN and PATH",
+			pathDir:         emptyDir,
+			piBin:           "no-such-tool",
+			fallback:        existingFallback,
+			wantErrContains: []string{"PI_BIN", "PATH"},
+		},
+		{
 			name:     "PI_BIN unset resolves the pi on PATH",
 			pathDir:  piDir,
 			fallback: missingFallback,

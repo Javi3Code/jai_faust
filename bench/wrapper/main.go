@@ -92,9 +92,11 @@ type config struct {
 }
 
 // resolvePiBin picks the agent CLI binary in one order (S6.1): PI_BIN
-// wins over everything when it exists — a PI_BIN that is set but missing
-// fails the resolution with the same clear message instead of reaching a
-// bare fork/exec error (R2-PIBIN-GUARANTEE); with PI_BIN unset the pi
+// wins over everything when it resolves — a value containing a path
+// separator must exist as a file, a bare name is searched on PATH exactly
+// as exec.Command did (R3-001) — and a PI_BIN that is set but unresolvable
+// fails with the clear message naming PI_BIN and PATH instead of reaching
+// a bare fork/exec error (R2-PIBIN-GUARANTEE); with PI_BIN unset the pi
 // found on PATH is used (exec.LookPath); the pinned absolute path is a
 // fallback used only when it actually exists. When nothing resolves, the
 // error names PI_BIN and PATH: the wrapper fails before the agent runs
@@ -102,10 +104,14 @@ type config struct {
 // bare "fork/exec ...: no such file or directory".
 func resolvePiBin(get func(string) string, fallback string) (string, error) {
 	if bin := get("PI_BIN"); bin != "" {
-		if fi, err := os.Stat(bin); err == nil && !fi.IsDir() {
-			return bin, nil
+		if strings.Contains(bin, "/") || strings.Contains(bin, string(os.PathSeparator)) {
+			if fi, err := os.Stat(bin); err == nil && !fi.IsDir() {
+				return bin, nil
+			}
+		} else if path, err := exec.LookPath(bin); err == nil {
+			return path, nil
 		}
-		return "", fmt.Errorf("pi agent binary not resolved: PI_BIN is set to %q but that file does not exist; put pi on PATH (PATH=%q) or point PI_BIN at the pi executable", bin, get("PATH"))
+		return "", fmt.Errorf("pi agent binary not resolved: PI_BIN is set to %q but that executable does not exist or is not on PATH (PATH=%q); point PI_BIN at the pi executable or put pi on PATH", bin, get("PATH"))
 	}
 	if path, err := exec.LookPath(agentName); err == nil {
 		return path, nil
