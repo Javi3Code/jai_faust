@@ -13,6 +13,11 @@ coverage.*
 
 # local agent scaffolding: not part of the project
 .agents/
+# ...except the bench skill fixtures, which are tracked test data (the
+# negation must re-include the directory: git cannot re-include a file
+# whose parent directory is excluded)
+!/e2e/lab/skill-contract/.agents/
+!/e2e/lab/skill-base/.agents/
 odd/
 .atl/
 
