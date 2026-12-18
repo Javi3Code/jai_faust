@@ -52,7 +52,10 @@ vocabulary, the limiting invariants and an envelope fingerprint binding the
 machine facts to the manifest and grants state they were computed from — one
 `faust/v1` document that loads, executes and writes nothing; the first shipped
 slice of `docs/ai/AGENT-ENV.md` H2); `show --task` returns only the contract
-sections a task needs, never silently truncated; `show --agents-md --mode
+sections a task needs, never silently truncated; `plan --task` embeds that
+same slice under the additive `data.task_slice` key for a one-call landing —
+same route selection, budget, truncation and `route: none` fallback, and the
+flagless `plan --json` stays byte-identical; `show --agents-md --mode
 pointer` names the contract and the commands that expand it instead of
 inlining a copy that can rot.
 

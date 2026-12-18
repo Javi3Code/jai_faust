@@ -183,6 +183,14 @@ type planData struct {
 	// the last member of data, so every pre-existing key keeps its position,
 	// name, type and meaning (additive-only JSON).
 	Orientation        planOrientation   `json:"orientation"`
+	// TaskSlice is the additive task-routed slice (S2 of
+	// faust-agent-accessibility): with `plan --task <s>`, data carries the
+	// same object `show --task --json` serves under this one new key, built
+	// by the same selector and slice builder (S2.2). It is a pointer with
+	// omitempty: without the flag the key is absent and the document stays
+	// byte-identical to before (additive-only JSON). It rides last, after
+	// Orientation, so no pre-existing key moves.
+	TaskSlice          *showTaskData     `json:"task_slice,omitempty"`
 }
 
 func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
@@ -341,6 +349,17 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 		Source:              "plan",
 	}
 
+	// S2 of faust-agent-accessibility: `plan --task <s>` embeds the routed
+	// contract slice for a one-call landing — the same deterministic
+	// behaviour `show --task` uses (route selection, budget, truncation, the
+	// route: none full-render fallback), built by the same shared builder
+	// (S2.2). Without the flag the pointer stays nil and the key is absent:
+	// the flagless envelope is byte-identical to before (S2.1).
+	if f.HasTask {
+		slice := buildTaskSlice(res.Manifest, f.Task)
+		data.TaskSlice = &slice
+	}
+
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "plan", OK: true,
@@ -397,5 +416,17 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 		model, data.Tooling.MCP, data.Tooling.Skills, data.Tooling.Subagents,
 		data.Tooling.PermissionsAllow, data.Tooling.PermissionsDeny,
 		len(data.Tooling.ToolsAllowed), len(data.Tooling.ToolsDenied))
+	// S2.3: the task-slice block is additive — every line above stays — and
+	// reproducible: the slice is a pure function of the manifest and the task
+	// string (same bytes on rerun). It carries the route, the measured cost
+	// and the slice itself, in the same shape `show --task` prints.
+	if f.HasTask && data.TaskSlice != nil {
+		s := data.TaskSlice
+		fmt.Fprintf(stdout, "\ntask slice: route %s, tokens_estimate %d / budget %d\n", s.Route, s.TokensEstimate, s.BudgetTokens)
+		fmt.Fprint(stdout, s.Content)
+		if s.Truncated {
+			fmt.Fprintf(stdout, "[truncated: slice exceeded the %d-token budget]\n", s.BudgetTokens)
+		}
+	}
 	return 0
 }

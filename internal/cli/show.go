@@ -705,9 +705,47 @@ type showTaskData struct {
 }
 
 func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.Writer) int {
+	// The slice is built by the one shared builder (buildTaskSlice): `plan
+	// --task` embeds the very same object, so route selection, budget,
+	// truncation and the route: none fallback are one deterministic
+	// behaviour, never restated (S2.2 of faust-agent-accessibility).
+	slice := buildTaskSlice(m, f.Task)
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema:  "faust/v1",
+			Command: "show",
+			OK:      true,
+			Data:    slice,
+			Warnings: nonNil(res.Warnings),
+			Error:    nil,
+			Meta:     Meta{ExitCode: 0},
+			Next:     []NextEntry{},
+		})
+		return 0
+	}
+	fmt.Fprintf(stdout, "route: %s\n", slice.Route)
+	fmt.Fprint(stdout, slice.Content)
+	if slice.Truncated {
+		fmt.Fprintf(stdout, "[truncated: slice exceeded the %d-token budget]\n", slice.BudgetTokens)
+	}
+	for _, wmsg := range res.Warnings {
+		fmt.Fprintf(stdout, "warning: %s\n", wmsg)
+	}
+	return 0
+}
+
+// buildTaskSlice is the deterministic slice builder shared by `show --task`
+// and `plan --task` (S2.2 of faust-agent-accessibility): it selects the
+// context.tasks route the task string matches (manifest.SelectTaskRoute: most
+// trigger hits, ties by declaration order), renders ONLY the route's declared
+// sections, measures the estimate against the route's budget, truncates at
+// the budget when over, and falls back to the full render marked route: none
+// under the default budget when nothing matches. One implementation, both
+// commands — plan never restates it.
+func buildTaskSlice(m *manifest.Manifest, task string) showTaskData {
 	var route *manifest.ContextTask
 	if m.Context != nil {
-		route = manifest.SelectTaskRoute(m.Context.Tasks, f.Task)
+		route = manifest.SelectTaskRoute(m.Context.Tasks, task)
 	}
 	routeID := "none"
 	sections := []string{}
@@ -733,37 +771,16 @@ func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.
 		content = truncateToBudget(content, budget)
 		truncated = true
 	}
-	if f.JSON {
-		writeJSON(stdout, Envelope{
-			Schema:  "faust/v1",
-			Command: "show",
-			OK:      true,
-			Data: showTaskData{
-				Task:           f.Task,
-				Route:          routeID,
-				Sections:       sections,
-				TokensEstimate: estimate,
-				BudgetTokens:   budget,
-				OverBudget:     over,
-				Truncated:      truncated,
-				Content:        content,
-			},
-			Warnings: nonNil(res.Warnings),
-			Error:    nil,
-			Meta:     Meta{ExitCode: 0},
-			Next:     []NextEntry{},
-		})
-		return 0
+	return showTaskData{
+		Task:           task,
+		Route:          routeID,
+		Sections:       sections,
+		TokensEstimate: estimate,
+		BudgetTokens:   budget,
+		OverBudget:     over,
+		Truncated:      truncated,
+		Content:        content,
 	}
-	fmt.Fprintf(stdout, "route: %s\n", routeID)
-	fmt.Fprint(stdout, content)
-	if truncated {
-		fmt.Fprintf(stdout, "[truncated: slice exceeded the %d-token budget]\n", budget)
-	}
-	for _, wmsg := range res.Warnings {
-		fmt.Fprintf(stdout, "warning: %s\n", wmsg)
-	}
-	return 0
 }
 
 // plainShowBody renders the same body plain show renders — header plus every

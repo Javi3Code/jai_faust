@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -549,7 +550,7 @@ func TestPlanUsage(t *testing.T) {
 
 // ---- S5/S6: schema --json serves the plan row, everything else byte-identical
 
-const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); the additive orientation object (schema faust/orientation/v1, source plan): the verbatim self-orientation prompt, the fixed exit-code vocabulary 0-5 (each with code and meaning), the limiting invariants (no daemon, no auto-grant, fail-closed, additive JSON) and an envelope_fingerprint sha256: digest binding the machine facts to the manifest and grants state they were computed from (same state: same digest; a manifest edit or a grants-state change: a different digest); nothing in it executes; a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output"
+const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); the additive orientation object (schema faust/orientation/v1, source plan): the verbatim self-orientation prompt, the fixed exit-code vocabulary 0-5 (each with code and meaning), the limiting invariants (no daemon, no auto-grant, fail-closed, additive JSON) and an envelope_fingerprint sha256: digest binding the machine facts to the manifest and grants state they were computed from (same state: same digest; a manifest edit or a grants-state change: a different digest); nothing in it executes; a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output; --task <s> embeds the routed contract slice under the additive task_slice key: the same object show --task --json serves (task, route, sections, tokens_estimate, budget_tokens, over_budget, truncated, content), built by the same route selection, measured budget, truncation and route: none full-render fallback; the key is absent without the flag, so plan --json without it stays byte-identical"
 
 func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 	bin := faustBin(t)
@@ -590,8 +591,8 @@ func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 		t.Fatalf("plan class = %v, want read", plan["class"])
 	}
 	flags, _ := plan["flags"].([]any)
-	if len(flags) != 1 || flags[0] != "--json" {
-		t.Fatalf("plan flags = %v, want [--json]", plan["flags"])
+	if len(flags) != 2 || flags[0] != "--json" || flags[1] != "--task <s>" {
+		t.Fatalf("plan flags = %v, want [--json --task <s>]", plan["flags"])
 	}
 	if plan["description"] != planSchemaDescription {
 		t.Fatalf("plan description drift:\n got: %v\nwant: %v", plan["description"], planSchemaDescription)
@@ -1514,3 +1515,241 @@ func TestPlanTextOutputHasNoOrientationLines(t *testing.T) {
 	}
 }
 
+
+// ---- S2 of faust-agent-accessibility: plan --task (one-call landing) ------
+
+// plan --task --json embeds the routed slice under the additive data.task_slice
+// key: the same object show --task --json serves, with exactly its eight keys
+// (task, route, sections, tokens_estimate, budget_tokens, over_budget,
+// truncated, content), byte for byte — one route-selection behaviour, never
+// restated (S2.1/S2.2).
+func TestPlanTaskSliceMatchesShowTaskSlice(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	planR := runPlanCLI(t, bin, repo, grants, state, "plan", "--task", "please build it", "--json")
+	if planR.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", planR.exit, planR.stdout, planR.stderr)
+	}
+	showR := runPlanCLI(t, bin, repo, grants, state, "show", "--task", "please build it", "--json")
+	if showR.exit != 0 {
+		t.Fatalf("show exit = %d, want 0 (stdout: %q stderr: %q)", showR.exit, showR.stdout, showR.stderr)
+	}
+
+	planEnv := oneEnvelope(t, planR)
+	showEnv := oneEnvelope(t, showR)
+	planData, _ := planEnv["data"].(map[string]any)
+	slice, present := planData["task_slice"]
+	if !present {
+		t.Fatalf("data.task_slice absent with --task: %v", planData)
+	}
+	sl, _ := slice.(map[string]any)
+	wantKeys := []string{"task", "route", "sections", "tokens_estimate", "budget_tokens", "over_budget", "truncated", "content"}
+	if len(sl) != len(wantKeys) {
+		t.Fatalf("task_slice carries %d keys (%v), want exactly %d", len(sl), sl, len(wantKeys))
+	}
+	for _, k := range wantKeys {
+		if _, ok := sl[k]; !ok {
+			t.Fatalf("task_slice missing key %q: %v", k, sl)
+		}
+	}
+	if sl["task"] != "please build it" || sl["route"] != "build-task" {
+		t.Fatalf("task_slice task/route wrong: %v", sl)
+	}
+	content, _ := sl["content"].(string)
+	if !strings.Contains(content, "commands.build: go build ./...") {
+		t.Fatalf("task_slice content missing the routed section:\n%s", content)
+	}
+	// The slice is the same object show --task --json serves: the two data
+	// payloads marshal byte-identically (maps sort keys, so this is exact).
+	showData, _ := showEnv["data"].(map[string]any)
+	pb, err := json.Marshal(sl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := json.Marshal(showData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pb) != string(sb) {
+		t.Fatalf("plan task_slice diverges from show --task data:\nplan: %s\nshow: %s", pb, sb)
+	}
+}
+
+// A task matching no route reports route: none with the full render — the
+// same documented fallback show --task uses, under the default budget (S2.1).
+func TestPlanTaskNoMatchRouteNone(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	planR := runPlanCLI(t, bin, repo, grants, state, "plan", "--task", "nothing matches this task", "--json")
+	if planR.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", planR.exit, planR.stdout, planR.stderr)
+	}
+	showR := runPlanCLI(t, bin, repo, grants, state, "show", "--task", "nothing matches this task", "--json")
+	if showR.exit != 0 {
+		t.Fatalf("show exit = %d, want 0 (stdout: %q stderr: %q)", showR.exit, showR.stdout, showR.stderr)
+	}
+
+	planData, _ := oneEnvelope(t, planR)["data"].(map[string]any)
+	slice, present := planData["task_slice"]
+	if !present {
+		t.Fatalf("data.task_slice absent with --task: %v", planData)
+	}
+	sl, _ := slice.(map[string]any)
+	if sl["route"] != "none" {
+		t.Fatalf("task_slice.route = %v, want none", sl["route"])
+	}
+	if secs, _ := sl["sections"].([]any); len(secs) != 0 {
+		t.Fatalf("task_slice.sections = %v, want an empty array", sl["sections"])
+	}
+	if sl["budget_tokens"] != float64(2000) {
+		t.Fatalf("task_slice.budget_tokens = %v, want the documented default 2000", sl["budget_tokens"])
+	}
+	if sl["over_budget"] != false || sl["truncated"] != false {
+		t.Fatalf("task_slice over_budget/truncated wrong: %v", sl)
+	}
+	content, _ := sl["content"].(string)
+	// The full render: the same body plain show renders, not a section slice.
+	if !strings.Contains(content, "commands:") || !strings.Contains(content, "services:") {
+		t.Fatalf("task_slice content is not the full render:\n%s", content)
+	}
+	showData, _ := oneEnvelope(t, showR)["data"].(map[string]any)
+	if showData["content"] != content {
+		t.Fatalf("plan fallback content diverges from show --task:\nplan: %s\nshow: %s", content, showData["content"])
+	}
+}
+
+// Determinism and the preservation gate: plan --task is a pure function of
+// the manifest and the task string (same bytes on rerun, S2.3), and without
+// the flag the key is absent and the flagless document never grows one —
+// the same data keys for a manifest that declares context.tasks and one that
+// declares none (S2.1).
+func TestPlanTaskDeterminismAndFlaglessPreservation(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	first := runPlanCLI(t, bin, repo, grants, state, "plan", "--task", "build it", "--json")
+	second := runPlanCLI(t, bin, repo, grants, state, "plan", "--task", "build it", "--json")
+	if first.exit != 0 || first.stdout != second.stdout || first.stderr != second.stderr {
+		t.Fatalf("plan --task is not deterministic:\nfirst:  %q\nsecond: %q", first.stdout, second.stdout)
+	}
+
+	flagless := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if flagless.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", flagless.exit, flagless.stdout, flagless.stderr)
+	}
+	data, _ := oneEnvelope(t, flagless)["data"].(map[string]any)
+	if _, present := data["task_slice"]; present {
+		t.Fatalf("data.task_slice present without --task: %v", data)
+	}
+
+	// The same fixture without the context.tasks section: the flagless data
+	// key set is identical — declaring routes never changes flagless plan.
+	noTasks := strings.Replace(planFixtureManifest, `context:
+  tasks:
+    - id: build-task
+      triggers: ["build"]
+      sections: ["commands"]
+`, "", 1)
+	if noTasks == planFixtureManifest {
+		t.Fatal("fixture surgery failed: the context block was not found")
+	}
+	plainRepo := fixtureRepo(t, noTasks)
+	if err := os.MkdirAll(filepath.Join(plainRepo, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plainRepo, "skills", "demo.md"), []byte("# demo skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plain := runPlanCLI(t, bin, plainRepo, grants, state, "plan", "--json")
+	if plain.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", plain.exit, plain.stdout, plain.stderr)
+	}
+	plainData, _ := oneEnvelope(t, plain)["data"].(map[string]any)
+	if _, present := plainData["task_slice"]; present {
+		t.Fatalf("data.task_slice present without --task on a tasks-free manifest: %v", plainData)
+	}
+	withKeys := sortedMapKeys(data)
+	withoutKeys := sortedMapKeys(plainData)
+	if strings.Join(withKeys, ",") != strings.Join(withoutKeys, ",") {
+		t.Fatalf("flagless data keys diverge between a tasks-bearing and a tasks-free manifest:\nwith:    %v\nwithout: %v", withKeys, withoutKeys)
+	}
+}
+
+// sortedMapKeys returns the sorted keys of a decoded JSON object.
+func sortedMapKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// Text mode with --task is additive: every existing line stays, the task
+// slice block rides on top, and the output is reproducible (S2.3).
+func TestPlanTextWithTaskAdditive(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	first := runPlanCLI(t, bin, repo, grants, state, "plan", "--task", "build it")
+	if first.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", first.exit, first.stdout, first.stderr)
+	}
+	if !strings.HasPrefix(first.stdout, "resolved environment plan:\n") {
+		t.Fatalf("text output no longer opens with the plan summary:\n%s", first.stdout)
+	}
+	for _, want := range []string{
+		"counts: 8 (0 granted, 8 not granted, 0 expired)",
+		"task slice: route build-task",
+		"commands.build: go build ./...",
+		"commands.test: go test ./...",
+	} {
+		if !strings.Contains(first.stdout, want) {
+			t.Fatalf("text output missing %q:\n%s", want, first.stdout)
+		}
+	}
+	second := runPlanCLI(t, bin, repo, grants, state, "plan", "--task", "build it")
+	if second.exit != first.exit || second.stdout != first.stdout || second.stderr != first.stderr {
+		t.Fatalf("plan --task text is not reproducible:\nfirst:  %q\nsecond: %q", first.stdout, second.stdout)
+	}
+	// Without the flag the text carries no task-slice block at all.
+	flagless := runPlanCLI(t, bin, repo, grants, state, "plan")
+	if flagless.exit != 0 || strings.Contains(flagless.stdout, "task slice:") {
+		t.Fatalf("flagless plan text changed or carries a task-slice block:\n%s", flagless.stdout)
+	}
+}
+
+// Exit codes are unchanged with the new flag (S2.4): an invalid manifest is
+// still exit 2, a valueless --task is still exit 1 usage.
+func TestPlanTaskExitCodesUnchanged(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	badRepo := fixtureRepo(t, "version: 1\nname: demo\nshort: demo\npurpose: Broken.\nbogus: 1\n")
+	bad := runPlanCLI(t, bin, badRepo, grants, state, "plan", "--task", "build", "--json")
+	if bad.exit != 2 {
+		t.Fatalf("invalid manifest with --task: exit = %d, want 2 (stdout: %q stderr: %q)", bad.exit, bad.stdout, bad.stderr)
+	}
+	env := oneEnvelope(t, bad)
+	errObj, _ := env["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "config_invalid" {
+		t.Fatalf("error wrong: %v", env["error"])
+	}
+
+	valueless := runPlanCLI(t, bin, repo, grants, state, "plan", "--task")
+	if valueless.exit != 1 || !strings.Contains(valueless.stderr, "flag needs an argument: --task") {
+		t.Fatalf("valueless --task: exit = %d, stderr = %q (want 1, flag needs an argument)", valueless.exit, valueless.stderr)
+	}
+}
