@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -61,10 +62,31 @@ type Entry struct {
 	CapabilityDoc  map[string]any `yaml:"capability_doc"`
 }
 
+// fileSig is the cheap identity of grants.yml at the last load: whether it was
+// observed, its modification time in nanoseconds and its size. Re-statting the
+// file (no content read) lets a long-running consumer notice a rewrite made by
+// another process at call time — no daemon, no watcher, no new process (S4.1,
+// invariant 11).
+type fileSig struct {
+	observed bool
+	exists   bool
+	modTime  int64
+	size     int64
+}
+
+// sigFromInfo builds the cheap file identity from a stat result.
+func sigFromInfo(info os.FileInfo) fileSig {
+	return fileSig{observed: true, exists: true, modTime: info.ModTime().UnixNano(), size: info.Size()}
+}
+
 // Store holds the grants map (fingerprint -> entry).
+// mu guards the map against the call-time refresh path (Refresh) running
+// concurrently with a consumption check on the same store.
 type Store struct {
 	path   string
 	grants map[string]*Entry
+	mu     sync.Mutex
+	sig    fileSig // last observed grants.yml stat; zero = never observed
 }
 
 // NewStore creates a store pointing at the grants file path.
@@ -110,22 +132,31 @@ func resolveCapabilities(repoRoot string) (string, map[string]suite.Capability, 
 }
 
 // load reads the grants file. Returns nil if missing (grants not yet written).
+// The stat is taken before the read: if another writer replaces the file in
+// between, the recorded signature is the older one, so the next refresh sees a
+// mismatch and reloads again — the safe direction.
 func (s *Store) load() error {
-	data, err := os.ReadFile(s.path)
+	// Mode check (SPEC:541-545): 0600 hard error.
+	info, err := os.Stat(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
+			s.sig = fileSig{}
 			return nil
 		}
 		return err
 	}
-	// Mode check (SPEC:541-545): 0600 hard error.
-	info, err := os.Stat(s.path)
-	if err != nil {
-		return err
-	}
 	mode := info.Mode().Perm()
 	if mode != 0o600 {
-		return &ErrGrantsMode{s.path, info.Mode().Perm()}
+		return &ErrGrantsMode{s.path, mode}
+	}
+	sig := sigFromInfo(info)
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			s.sig = fileSig{}
+			return nil
+		}
+		return err
 	}
 	var raw struct {
 		Version int               `yaml:"version"`
@@ -148,12 +179,55 @@ func (s *Store) load() error {
 		}
 	}
 	s.grants = raw.Grants
+	s.sig = sig
 	return nil
 }
 
 // Load reads the grants file into the store. Call before Add/Revoke/List.
 func (s *Store) Load() error {
 	return s.load()
+}
+
+// Refresh re-stats grants.yml and reloads it through the existing fail-closed
+// load path when its mtime or size changed since the last observation (S4.1).
+// It is the call-time live-revocation check for `faust mcp --serve`: a grant
+// revoked or expired by another process is seen on the next call, with no
+// restart, no daemon, no watcher and no new process (invariant 11). An
+// unchanged file costs one stat and nothing else. An unusable file (wrong
+// mode, unparseable, bad version or bad expires_at) and a file that
+// disappeared after being observed both clear the loaded grants so every
+// consumption point fails closed; a missing file that was never observed
+// leaves an in-memory store untouched.
+func (s *Store) Refresh() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info, err := os.Stat(s.path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			s.grants = make(map[string]*Entry)
+			s.sig = fileSig{}
+			return err
+		}
+		if s.sig.observed {
+			// The file disappeared after being observed: every grant in it is
+			// revoked.
+			s.grants = make(map[string]*Entry)
+			s.sig = fileSig{}
+		}
+		return nil
+	}
+	sig := sigFromInfo(info)
+	if s.sig == sig {
+		return nil
+	}
+	if err := s.load(); err != nil {
+		// Fail closed: an unusable grants file grants nothing. The signature
+		// stays unobserved so the next call re-checks the file.
+		s.grants = make(map[string]*Entry)
+		s.sig = fileSig{}
+		return err
+	}
+	return nil
 }
 
 // Save writes the grants file atomically (invariant 3, 0600).
@@ -272,6 +346,13 @@ const (
 
 // State reports the validity state of the entry for the fingerprint.
 func (s *Store) State(fp string) GrantState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stateLocked(fp)
+}
+
+// stateLocked is State with the store lock already held.
+func (s *Store) stateLocked(fp string) GrantState {
 	e, ok := s.grants[fp]
 	if !ok {
 		return GrantMissing
@@ -293,6 +374,8 @@ func (s *Store) State(fp string) GrantState {
 
 // Expiry returns the raw expires_at of the entry, or "" when absent.
 func (s *Store) Expiry(fp string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if e, ok := s.grants[fp]; ok {
 		return e.ExpiresAt
 	}

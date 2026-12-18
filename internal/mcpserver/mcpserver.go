@@ -14,14 +14,20 @@
 // spawning it." — since ungranted tools are not registered, the SDK returns
 // "method not found" for unknown tool names (MCP error).
 //
-// Grants are read once when the server starts (the store is a startup
-// snapshot, loaded by internal/cli/mcp.go): expiry is evaluated per call
-// against the loaded grants, so a grant that expires during the run is
-// refused at the next call, but a revocation made by another process —
-// grants.yml changed while the server runs — is not seen until the next
-// start. That is a documented limit (SPEC §4.3), the same for the mcp tools;
-// revocations made through the loaded store itself (same process) are seen at
-// the next call (fail-closed).
+// Live grant revocation (S4): grants.yml is re-statted at every call through
+// grant.Store.Refresh — a cheap mtime/size check, reusing the fail-closed load
+// path when the file changed — so a grant revoked or expired by another process
+// while the server runs is refused on the next call, naming the capability,
+// without restarting the server. There is no daemon, no watcher and no new
+// process (invariant 11): the stat happens inside the call that consumes the
+// grant. The server still writes nothing. Honest limit (SPEC §4.3): no
+// notifications/tools/list_changed is emitted when the granted set changes —
+// the pinned MCP SDK exposes that notification only through tool
+// registration/removal (Server.AddTool / Server.RemoveTools) and has no
+// skills-list-changed surface at all; removing a revoked tool to fire it
+// would degrade the next call from the named-capability refusal to method not
+// found, so the tool, skill methods and resource stay registered and refuse
+// per call with the capability named.
 //
 // When at least one skills capability is granted, the server also declares the
 // MCP Skills extension (io.modelcontextprotocol/skills) and serves skills/list
@@ -365,9 +371,12 @@ func NewMCPServer(version string, store *grant.Store, repoRoot string, caps []su
 			Name:        name,
 			Description: desc,
 		}, func(_ context.Context, _ *mcp.CallToolRequest, params any) (*mcp.CallToolResult, any, error) {
-			// Re-check grant at call time (fail-closed, v4 criterion 6).
-			if !store.IsGranted(fingerprint) {
-				if store.State(fingerprint) == grant.GrantExpired {
+			// Re-check grant at call time (fail-closed, v4 criterion 6),
+			// re-statting grants.yml first so a revocation or expiry made by
+			// another process is refused on this call (S4.1): the tool stays
+			// registered, so the refusal names the capability.
+			if state := grantStateAtCall(store, fingerprint); state != grant.GrantActive {
+				if state == grant.GrantExpired {
 					return nil, nil, fmt.Errorf("grant expired: %s expired at %s", cap.ID, store.Expiry(fingerprint))
 				}
 				return nil, nil, fmt.Errorf("capability not granted: %s", cap.ID)
@@ -394,6 +403,18 @@ func NewMCPServer(version string, store *grant.Store, repoRoot string, caps []su
 	return &Server{mcpServer: srv}, nil
 }
 
+// grantStateAtCall re-stats grants.yml (cheap mtime/size check, S4.1) and
+// reports the grant state at this call. Any unusable grants file fails closed:
+// Refresh clears the loaded grants, so the caller takes the same refusal path a
+// missing grant always used. No daemon, no watcher, no new process (invariant
+// 11).
+func grantStateAtCall(store *grant.Store, fp string) grant.GrantState {
+	if err := store.Refresh(); err != nil {
+		return grant.GrantMissing
+	}
+	return store.State(fp)
+}
+
 // registerSkills serves the MCP Skills extension methods (S2, S3) over the
 // declared skills: skills/list returns the granted ones only — with the
 // frontmatter name/description parsed from each document (odd/tasks/faust-
@@ -415,13 +436,13 @@ func registerSkills(srv *mcp.Server, store *grant.Store, repoRoot string, skillC
 	if err := mcp.AddReceivingCustomMethod(srv, "skills/list",
 		func(_ context.Context, _ *mcp.ServerSession, _ *SkillsListParams) (*SkillsListResult, error) {
 			res := &SkillsListResult{Skills: []SkillEntry{}}
+			// Re-stat grants.yml once for the whole list (S4.1): a grant revoked
+			// or expired by another process drops the skill from this call, and
+			// an unusable file fails closed (Refresh clears the grants).
+			_ = store.Refresh()
 			for _, uri := range order {
 				cap := byURI[uri]
-				// Fail-closed against the loaded store: a grant revoked in the
-				// startup snapshot drops the skill from the list at the next
-				// call; a grants.yml change from another process waits for the
-				// next start (documented limit, package comment).
-				if !store.IsGranted(cap.Fingerprint) {
+				if store.State(cap.Fingerprint) != grant.GrantActive {
 					continue
 				}
 				rel := cap.Doc["path"].(string)
@@ -517,9 +538,11 @@ func fetchSkillContent(store *grant.Store, repoRoot string, byURI map[string]sui
 	if !ok {
 		return "", fmt.Errorf("unknown skill: %s", uri)
 	}
-	// Re-check the grant at call time (fail-closed): expiry is its own cause,
-	// never collapsed into a missing grant.
-	switch store.State(cap.Fingerprint) {
+	// Re-check the grant at call time (fail-closed), re-statting grants.yml
+	// first so a revocation or expiry made by another process is refused on
+	// this call (S4.1): expiry is its own cause, never collapsed into a
+	// missing grant.
+	switch grantStateAtCall(store, cap.Fingerprint) {
 	case grant.GrantActive:
 	case grant.GrantExpired:
 		return "", fmt.Errorf("grant expired: %s expired at %s", cap.ID, store.Expiry(cap.Fingerprint))

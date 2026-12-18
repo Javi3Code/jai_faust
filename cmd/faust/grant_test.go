@@ -5,11 +5,15 @@ package main
 // Covers: 0600 mode, drift fail-closed, idempotency, --list --json, exit codes.
 
 import (
+	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const grantManifest = `version: 1
@@ -442,5 +446,111 @@ func TestMcpServeRefusalNamesChangedToolID(t *testing.T) {
 	}
 	if string(before) != string(after) {
 		t.Fatal("mcp --serve refusal rewrote grants.yml")
+	}
+}
+
+// ---- S4.1/S4.3: live revocation end to end, no restart ----
+
+// TestMcpServeRefusesRevokedGrantOnNextCallWithoutRestart pins S4.1/S4.3 over
+// the real binary: a `faust mcp --serve` stdio session stays up while a second
+// process (`faust grant --revoke`, run with runIn) rewrites grants.yml mid-
+// session. The next tools/call is refused naming the capability — no restart,
+// no new exit code — the tool stays registered (the refusal is a named result,
+// not method-not-found), and the served session writes nothing.
+func TestMcpServeRefusesRevokedGrantOnNextCallWithoutRestart(t *testing.T) {
+	repo := grantRepo(t)
+	env := runtimeEnv(t)
+	bin := faustBin(t)
+
+	if r := runIn(t, bin, repo, env, "grant", "--allow", "mcp/demo", repo); r.exit != 0 {
+		t.Fatalf("grant --allow mcp/demo: exit %d: %s", r.exit, r.stdout)
+	}
+	if r := runIn(t, bin, repo, env, "grant", "--allow", "services/greeter", repo); r.exit != 0 {
+		t.Fatalf("grant --allow services/greeter: exit %d: %s", r.exit, r.stdout)
+	}
+	r := runIn(t, bin, repo, env, "mcp", "--list", "--json", repo)
+	if r.exit != 0 {
+		t.Fatalf("mcp --list --json: exit %d: %s", r.exit, r.stdout)
+	}
+	var probe struct {
+		Data struct {
+			Capabilities []struct {
+				ID          string `json:"id"`
+				Fingerprint string `json:"fingerprint"`
+			} `json:"capabilities"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &probe); err != nil {
+		t.Fatalf("mcp --list --json: %v\n%s", err, r.stdout)
+	}
+	if len(probe.Data.Capabilities) != 1 || probe.Data.Capabilities[0].Fingerprint == "" {
+		t.Fatalf("mcp --list --json = %s", r.stdout)
+	}
+	fp := probe.Data.Capabilities[0].Fingerprint
+	grantsPath := filepath.Join(envConfigDir(env), "grants.yml")
+
+	ctx := context.Background()
+	cmd := exec.Command(bin, "mcp", "--serve", repo)
+	cmd.Dir = repo
+	cmd.Env = env
+	client := mcp.NewClient(&mcp.Implementation{Name: "faust-test-client", Version: "test"}, nil)
+	cs, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatalf("connect mcp --serve: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "mcp_demo"})
+	if err != nil || res.IsError {
+		t.Fatalf("granted mcp_demo call failed: err=%v res=%+v", err, res)
+	}
+
+	// A second process revokes the grant while the server runs.
+	rr := runIn(t, bin, repo, env, "grant", "--revoke", fp, "--json")
+	if rr.exit != 0 {
+		t.Fatalf("grant --revoke %s: exit %d: %s", fp, rr.exit, rr.stdout)
+	}
+	rewritten, err := os.ReadFile(grantsPath)
+	if err != nil {
+		t.Fatalf("grants.yml must still exist with the other grant: %v", err)
+	}
+
+	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "mcp_demo"})
+	if err != nil {
+		t.Fatalf("revoked call must be a tool result naming the capability, not %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("revoked mcp_demo call was served by the running server: %+v", res)
+	}
+	var refusal strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			refusal.WriteString(tc.Text)
+		}
+	}
+	if !strings.Contains(refusal.String(), "capability not granted: mcp/demo") {
+		t.Fatalf("refusal = %q, want it to name mcp/demo", refusal.String())
+	}
+
+	tools, err := cs.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("tools/list after revocation: %v", err)
+	}
+	found := false
+	for _, tool := range tools.Tools {
+		if tool.Name == "mcp_demo" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("mcp_demo vanished from tools/list after revocation: the refusal must stay by name, not method-not-found")
+	}
+
+	after, err := os.ReadFile(grantsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(rewritten) {
+		t.Fatalf("the served session rewrote grants.yml:\nwant:\n%s\ngot:\n%s", rewritten, after)
 	}
 }

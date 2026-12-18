@@ -511,16 +511,15 @@ func TestSkillsListNameOnlyFrontmatterOmitsDescription(t *testing.T) {
 	}
 }
 
-// TestSkillsStoreIsAStartupSnapshot pins the documented revocation limit
-// (SPEC §4.3 skills paragraph): the grant store is read once when the server
-// starts (internal/cli/mcp.go loads it before serve). A revocation written to
-// grants.yml by another process while the server runs is NOT seen by the
-// running server — it takes effect at the next start — while a revocation
-// through the loaded store (same process) is seen at the next call. Changing
-// this to reload grants.yml per call would be a deliberate decision, not an
-// oversight: the snapshot is the documented behaviour, the same for the mcp/*
-// tools.
-func TestSkillsStoreIsAStartupSnapshot(t *testing.T) {
+// TestSkillsStoreSeesGrantsFileRewriteAtNextCall pins the S4.1 live-revocation
+// contract (SPEC §4.3 skills paragraph): grants.yml is re-statted at every
+// call (cheap mtime/size check), so a revocation written to it by another
+// process while the server runs is seen on the next call — the skill drops
+// from skills/list, skills/get and resources/read refuse it naming the skill
+// and withholding the content — without restarting the server; the untouched
+// sibling keeps being served and the server rewrites nothing. A revocation
+// through the loaded store (same process) is still seen at the next call.
+func TestSkillsStoreSeesGrantsFileRewriteAtNextCall(t *testing.T) {
 	repo, caps := fmRepo(t)
 	rich := fmCap(t, caps, "skills/rich-domain/SKILL.md")
 	plain := fmCap(t, caps, "skills/plain-domain/SKILL.md")
@@ -571,13 +570,56 @@ func TestSkillsStoreIsAStartupSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The running server does NOT see it: the store was loaded once at start.
-	got := listSkills(cs)
-	if len(got) != 2 {
-		t.Fatalf("running server lists %v, want both skills (the store is a startup snapshot)", got)
+	rewritten, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	// The next start reflects the revocation.
+	// The running server sees the revocation at the next call: the skill drops
+	// from skills/list, skills/get refuses it naming the skill, and the
+	// resource read refuses it too — no restart.
+	got := listSkills(cs)
+	if len(got) != 1 || got[0] != "skill://plain-domain/SKILL.md" {
+		t.Fatalf("after the external revocation the server lists %v, want only the plain skill", got)
+	}
+	res, err := mcp.CallCustomMethod[*SkillsGetParams, *SkillsGetResult](
+		ctx, cs, "skills/get", &SkillsGetParams{URI: "skill://rich-domain/SKILL.md"})
+	if err == nil {
+		t.Fatalf("skills/get on the externally revoked skill must refuse, got result: %+v", res)
+	}
+	if !strings.Contains(err.Error(), "skills/rich-domain/SKILL.md") {
+		t.Fatalf("error = %q, want it to name the skill", err.Error())
+	}
+	if strings.Contains(err.Error(), richSkillContent) {
+		t.Fatalf("error leaked the skill content: %q", err.Error())
+	}
+	resRead, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "skill://rich-domain/SKILL.md"})
+	if err == nil {
+		t.Fatalf("resources/read on the externally revoked skill must refuse, got result: %+v", resRead)
+	}
+	if resRead != nil && len(resRead.Contents) != 0 {
+		t.Fatalf("a refused read must withhold the content, got: %+v", resRead)
+	}
+	if !strings.Contains(err.Error(), "skills/rich-domain/SKILL.md") {
+		t.Fatalf("error = %q, want it to name the skill", err.Error())
+	}
+
+	// PRESERVE: the untouched sibling is still served and readable, and the
+	// served calls wrote nothing — grants.yml is byte-identical.
+	plainRes, err := mcp.CallCustomMethod[*SkillsGetParams, *SkillsGetResult](
+		ctx, cs, "skills/get", &SkillsGetParams{URI: "skill://plain-domain/SKILL.md"})
+	if err != nil || plainRes.Content != plainSkillContent {
+		t.Fatalf("plain skill read after the rewrite: res=%+v err=%v", plainRes, err)
+	}
+	afterCalls, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterCalls) != string(rewritten) {
+		t.Fatalf("the server rewrote grants.yml:\nwant:\n%s\ngot:\n%s", rewritten, afterCalls)
+	}
+
+	// A fresh start from the rewritten file agrees (PRESERVE).
 	restarted := grant.NewStore(path)
 	if err := restarted.Load(); err != nil {
 		t.Fatal(err)
@@ -592,23 +634,22 @@ func TestSkillsStoreIsAStartupSnapshot(t *testing.T) {
 		t.Fatalf("restarted server lists %v, want only the plain skill", got)
 	}
 
-	// A revocation through the loaded store (same process) IS seen at the next
-	// call: the skill drops from the next list and skills/get refuses it.
-	// (A reload-per-call of grants.yml would be a deliberate change of this
-	// documented limit, not a bug fix.)
-	if !started.Revoke(rich.Fingerprint) {
+	// A revocation through the loaded store (same process) is still seen at the
+	// next call, with grants.yml unchanged: the last listed skill drops from
+	// the next list and skills/get refuses it by name.
+	if !started.Revoke(plain.Fingerprint) {
 		t.Fatal("fixture lost the in-store grant to revoke")
 	}
 	got = listSkills(cs)
-	if len(got) != 1 || got[0] != "skill://plain-domain/SKILL.md" {
-		t.Fatalf("after the in-store revocation the server lists %v, want only the plain skill", got)
+	if len(got) != 0 {
+		t.Fatalf("after the in-store revocation the server lists %v, want no skill", got)
 	}
 	_, err = mcp.CallCustomMethod[*SkillsGetParams, *SkillsGetResult](
-		ctx, cs, "skills/get", &SkillsGetParams{URI: "skill://rich-domain/SKILL.md"})
+		ctx, cs, "skills/get", &SkillsGetParams{URI: "skill://plain-domain/SKILL.md"})
 	if err == nil {
 		t.Fatal("skills/get on the in-store revoked skill must refuse")
 	}
-	if !strings.Contains(err.Error(), "skills/rich-domain/SKILL.md") {
+	if !strings.Contains(err.Error(), "skills/plain-domain/SKILL.md") {
 		t.Fatalf("error = %q, want it to name the skill", err.Error())
 	}
 }
