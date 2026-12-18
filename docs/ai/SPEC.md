@@ -923,6 +923,7 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 |---|---|---|---|
 | `faust validate [path]` | read | `--strict`, `--json` | Read-only. Repeat = identical output. Exit 0 ok, 2 config_invalid, 3 not_found. A manifest failure that carries an `unknown_field` violation (strict decode rejected fields this binary does not know) adds an additive hint naming the schema-skew cause — the binary may be older than the manifest — and pointing at `faust schema --json` (3.5, S1); the exit code and the violation codes (`decode_error`, `unknown_field`) are unchanged, and genuine YAML syntax/type errors and valid manifests behave exactly as before. |
 | `faust schema` | read | `--json` (mandatory) | Read-only. Emits, from the binary itself and offline, with no process spawn and no network call: the command tree with flags, the exit-code registry, the stable error-code registry, and the JSON Schema (draft 2020-12) of `faust.yml`. Repeated invocation is byte-identical. The document carries `contract_generation`: the deterministic identifier of the contract generation this binary serves — `sha256:` over the canonical JSON of the served contract itself (the marker excluded), computed by the binary and never hand-maintained; the same binary returns the same identifier on every run (invariant 5), and it changes when any served surface changes (S1). It reads no manifest and needs no repository. `schema` without `--json` exits 1 (usage). Purpose: an agent learns the contract without reading this document. |
+| `faust detect [path]` | read | `--json` (mandatory) | Read-only draft, never authority (S7, §11): prints an inferred `boundaries` candidate list for the repository addressed by `path` (a directory names the repository; default `./faust.yml`), reading and validating the manifest through the existing parser — exit 0 ok, 2 config_invalid (an invalid manifest), 3 not_found (the manifest cannot be found, or the tree root is unreadable) — then walking the repository tree (bounded: 6 levels, 20000 entries; a tripped bound adds a warning saying the list is partial) to propose candidates for `boundaries.deny_paths` (dotenv files, key material `.pem`/`.key`/`.p12`/`.pfx`, ssh private key names, root-level secret stores `secrets/`/`.secrets/` — the candidate value may be an exact repo-relative path (for example `config/.env.local`) or a glob such as `<top-level component>/**` (for example `certs/**`), with `.env*` for a root dotenv file), `boundaries.protected_paths` (root generated/vendored directories `dist`, `build`, `out`, `target`, `vendor`, `node_modules`, `generated`, `gen`, `coverage`, `__pycache__`, `.venv` → `<dir>/**`) and `boundaries.deny_classes` (the documented class ids whose code-owned globs in `internal/manifest` match at least one walked file — the class table is reused, never restated; `git_hooks` is judged only from real non-`.sample` files under `.git/hooks`, so the `.sample` files every clone ships never count); `.git` and the generated/secret root directories are not descended. Every row is `{field, value, evidence: [{kind, path, detail}], evidence_count, provenance}`: `field` names the exact manifest field (`boundaries.deny_paths` \| `boundaries.deny_classes` \| `boundaries.protected_paths`), `value` the candidate glob or class id, `evidence` at most 5 rows sorted by kind then path (`evidence_count` carries the total) and `provenance` last, always `inferred` — the only command that emits that class (4.6): a deterministic inference from filesystem evidence, never from a model and never a measurement. `--json` is mandatory as on `schema`: without it exit 1 usage. Idempotent: repeated invocations against the same tree are byte-identical and exit 0. **Draft, never authority:** no code path from `detect` reaches manifest Edit/Save, `faust.lock`, `grants.yml`, the index or any write — the manifest, the grants file and the state stay byte-identical after a run (tests pin both the no-write import/call surface of `internal/cli/detect.go` and the byte-identical manifest/grants/state); nothing detected is applied automatically, it spawns no process and makes no network call (invariant 9), and a candidate becomes policy only when a human declares it in the committed `faust.yml`. `next` carries one user entry saying so. |
 | `faust ls` | read | `--json`, `--all`, `--stale`, `--short` | Read-only. |
 | `faust show [short]` | read | `--json`, `--field <path>`, `--section <name>`, `--agents-md`, `--task <string>`, `--mode <pointer\|compiled>` | Read-only. No argument = current manifest. `--agents-md` and `--json` are mutually exclusive (together exit 1, usage); see 4.3.1. `--task <s>` renders only the contract sections `context.tasks` routes to tasks like `<s>` (most trigger hits, ties by declaration order), as compact text measured against the route's token budget (default 2000, floor 100); `--json` carries `task`, `route`, `sections`, `tokens_estimate`, `budget_tokens`, `over_budget`, `truncated`, `content` and the additive compact `digest` (route, sections, declared command keys, declared boundaries, capability/grant status, `tokens_estimate`, `budget_tokens`, `truncated`, `content`) in `data`; over-budget slices are truncated at the budget and reported, never silently; a task matching no route falls back to the full render marked `route: none` (3.3). `--task` and `--agents-md` are mutually exclusive (exit 1, usage). `--mode <pointer\|compiled>` governs the `--agents-md` block alone (4.3.1): without `--agents-md`, or with a value outside the pair, exit 1 (usage); the default is `compiled`, byte-identical to what `show --agents-md` rendered before the flag existed. Deterministic: same manifest + same task, same bytes; nothing executed, nothing written. `--task --json` carries the additive `data.contract_generation` key as the last key of data — the contract-generation identifier `schema --json` serves for the same binary (computed, never hand-maintained; plain `show --json` is unchanged). |
 | `faust init` | write | `--name`, `--short`, `--purpose`, `--path`, `--stack`, `--pack <lang>`, `--print`, `--force`, `--json`, `--dry-run`, `--agents-md`, `--mode <pointer\|compiled>` | Re-running with identical inputs produces a byte-identical file (stable key order, no timestamps). Existing valid manifest without `--force`: no write, exit 0. `--agents-md` installs the AGENTS.md block (4.3.1): atomic, idempotent, `--dry-run` prints the block and writes nothing. `--mode <pointer\|compiled>` accepts the delivery-mode vocabulary shared with `show --agents-md` (4.3.1) and governs the block `--agents-md` installs alone: `pointer` installs a block byte-identical to `show --agents-md --mode pointer` for the same manifest (the shared pointer renderer, never a second one), `compiled` (the default, explicit or omitted) installs exactly today's compiled block; without `--agents-md`, or with a value outside the pair, exit 1 (usage) writing nothing. The installed block never carries a grant command. `--pack <lang>` (`go`, `python`, `node`, `rust`) scaffolds the language pack's stack token and build/test commands: the pack's marker file(s) must exist in the repo root (any one is sufficient: `go.mod`; `pyproject.toml`/`requirements.txt`/`setup.py`; `package.json`; `Cargo.toml`), else exit 2 `config_invalid` with nothing written; an unknown pack is exit 1 `usage`; `--pack go` in a Go repo is byte-identical to auto-detection. |
@@ -1161,7 +1162,7 @@ final message. The vocabulary has exactly four classes:
 | `observed` | a declared check command was actually measured in this invocation | `check --json` and `delta --json` rows the run measured now (registration and compared runs), and nothing else |
 | `declared` | a recorded or replayed result, a manifest-declared boundary verdict, or a receipt proof entry | a replayed `check`/`delta` record; the `guard --json` verdict object (pre-tool allow/deny/fail-closed unreadable and advisory success) and `guard --suite --json` case rows; `receipt verify --json` proof rows |
 | `not_measured` | a check excluded by `--only` or otherwise unmeasured | a row `--only` excluded (`check`/`delta`); a check no measurement produced (a hole); a `--dry-run` plan row; an incomparable identity row |
-| `inferred` | reserved; **MUST never be emitted by any current command** | none — no current command derives a verdict by inference; a draft-only surface such as `detect` is the only future emitter, and today no `--json` output may carry this value |
+| `inferred` | a draft candidate derived by deterministic inference from evidence found in the repository tree — never from a model, never a measurement, never declared policy | `faust detect --json` rows only (`data.boundaries[].provenance`): a `boundaries` candidate inferred from a file or directory present in the tree; no verdict-bearing command emits this class, and nothing inferred is ever policy by itself |
 
 Precedence inside one check/delta row: excluded by `--only` is `not_measured`
 whatever else is true; a replayed (recorded) result is `declared`; a check
@@ -1181,10 +1182,17 @@ The advisory deny envelope keeps `data: null` and its `error.violations[]` rows
 `meta.exit_code`, and no row exists to tag.
 - `receipt verify --json`: `data.proof[].provenance`, last key of each proof
 row, always `declared`.
+- `detect --json` (S7): `data.boundaries[].provenance`, last key of each
+candidate row, always `inferred` — the row carries `field`, `value`,
+`evidence[]` (`{kind, path, detail}`), `evidence_count` and then
+`provenance`; `detect` is served as JSON only (`--json` mandatory) and is a
+draft for a human, never authority (§11).
 
 No verdict, exit code, error code, text line or read/write behaviour moves with
 the key: text output carries no provenance, the second identical run stays the
-documented replay, and reads stay read-only (invariant 9).
+documented replay, and reads stay read-only (invariant 9). No current command
+emits `inferred` except `faust detect` (a draft, never a verdict); every other
+command's rows carry only `observed`, `declared` or `not_measured`.
 
 ---
 
@@ -1742,8 +1750,24 @@ re-litigated:
   CVE-2025-53109/53110).
 - Sandboxing / execution isolation inside faust — rejected: cost L, belongs
   to the host/harness.
-- `faust detect` auto-inference of boundaries — deferred: no precedent of
-  machine-generated trust policy; v2+ candidate.
+- `faust detect` auto-inference of boundaries — **adopted in S7 as a
+draft-only read verb** (FORMAL SPEC revision; the former deferred item is
+closed as adopted, not re-litigated). `faust detect [path]` (4.3) prints an
+inferred `boundaries` candidate list — every row carries `provenance:
+"inferred"` (4.6) plus the evidence that produced it — for a human to review;
+it proposes only `boundaries` candidates, never creates or edits a manifest.
+**Extracted knowledge never becomes authoritative policy:** the output of
+`detect` is a draft. No code path from `detect` reaches manifest Edit/Save,
+`faust.lock`, `grants.yml`, the index or any write; nothing it infers is
+applied, granted or locked automatically; `guard`, `diff check` and every
+other verdict path judge only the committed `faust.yml` (plus the hardcoded
+always-blocked tier), never a `detect` result; and a boundary exists only once
+a human declares it in the committed manifest. The honest limit: detection is
+name- and glob-based inference over the working tree (dotenv files, key
+material, secret stores, generated/vendored directories and the documented
+boundary classes) — it cannot see secrets kept outside the tree, does not read
+file contents, and proposes nothing for `deny_commands`; it never contacts or
+launches the manifest's services or commands (invariant 9).
 - Environment/toolchain provisioning — rejected: faust declares,
   devcontainer/mise/Nix provision.
 - Generated prose docs — rejected: rot evidence (arXiv 2606.09090 — 23% of

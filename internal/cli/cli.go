@@ -168,6 +168,7 @@ var contractCommands = map[string]bool{
 	"status": true, "plan": true, "guard": true, "diff": true, "receipt": true, "suite": true,
 	"grant": true, "mcp": true,
 	"baseline": true, "check": true, "delta": true,
+	"detect": true,
 }
 
 const helpText = `faust — the pact between a repo and your agent
@@ -178,6 +179,7 @@ Usage:
 Commands:
   validate [path]              check faust.yml against the contract (exit 0/2/3)
   schema                       serve the contract as JSON: command tree, exit/error codes, faust.yml schema (--json mandatory)
+  detect [path]                print an inferred boundaries candidate list with the evidence behind each row. A DRAFT for a human, never authority: every row carries provenance "inferred", nothing is written, granted or locked, and no code path reaches manifest edit/save, the lockfile or grants. Read-only, --json mandatory (as on schema), byte-identical on repeat; exit 0 ok, 1 usage, 2 config_invalid, 3 not_found. The manifest is never modified by this command.
   ls                           list the contract surfaces of faust.yml
   show [path]                  render faust.yml (text, --json, or --agents-md)
   init                         create faust.yml (and the AGENTS.md block) in this repository
@@ -239,6 +241,13 @@ Add/edit/rm flags:
 Show flags:
   --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget, plus the additive compact digest (route, sections, commands, boundaries, capability/grant status) in data.digest; a task matching no route falls back to the full render, marked route: none; plan: embed the same slice, digest included, under data.task_slice for a one-call landing (read-only)
   --mode <pointer|compiled>  show|init --agents-md: pointer emits a short block naming the contract and the commands that expand it (no compiled copy to rot); compiled is the default and the full delivery block; show is read-only, init installs the chosen block atomically and idempotently
+
+Detect flags:
+  detect takes no flags of its own: --json is mandatory (as on schema; without it exit 1 usage).
+  It prints data.manifest_path, data.root and data.boundaries[] — each row
+  {field, value, evidence: [{kind, path, detail}], evidence_count, provenance} with
+  provenance last and always "inferred" (SPEC §4.6). Exit 0 ok, 2 config_invalid,
+  3 not_found; repeated invocations are byte-identical and write nothing.
 
 Scan flags:
   --root <dir>       workspace root to scan (repeatable; default: configured roots, then $HOME)
@@ -336,7 +345,10 @@ in next — commands, checks, boundaries, context routes, the declared context
 docs and links, the manifest version, tooling and the additive orientation
 object (the machine facts an agent cites: prompt, exit codes, limits, envelope
 fingerprint) — a pure read: loads nothing, executes nothing, writes nothing,
-no network call).
+no network call), and detect (the inferred boundaries candidate list: a draft
+for a human, never authority — every row carries provenance "inferred" plus the
+evidence that produced it, --json is mandatory as on schema, and nothing is
+written: the manifest, the lockfile and grants are out of its reach).
 Other commands
 exit 1 (usage).
 `
@@ -382,6 +394,14 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 			return usageError(prog, f, "schema requires --json: the contract is served as one JSON document", cmdName, stdout, stderr)
 		}
 		return runSchema(stdout)
+	case "detect":
+		if len(positional) > 2 {
+			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		if !f.JSON {
+			return usageError(prog, f, "detect requires --json: the inferred candidate list is served as one JSON document", cmdName, stdout, stderr)
+		}
+		return runDetect(f, positional[1:], stdout)
 	case "ls":
 		if len(positional) > 1 {
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)

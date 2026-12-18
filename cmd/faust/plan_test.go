@@ -568,7 +568,7 @@ func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 
 	// The tree is exactly the SPEC §4.3 set plus `plan`, in contract order.
 	wantOrder := []string{
-		"validate", "schema", "ls", "show", "init", "add", "edit", "rm",
+		"validate", "schema", "detect", "ls", "show", "init", "add", "edit", "rm",
 		"scan", "up", "down", "status", "plan", "baseline", "delta", "check",
 		"guard", "diff check", "receipt verify",
 		"suite plan", "suite apply", "suite check", "suite lock",
