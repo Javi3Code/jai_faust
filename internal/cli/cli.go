@@ -442,7 +442,40 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 	if contractCommands[cmdName] {
 		return usageError(prog, f, fmt.Sprintf("command %q is not implemented in this build", cmdName), cmdName, stdout, stderr)
 	}
+	if msg, ok := declaredCommandCorrection(f, cmdName); ok {
+		return usageError(prog, f, msg, cmdName, stdout, stderr)
+	}
 	return usageError(prog, f, fmt.Sprintf("unknown command %q", cmdName), cmdName, stdout, stderr)
+}
+
+// declaredCommandCorrection implements the corrective unknown-command message
+// (SPEC §4.4, faust-agent-accessibility S3): when the unknown name is a key
+// the reachable manifest declares under `commands`, the usage error names the
+// real surface — the declared key and the contract-expanding commands —
+// instead of leaving the agent to guess. Read-only (invariant 9: reads never
+// execute): it reads and parses the manifest, spawns nothing, writes nothing.
+// A missing, unreadable or invalid manifest, or a name no manifest declares,
+// falls back to the plain unknown-command message; exit 1 and error.code
+// `usage` are unchanged in every case.
+func declaredCommandCorrection(f flags, cmdName string) (string, bool) {
+	mp := f.Manifest
+	if mp == "" {
+		mp = "faust.yml"
+	}
+	data, err := os.ReadFile(mp)
+	if err != nil {
+		return "", false
+	}
+	m, issues := manifest.Parse(data)
+	if m == nil || len(issues) > 0 {
+		return "", false
+	}
+	if _, ok := m.Commands[cmdName]; !ok {
+		return "", false
+	}
+	return fmt.Sprintf("unknown command %q: %s declares commands.%s; faust expands contracts "+
+		"(faust show, faust plan, faust check) rather than exposing manifest commands as subcommands",
+		cmdName, mp, cmdName), true
 }
 
 // valueFlagNames are the flags that consume the next argv token; commandToken

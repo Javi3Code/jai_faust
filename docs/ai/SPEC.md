@@ -1054,7 +1054,7 @@ harness does read: `AGENTS.md`.
 | Code | Name | Meaning | Example trigger |
 |---|---|---|---|
 | 0 | `ok` | Success, including a converged no-op. | `faust up` when everything is already up. |
-| 1 | `usage` | Bad invocation: unknown command or flag, missing required argument, conflicting flags. | `faust show --nope` |
+| 1 | `usage` | Bad invocation: unknown command or flag, missing required argument, conflicting flags. An unknown command whose name is a key declared in the reachable manifest's `commands` (e.g. `faust test` when `commands.test` exists) still exits 1, but its message is corrective: it names the declared key and points at the contract-expanding commands (`faust show`, `faust plan`, `faust check`), because faust expands contracts rather than exposing manifest commands as subcommands; every other unknown name keeps the plain `unknown command` message, and a missing or invalid manifest never changes it. The lookup is read-only (invariant 9); with `--json` the correction is additive text inside `error.message`, `error.code` and exit 1 unchanged. | `faust show --nope` |
 | 2 | `config_invalid` | Manifest, machine config, index or lockfile is invalid or drifted. | Unknown field in `faust.yml`; `suite check` after a capability edit. |
 | 3 | `not_found` | The addressed object does not exist. | `faust show nope`; `faust rm service.db` when `db` is absent. |
 | 4 | `external_failure` | A tool faust invoked failed or timed out (`sh`, a child service, a probe target), or nothing was measured when a green would need it. | A service crashes before readiness within `--timeout`; `faust delta` replaying a recorded identity for an unchanged tree (nothing was measured now, so `--remeasure` or an edit is what produces a verdict). |

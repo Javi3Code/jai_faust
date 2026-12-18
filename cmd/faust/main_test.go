@@ -463,6 +463,65 @@ func TestUnknownCommandExit1(t *testing.T) {
 	}
 }
 
+// declaredCommandsManifest is e2eManifest plus a commands section, so a test
+// can guess a manifest command name (`faust test`) the way the recorded bench
+// failure did (run 09 of runs-land-n12e: bare unknown command "test").
+const declaredCommandsManifest = e2eManifest + `commands:
+  test: go test ./...
+  build: go build ./...
+`
+
+// S3.1/S3.3: an unknown command whose name is a key declared in the
+// reachable manifest's `commands` exits 1 with the corrective message naming
+// the real surface; in JSON mode error.code stays `usage` and the correction
+// is additive text inside error.message.
+func TestUnknownCommandDeclaredKeyCorrective(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, declaredCommandsManifest)
+	want := "faust: unknown command \"test\": faust.yml declares commands.test; faust expands " +
+		"contracts (faust show, faust plan, faust check) rather than exposing manifest commands as subcommands\n"
+	r := runFaust(t, bin, repo, "test")
+	if r.exit != 1 || r.stdout != "" || r.stderr != want {
+		t.Fatalf("corrective unknown-command handling wrong: %+v", r)
+	}
+	rj := runFaust(t, bin, repo, "--json", "test")
+	if rj.exit != 1 || !json.Valid([]byte(rj.stdout)) {
+		t.Fatalf("--json corrective envelope broken: exit %d stdout %q", rj.exit, rj.stdout)
+	}
+	var env map[string]any
+	json.Unmarshal([]byte(rj.stdout), &env)
+	errObj, _ := env["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "usage" {
+		t.Fatalf("usage envelope error wrong: %v", errObj)
+	}
+	jsonMsg := strings.TrimSuffix(strings.TrimPrefix(want, "faust: "), "\n")
+	if errObj["message"] != jsonMsg {
+		t.Fatalf("error.message = %v, want %q", errObj["message"], jsonMsg)
+	}
+}
+
+// S3.2: in the same repo an unrelated unknown name keeps the plain message
+// byte-identical.
+func TestUnknownCommandUnrelatedNameInDeclaredRepo(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, declaredCommandsManifest)
+	r := runFaust(t, bin, repo, "bogus-command")
+	if r.exit != 1 || r.stdout != "" || r.stderr != "faust: unknown command \"bogus-command\"\n" {
+		t.Fatalf("unknown command handling wrong: %+v", r)
+	}
+}
+
+// S3.2: no valid manifest reachable (none at the cwd) — the message stays the
+// current one; no new failure mode, no new exit code.
+func TestUnknownCommandNoManifestReachable(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, "")
+	r := runFaust(t, bin, repo, "test")
+	if r.exit != 1 || r.stdout != "" || r.stderr != "faust: unknown command \"test\"\n" {
+		t.Fatalf("unknown command handling wrong: %+v", r)
+	}
+}
+
 func TestHelpAndVersion(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, e2eManifest)
