@@ -1266,8 +1266,10 @@ func TestConfigFromEnv(t *testing.T) {
 }
 
 // TestResolvePiBin pins the S6.1 resolution order of the agent CLI:
-// PI_BIN wins over everything; with PI_BIN unset the pi on PATH is
-// resolved (exec.LookPath); the pinned absolute path is a fallback used
+// PI_BIN wins over everything WHEN IT EXISTS — a stale PI_BIN fails the
+// resolution with the same clear message instead of reaching a bare
+// fork/exec error (R2-PIBIN-GUARANTEE); with PI_BIN unset the pi on PATH
+// is resolved (exec.LookPath); the pinned absolute path is a fallback used
 // only when it actually exists; and when nothing resolves the error names
 // PI_BIN and PATH instead of forking a missing binary and losing the run.
 func TestResolvePiBin(t *testing.T) {
@@ -1276,6 +1278,12 @@ func TestResolvePiBin(t *testing.T) {
 	if err := os.WriteFile(piOnPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	dir := t.TempDir()
+	customPi := filepath.Join(dir, "custom-pi")
+	if err := os.WriteFile(customPi, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stalePiBin := filepath.Join(dir, "stale-pi")
 	emptyDir := t.TempDir()
 	fallbackDir := t.TempDir()
 	existingFallback := filepath.Join(fallbackDir, "pinned-pi")
@@ -1293,11 +1301,18 @@ func TestResolvePiBin(t *testing.T) {
 		wantErrContains []string
 	}{
 		{
-			name:     "PI_BIN wins over the pi on PATH and over the pinned fallback",
+			name:     "PI_BIN wins over the pi on PATH and over the pinned fallback when it exists",
 			pathDir:  piDir,
-			piBin:    "/custom/pi",
+			piBin:    customPi,
 			fallback: existingFallback,
-			want:     "/custom/pi",
+			want:     customPi,
+		},
+		{
+			name:            "a stale PI_BIN fails the resolution instead of reaching the pi on PATH or a bare fork/exec error",
+			pathDir:         piDir,
+			piBin:           stalePiBin,
+			fallback:        existingFallback,
+			wantErrContains: []string{"PI_BIN", "PATH"},
 		},
 		{
 			name:     "PI_BIN unset resolves the pi on PATH",

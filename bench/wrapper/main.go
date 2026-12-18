@@ -45,11 +45,12 @@ const (
 	// The pinned fallback agent CLI path of this machine (pi 1.8.0) and
 	// the fixed model flag: both arms run this exact command with these
 	// flags unchanged. The pinned path is the LAST resort of the
-	// resolution order (resolvePiBin): PI_BIN wins over everything, then
-	// the pi found on PATH, and only when neither resolves does the
-	// pinned path apply — and only when it actually exists (S6.1). A
-	// version directory can vanish between batches; silently forking a
-	// missing binary loses the run.
+	// resolution order (resolvePiBin): PI_BIN wins over everything when
+	// it exists — a stale PI_BIN fails the resolution instead of reaching
+	// a bare fork/exec error — then the pi found on PATH, and only when
+	// neither resolves does the pinned path apply, and only when it
+	// actually exists (S6.1). A version directory can vanish between
+	// batches; silently forking a missing binary loses the run.
 	defaultPiBin = "/Users/javitxy/.gentle-shell/versions/5.1.0-1.8.0/node_modules/.bin/pi"
 	defaultModel = "omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp"
 	defaultFlow  = "cold-build-test"
@@ -91,15 +92,20 @@ type config struct {
 }
 
 // resolvePiBin picks the agent CLI binary in one order (S6.1): PI_BIN
-// wins over everything; with PI_BIN unset the pi found on PATH is used
-// (exec.LookPath); the pinned absolute path is a fallback used only when
-// it actually exists. When nothing resolves, the error names PI_BIN and
-// PATH: the wrapper fails before the agent runs instead of silently
-// forking a missing binary and losing the run to a bare
-// "fork/exec ...: no such file or directory".
+// wins over everything when it exists — a PI_BIN that is set but missing
+// fails the resolution with the same clear message instead of reaching a
+// bare fork/exec error (R2-PIBIN-GUARANTEE); with PI_BIN unset the pi
+// found on PATH is used (exec.LookPath); the pinned absolute path is a
+// fallback used only when it actually exists. When nothing resolves, the
+// error names PI_BIN and PATH: the wrapper fails before the agent runs
+// instead of silently forking a missing binary and losing the run to a
+// bare "fork/exec ...: no such file or directory".
 func resolvePiBin(get func(string) string, fallback string) (string, error) {
 	if bin := get("PI_BIN"); bin != "" {
-		return bin, nil
+		if fi, err := os.Stat(bin); err == nil && !fi.IsDir() {
+			return bin, nil
+		}
+		return "", fmt.Errorf("pi agent binary not resolved: PI_BIN is set to %q but that file does not exist; put pi on PATH (PATH=%q) or point PI_BIN at the pi executable", bin, get("PATH"))
 	}
 	if path, err := exec.LookPath(agentName); err == nil {
 		return path, nil

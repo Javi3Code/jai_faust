@@ -32,11 +32,14 @@ const (
 	// The pi binary and its invocation mirror bench/wrapper/main.go. The
 	// wrapper cannot be used here: it writes arm-labeled artifacts, and a
 	// judge must never see an arm. The pinned path is the LAST resort of
-	// the resolution order (resolveJudgePI): PI_BIN wins over everything,
-	// then the pi found on PATH, and only when neither resolves does the
-	// pinned path apply — and only when it actually exists (S7.1). A
-	// version directory can vanish between batches; silently forking a
-	// missing binary fails every judge call with a bare exec error.
+	// the resolution order (resolveJudgePI): PI_BIN wins over everything
+	// when it exists — a stale PI_BIN fails the resolution with the same
+	// clear message instead of reaching a bare exec error
+	// (R2-PIBIN-GUARANTEE) — then the pi found on PATH, and only when
+	// neither resolves does the pinned path apply, and only when it
+	// actually exists (S7.1). A version directory can vanish between
+	// batches; silently forking a missing binary fails every judge call
+	// with a bare exec error.
 	defaultJudgePiBin = "/Users/javitxy/.gentle-shell/versions/5.1.0-1.8.0/node_modules/.bin/pi"
 
 	judgeNotesMaxRunes = 200
@@ -639,22 +642,52 @@ func writeJudgeRecord(dir string, rec JudgeRecord) error {
 }
 
 // resolveJudgePI picks the judge's agent CLI in one order, mirroring
-// bench/wrapper's resolvePiBin (S7.1): PI_BIN wins over everything; with
-// PI_BIN unset the pi found on PATH is used (exec.LookPath); the pinned
-// absolute path is a fallback used only when it actually exists. When
-// nothing resolves, the error names PI_BIN and PATH: the judge fails with
-// a clear reason instead of forking a missing binary.
+// bench/wrapper's resolvePiBin (S7.1): PI_BIN wins over everything when it
+// exists — a PI_BIN that is set but missing fails the resolution with the
+// same clear message instead of reaching a bare fork/exec error
+// (R2-PIBIN-GUARANTEE); with PI_BIN unset the pi found on PATH is used;
+// the pinned absolute path is a fallback used only when it actually exists.
+// When nothing resolves, the error names PI_BIN and PATH: the judge fails
+// with a clear reason instead of forking a missing binary.
+//
+// Every dependency is an input (R2-GETENV-SPLIT/R3-001): the environment —
+// including the PATH that is searched and the PATH named in the diagnostic
+// — comes from getenv, and the pinned fallback from the caller. The
+// function reads no process-global state, so a caller-supplied environment
+// and the diagnostic can never disagree, and the resolution is testable
+// without mutating the test process's PATH.
 func resolveJudgePI(getenv func(string) string, fallback string) (string, error) {
 	if bin := getenv("PI_BIN"); bin != "" {
-		return bin, nil
+		if fi, err := os.Stat(bin); err == nil && !fi.IsDir() {
+			return bin, nil
+		}
+		return "", fmt.Errorf("pi agent binary not resolved: PI_BIN is set to %q but that file does not exist; put pi on PATH (PATH=%q) or point PI_BIN at the pi executable", bin, getenv("PATH"))
 	}
-	if path, err := exec.LookPath("pi"); err == nil {
+	if path, ok := lookPathIn(getenv("PATH"), "pi"); ok {
 		return path, nil
 	}
 	if fi, err := os.Stat(fallback); err == nil && !fi.IsDir() {
 		return fallback, nil
 	}
 	return "", fmt.Errorf("pi agent binary not resolved: set PI_BIN to the pi executable, or put pi on PATH (PATH=%q); the pinned fallback %s does not exist", getenv("PATH"), fallback)
+}
+
+// lookPathIn finds name in the PATH string, mirroring exec.LookPath's
+// search for a bare name: PATH directories in order, the first entry that
+// is an existing non-directory file with an executable bit wins. The PATH
+// comes from the caller's environment, never from the process-global one,
+// so the PATH searched and any diagnostic naming it are the same value.
+func lookPathIn(pathList, name string) (string, bool) {
+	for _, dir := range filepath.SplitList(pathList) {
+		if dir == "" {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
+			return candidate, true
+		}
+	}
+	return "", false
 }
 
 // judgeChildEnv is deliberately minimal: no BENCH_ARM, no BENCH_FLOW, no

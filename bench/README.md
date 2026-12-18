@@ -941,8 +941,10 @@ go run ./bench/cmd/bench judge --flow <name> --out <dir> --model <id> [--harness
 
 `--model` is required and is the judge's identity, not a default; `PI_BIN`
 overrides the pi binary, otherwise the judge resolves it exactly like the
-wrapper: `PI_BIN`, then the `pi` on `PATH`, then the pinned absolute path
-in `judge.go` — and only when that path actually exists. When nothing
+wrapper: `PI_BIN` — which must exist, because a stale `PI_BIN` fails the
+resolution with the same clear message instead of reaching a bare
+`fork/exec` error — then the `pi` on `PATH`, then the pinned absolute path
+in `judge.go`, and only when that path actually exists. When nothing
 resolves, every judge call fails with a message naming `PI_BIN` and `PATH`
 (the run trees are marked unjudgeable, exit 4) instead of forking a missing
 binary; see bench/wrapper/README.md for the wrapper's identical order.

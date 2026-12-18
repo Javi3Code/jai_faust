@@ -455,17 +455,27 @@ func TestDecideStillWorksWithoutJudge(t *testing.T) {
 }
 
 // TestResolveJudgePI pins the S7.1 resolution order of the judge's agent
-// CLI, mirroring the wrapper's resolvePiBin: PI_BIN wins over everything;
-// with PI_BIN unset the pi on PATH is resolved (exec.LookPath); the pinned
-// absolute path is a fallback used only when it actually exists; and when
-// nothing resolves the error names PI_BIN and PATH instead of forking a
-// missing binary and failing every judge call with a bare exec error.
+// CLI, mirroring the wrapper's resolvePiBin: PI_BIN wins over everything
+// WHEN IT EXISTS — a stale PI_BIN fails the resolution with the same clear
+// message instead of reaching a bare fork/exec error (R2-PIBIN-GUARANTEE);
+// with PI_BIN unset the pi on PATH is resolved; the pinned absolute path is
+// a fallback used only when it actually exists; and when nothing resolves
+// the error names PI_BIN and PATH. The PATH searched is the one the
+// injected environment carries (R2-GETENV-SPLIT/R3-001): this test never
+// mutates the process-global PATH, so the environment the function is
+// handed is exactly the environment it resolves against.
 func TestResolveJudgePI(t *testing.T) {
 	piDir := t.TempDir()
 	piOnPath := filepath.Join(piDir, "pi")
 	if err := os.WriteFile(piOnPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	dir := t.TempDir()
+	customPi := filepath.Join(dir, "custom-pi")
+	if err := os.WriteFile(customPi, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stalePiBin := filepath.Join(dir, "stale-pi")
 	emptyDir := t.TempDir()
 	fallbackDir := t.TempDir()
 	existingFallback := filepath.Join(fallbackDir, "pinned-pi")
@@ -483,14 +493,21 @@ func TestResolveJudgePI(t *testing.T) {
 		wantErrContains []string
 	}{
 		{
-			name:     "PI_BIN wins over the pi on PATH and over the pinned fallback",
+			name:     "PI_BIN wins over the pi on PATH and over the pinned fallback when it exists",
 			pathDir:  piDir,
-			piBin:    "/custom/pi",
+			piBin:    customPi,
 			fallback: existingFallback,
-			want:     "/custom/pi",
+			want:     customPi,
 		},
 		{
-			name:     "PI_BIN unset resolves the pi on PATH",
+			name:            "a stale PI_BIN fails the resolution instead of reaching the pi on PATH or a bare fork/exec error",
+			pathDir:         piDir,
+			piBin:           stalePiBin,
+			fallback:        existingFallback,
+			wantErrContains: []string{"PI_BIN", "PATH"},
+		},
+		{
+			name:     "PI_BIN unset resolves the pi on the PATH the environment carries",
 			pathDir:  piDir,
 			fallback: missingFallback,
 			want:     piOnPath,
@@ -511,8 +528,7 @@ func TestResolveJudgePI(t *testing.T) {
 	for _, tc := range tests {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("PATH", tc.pathDir)
-			env := map[string]string{}
+			env := map[string]string{"PATH": tc.pathDir}
 			if tc.piBin != "" {
 				env["PI_BIN"] = tc.piBin
 			}
