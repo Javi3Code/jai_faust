@@ -767,3 +767,220 @@ func TestInitAgentsMDDryRunWritesNothing(t *testing.T) {
 	}
 	assertSnapshotUnchanged(t, repo2, before2)
 }
+
+// ---- init --agents-md --mode pointer|compiled (S5 of faust-ontological-synergy) ----
+
+// TestInitAgentsMDPointerModeInstallsBlockIdenticalToShow (S5.1/S5.2/S5.3):
+// `init --agents-md --mode pointer` installs a block byte-identical to
+// `show --agents-md --mode pointer` for the same manifest, atomically and
+// idempotently, and never installs a grant command.
+func TestInitAgentsMDPointerModeInstallsBlockIdenticalToShow(t *testing.T) {
+	bin := faustBin(t)
+	repo := initRepo(t, true)
+	before := snapshot(t, repo)
+
+	// --dry-run prints the pointer block and writes nothing (scratch dir
+	// stays untouched; the flags describe the scaffold the real run creates).
+	rd := runFaust(t, bin, repo, "init", "--agents-md", "--mode", "pointer", "--dry-run", "--name", "demo", "--short", "demo", "--purpose", initPurpose)
+	if rd.exit != 0 {
+		t.Fatalf("dry-run exit = %d, want 0 (stdout: %q stderr: %q)", rd.exit, rd.stdout, rd.stderr)
+	}
+	if rd.stderr != "" {
+		t.Fatalf("dry-run stderr = %q, want empty", rd.stderr)
+	}
+	wantPointerBlock := rd.stdout
+	if !strings.Contains(wantPointerBlock, "Pointer mode: the contract of this repository is `faust.yml`") {
+		t.Fatalf("dry-run stdout is not the pointer block:\n%s", wantPointerBlock)
+	}
+	if strings.Contains(wantPointerBlock, "Commands:") {
+		t.Fatalf("pointer block must not inline the compiled command section:\n%s", wantPointerBlock)
+	}
+	if strings.Contains(wantPointerBlock, "faust grant") {
+		t.Fatalf("pointer block must never install a grant command:\n%s", wantPointerBlock)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+
+	// Real install in a scratch directory: creates both files.
+	r := runFaust(t, bin, repo, "init", "--agents-md", "--mode", "pointer", "--name", "demo", "--short", "demo", "--purpose", initPurpose)
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if r.stdout != "faust.yml: created\nAGENTS.md: created\n" {
+		t.Fatalf("stdout = %q, want %q", r.stdout, "faust.yml: created\nAGENTS.md: created\n")
+	}
+	if got := readFileExact(t, filepath.Join(repo, "faust.yml")); got != wantScaffoldGo {
+		t.Fatalf("faust.yml = %q, want %q", got, wantScaffoldGo)
+	}
+	installed := readFileExact(t, filepath.Join(repo, "AGENTS.md"))
+	if installed != wantPointerBlock {
+		t.Fatalf("AGENTS.md = %q, want the pointer block %q", installed, wantPointerBlock)
+	}
+	if strings.Contains(installed, "faust grant") {
+		t.Fatalf("installed AGENTS.md must never carry a grant command:\n%s", installed)
+	}
+	assertNoLitter(t, repo)
+
+	// Byte-identical to `show --agents-md --mode pointer`: show appends the
+	// S27.2 machine-state line after the block, never inside it.
+	rs := runFaust(t, bin, repo, "show", "--agents-md", "--mode", "pointer")
+	if rs.exit != 0 {
+		t.Fatalf("show --agents-md --mode pointer exit = %d (stderr: %q)", rs.exit, rs.stderr)
+	}
+	const checksNotGranted = "declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them\n"
+	if want := installed + checksNotGranted; rs.stdout != want {
+		t.Fatalf("installed pointer block plus the machine-state line diverges from show --agents-md --mode pointer:\n%q\n%q", want, rs.stdout)
+	}
+
+	// Idempotency (S5.2): a second identical run writes nothing and reports
+	// changed:false.
+	before2 := snapshot(t, repo)
+	r2 := runFaust(t, bin, repo, "init", "--agents-md", "--mode", "pointer", "--name", "demo", "--short", "demo", "--purpose", initPurpose)
+	if r2.exit != 0 {
+		t.Fatalf("second run exit = %d, want 0 (stdout: %q stderr: %q)", r2.exit, r2.stdout, r2.stderr)
+	}
+	if r2.stdout != "faust.yml: unchanged\nAGENTS.md: unchanged\n" {
+		t.Fatalf("second run stdout = %q, want %q", r2.stdout, "faust.yml: unchanged\nAGENTS.md: unchanged\n")
+	}
+	assertSnapshotUnchanged(t, repo, before2)
+	rj := runFaust(t, bin, repo, "init", "--agents-md", "--mode", "pointer", "--name", "demo", "--short", "demo", "--purpose", initPurpose, "--json")
+	if rj.exit != 0 {
+		t.Fatalf("--json second run exit = %d (stdout: %q)", rj.exit, rj.stdout)
+	}
+	env := requireEnvelope(t, rj)
+	data, _ := env["data"].(map[string]any)
+	if data == nil || data["changed"] != false || data["agents_md_changed"] != false {
+		t.Fatalf("data wrong on converged second run: %v", env["data"])
+	}
+	if data["agents_md_path"] != filepath.Join(realPath(t, repo), "AGENTS.md") {
+		t.Fatalf("agents_md_path = %v", data["agents_md_path"])
+	}
+	assertSnapshotUnchanged(t, repo, before2)
+}
+
+// TestInitAgentsMDPointerModeReplacesCompiledBlockRegion (S5.2): switching an
+// already-installed compiled block to pointer replaces only the marker region,
+// preserves outer content, and converges on the next identical run.
+func TestInitAgentsMDPointerModeReplacesCompiledBlockRegion(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, wantScaffoldGo)
+	outer := "# Title\n\nSome notes.\n\n" + wantAgentsBlockGo + "\n## After\n"
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte(outer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rd := runFaust(t, bin, repo, "init", "--agents-md", "--mode", "pointer", "--dry-run")
+	if rd.exit != 0 {
+		t.Fatalf("dry-run exit = %d (stdout: %q stderr: %q)", rd.exit, rd.stdout, rd.stderr)
+	}
+	pointerBlock := rd.stdout
+	r := runFaust(t, bin, repo, "init", "--agents-md", "--mode", "pointer")
+	if r.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if r.stdout != "faust.yml: unchanged\nAGENTS.md: updated\n" {
+		t.Fatalf("stdout = %q, want %q", r.stdout, "faust.yml: unchanged\nAGENTS.md: updated\n")
+	}
+	want := "# Title\n\nSome notes.\n\n" + pointerBlock + "\n## After\n"
+	if got := readFileExact(t, filepath.Join(repo, "AGENTS.md")); got != want {
+		t.Fatalf("AGENTS.md = %q, want %q", got, want)
+	}
+	before := snapshot(t, repo)
+	r2 := runFaust(t, bin, repo, "init", "--agents-md", "--mode", "pointer")
+	if r2.exit != 0 || r2.stdout != "faust.yml: unchanged\nAGENTS.md: unchanged\n" {
+		t.Fatalf("second run: %+v", r2)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+}
+
+// TestInitAgentsMDCompiledModeByteIdenticalToFlagless (S5.1 PRESERVE): the
+// explicit `--mode compiled` installs exactly the bytes the flagless
+// `init --agents-md` installs and `show --agents-md` (default) renders.
+func TestInitAgentsMDCompiledModeByteIdenticalToFlagless(t *testing.T) {
+	bin := faustBin(t)
+	repoPlain := initRepo(t, true)
+	repoCompiled := initRepo(t, true)
+	r1 := runFaust(t, bin, repoPlain, "init", "--agents-md", "--name", "demo", "--short", "demo", "--purpose", initPurpose)
+	if r1.exit != 0 {
+		t.Fatalf("flagless exit = %d (stdout: %q stderr: %q)", r1.exit, r1.stdout, r1.stderr)
+	}
+	r2 := runFaust(t, bin, repoCompiled, "init", "--agents-md", "--mode", "compiled", "--name", "demo", "--short", "demo", "--purpose", initPurpose)
+	if r2.exit != 0 {
+		t.Fatalf("--mode compiled exit = %d (stdout: %q stderr: %q)", r2.exit, r2.stdout, r2.stderr)
+	}
+	if r2.stdout != r1.stdout {
+		t.Fatalf("--mode compiled stdout = %q, want flagless %q", r2.stdout, r1.stdout)
+	}
+	if r2.stderr != "" {
+		t.Fatalf("--mode compiled stderr = %q, want empty", r2.stderr)
+	}
+	if got := readFileExact(t, filepath.Join(repoPlain, "faust.yml")); got != wantScaffoldGo {
+		t.Fatalf("flagless faust.yml = %q, want %q", got, wantScaffoldGo)
+	}
+	if got := readFileExact(t, filepath.Join(repoCompiled, "faust.yml")); got != wantScaffoldGo {
+		t.Fatalf("--mode compiled faust.yml = %q, want %q", got, wantScaffoldGo)
+	}
+	plainAgents := readFileExact(t, filepath.Join(repoPlain, "AGENTS.md"))
+	compiledAgents := readFileExact(t, filepath.Join(repoCompiled, "AGENTS.md"))
+	if plainAgents != wantAgentsBlockGo {
+		t.Fatalf("flagless AGENTS.md = %q, want %q", plainAgents, wantAgentsBlockGo)
+	}
+	if compiledAgents != plainAgents {
+		t.Fatalf("--mode compiled AGENTS.md = %q, want flagless %q", compiledAgents, plainAgents)
+	}
+	rs := runFaust(t, bin, repoCompiled, "show", "--agents-md")
+	if rs.exit != 0 {
+		t.Fatalf("show --agents-md exit = %d (stderr: %q)", rs.exit, rs.stderr)
+	}
+	const checksNotGranted = "declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them\n"
+	if want := compiledAgents + checksNotGranted; rs.stdout != want {
+		t.Fatalf("installed compiled block plus the machine-state line diverges from show --agents-md:\n%q\n%q", want, rs.stdout)
+	}
+}
+
+// TestInitModeUsageErrors (S5.1): `--mode` governs the `--agents-md` block
+// alone, in init as in show. A mode without the block it governs, or a value
+// outside `pointer|compiled`, exits 1 (usage) before anything is read or
+// written.
+func TestInitModeUsageErrors(t *testing.T) {
+	bin := faustBin(t)
+	repo := initRepo(t, true)
+	before := snapshot(t, repo)
+	cases := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{
+			name:    "mode without agents-md",
+			args:    []string{"init", "--mode", "pointer", "--name", "demo", "--short", "demo", "--purpose", initPurpose},
+			wantErr: "faust: init: --mode applies to --agents-md only\n",
+		},
+		{
+			name:    "unknown mode value",
+			args:    []string{"init", "--agents-md", "--mode", "bogus", "--name", "demo", "--short", "demo", "--purpose", initPurpose},
+			wantErr: "faust: init: --mode must be pointer or compiled, got \"bogus\"\n",
+		},
+	}
+	for _, tc := range cases {
+		r := runFaust(t, bin, repo, tc.args...)
+		if r.exit != 1 {
+			t.Fatalf("%s: exit = %d, want 1 (stdout: %q stderr: %q)", tc.name, r.exit, r.stdout, r.stderr)
+		}
+		if r.stdout != "" {
+			t.Fatalf("%s: stdout = %q, want empty", tc.name, r.stdout)
+		}
+		if r.stderr != tc.wantErr {
+			t.Fatalf("%s: stderr = %q, want %q", tc.name, r.stderr, tc.wantErr)
+		}
+		assertSnapshotUnchanged(t, repo, before)
+	}
+	rj := runFaust(t, bin, repo, "init", "--agents-md", "--mode", "bogus", "--name", "demo", "--short", "demo", "--purpose", initPurpose, "--json")
+	if rj.exit != 1 {
+		t.Fatalf("--json exit = %d, want 1 (stdout: %q)", rj.exit, rj.stdout)
+	}
+	env := requireEnvelope(t, rj)
+	errObj, _ := env["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "usage" {
+		t.Fatalf("error wrong: %v", errObj)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+}

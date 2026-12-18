@@ -39,7 +39,7 @@ full command surface:
 | v3 expander | `suite plan\|apply\|check\|lock` |
 | v4 grant boundary | `grant`, `mcp` — `mcp --serve` declares the MCP Skills extension (`io.modelcontextprotocol/skills`) and, when at least one skill is granted, serves granted skills via `skills/list`/`skills/get` (frontmatter name/description, digest-verified content) and registers a `skill://` resource per granted skill |
 | failure attribution | `baseline`, `check`, `delta` (below) |
-| agent toolbox | `receipt verify`, `diff check`, `plan`, `show --task`, `show --agents-md --mode pointer` |
+| agent toolbox | `receipt verify`, `diff check`, `plan`, `show --task`, `show --agents-md --mode pointer`, `init --agents-md --mode pointer` |
 
 The toolbox, briefly: `receipt verify` validates a committed work-unit receipt
 (`faust-receipt.json`) against the manifest, executing nothing it records;
@@ -59,7 +59,9 @@ same slice under the additive `data.task_slice` key for a one-call landing —
 same route selection, budget, truncation and `route: none` fallback, and the
 flagless `plan --json` stays byte-identical; `show --agents-md --mode
 pointer` names the contract and the commands that expand it, the compact
-digest included, instead of inlining a copy that can rot.
+digest included, instead of inlining a copy that can rot, and `init
+--agents-md --mode pointer` installs that same block byte-identically into
+`AGENTS.md` (compiled stays the default and byte-identical to before).
 
 Grants carry expiry and provenance (`expires_at`, `granted_by`) and a
 proposal/disposition split: an agent may propose (`grant --propose`, listed by

@@ -244,17 +244,24 @@ func showRepoRoot(res *validate.Result) string {
 }
 
 // showContractPath is the manifest path relative to the repository root —
-// the pointer block names the contract where a reader finds it. When the
-// relative form does not resolve cleanly (the manifest lives outside the
-// root), the base name is the stable fallback: the block stays a function
-// of the repository, not of the machine.
+// the pointer block names the contract where a reader finds it.
 func showContractPath(res *validate.Result) string {
-	root := showRepoRoot(res)
-	abs, err := filepath.Abs(res.ManifestPath)
+	return contractPathFor(showRepoRoot(res), res.ManifestPath)
+}
+
+// contractPathFor names the manifest relative to repoRoot, so the pointer
+// block names the contract where a reader finds it. When the relative form
+// does not resolve cleanly (the manifest lives outside the root), the base
+// name is the stable fallback: the block stays a function of the repository,
+// not of the machine. show and init share it, so the pointer block `init`
+// installs names the same contract path `show --agents-md --mode pointer`
+// names.
+func contractPathFor(repoRoot, manifestPath string) string {
+	abs, err := filepath.Abs(manifestPath)
 	if err != nil {
-		abs = res.ManifestPath
+		abs = manifestPath
 	}
-	if rel, rerr := filepath.Rel(root, abs); rerr == nil && !strings.HasPrefix(rel, "..") {
+	if rel, rerr := filepath.Rel(repoRoot, abs); rerr == nil && !strings.HasPrefix(rel, "..") {
 		return rel
 	}
 	return filepath.Base(abs)
@@ -1064,6 +1071,23 @@ func agentsMDBlock(m *manifest.Manifest) string {
 	var b strings.Builder
 	renderAgentsMD(m, &b)
 	return b.String()
+}
+
+// agentsMDBlockMode renders the AGENTS.md delivery block in the requested
+// delivery mode (S5.1): pointer reuses renderAgentsMDPointer — the one
+// pointer renderer `show --agents-md --mode pointer` reads — so the block
+// `init --agents-md --mode pointer` installs is byte-identical to that read
+// surface; anything else renders the compiled block, which stays byte-
+// identical to what flagless `init --agents-md` installed before the mode
+// existed. contractPath is the manifest path relative to the repository root
+// (contractPathFor).
+func agentsMDBlockMode(m *manifest.Manifest, mode, contractPath string) string {
+	if mode == "pointer" {
+		var b strings.Builder
+		renderAgentsMDPointer(m, contractPath, &b)
+		return b.String()
+	}
+	return agentsMDBlock(m)
 }
 
 func renderAgentsMD(m *manifest.Manifest, w io.Writer) {

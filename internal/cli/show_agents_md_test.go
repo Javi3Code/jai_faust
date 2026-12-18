@@ -179,9 +179,9 @@ func TestAgentsMDBlockNamesNoGrantCommand(t *testing.T) {
 	}
 }
 
-// The init delivery path installs the compiled block: agentsMDBlock keeps
-// rendering exactly what `show --agents-md` (default mode) renders, with
-// or without the new sections — init never installs a pointer block.
+// The init delivery path for the default mode installs the compiled block:
+// agentsMDBlock keeps rendering exactly what `show --agents-md` (compiled,
+// the default) renders, with or without the new sections.
 func TestAgentsMDBlockInitPathUnchanged(t *testing.T) {
 	m, issues := manifest.Parse([]byte(toolsCLIMifest))
 	if len(issues) != 0 {
@@ -193,5 +193,27 @@ func TestAgentsMDBlockInitPathUnchanged(t *testing.T) {
 	m2, _ := manifest.Parse([]byte(envelopeTestManifest))
 	if agentsMDBlock(m2) != renderAgentsMDString(m2) {
 		t.Fatalf("agentsMDBlock must equal the compiled rendering (undeclared)")
+	}
+}
+
+// S5.1: the init delivery path accepts the existing delivery-mode vocabulary
+// and reuses the one pointer renderer `show --agents-md --mode pointer`
+// reads — no second pointer renderer — while `compiled` stays the shared
+// compiled block. The installed block is therefore byte-identical to show.
+func TestAgentsMDBlockModeReusesSharedRenderer(t *testing.T) {
+	m, issues := manifest.Parse([]byte(toolsCLIMifest))
+	if len(issues) != 0 {
+		t.Fatalf("unexpected issues: %+v", issues)
+	}
+	var b strings.Builder
+	renderAgentsMDPointer(m, "faust.yml", &b)
+	if got := agentsMDBlockMode(m, "pointer", "faust.yml"); got != b.String() {
+		t.Fatalf("agentsMDBlockMode(pointer) =\n%s\nwant the shared pointer renderer output =\n%s", got, b.String())
+	}
+	if got := agentsMDBlockMode(m, "compiled", "faust.yml"); got != agentsMDBlock(m) {
+		t.Fatalf("agentsMDBlockMode(compiled) must equal the compiled block")
+	}
+	if got := agentsMDBlockMode(m, "", "faust.yml"); got != agentsMDBlock(m) {
+		t.Fatalf("agentsMDBlockMode(default) must equal the compiled block")
 	}
 }

@@ -57,6 +57,18 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 	if f.AgentsMD && f.Print {
 		return usageError(prog, f, "init: flags --agents-md and --print are mutually exclusive", "init", stdout, stderr)
 	}
+	// S5.1: --mode belongs to --agents-md alone, in init as in show. Usage
+	// fails before the manifest is read and before anything is written: a
+	// mode without the block it governs, or a value outside the documented
+	// pair, is exit 1 — never a guess.
+	if f.HasMode {
+		if !f.AgentsMD {
+			return usageError(prog, f, "init: --mode applies to --agents-md only", "init", stdout, stderr)
+		}
+		if f.Mode != "pointer" && f.Mode != "compiled" {
+			return usageError(prog, f, fmt.Sprintf("init: --mode must be pointer or compiled, got %q", f.Mode), "init", stdout, stderr)
+		}
+	}
 
 	// Validate --pack early: unknown pack is usage error (exit 1).
 	if f.InitPack != "" && !pack.Valid(f.InitPack) {
@@ -186,7 +198,11 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 		if src == nil {
 			src = existingRes.Manifest
 		}
-		agentsBlock = agentsMDBlock(src)
+		// S5.1: the installed block comes from the shared renderer for the
+		// requested delivery mode, so `--mode pointer` installs exactly the
+		// bytes `show --agents-md --mode pointer` reads and `--mode compiled`
+		// (the default) keeps today's bytes unchanged.
+		agentsBlock = agentsMDBlockMode(src, f.Mode, contractPathFor(repoRoot, absMP))
 		agentsData, aErr := os.ReadFile(agentsPath)
 		agentsExisted = aErr == nil
 		if aErr != nil && !errors.Is(aErr, os.ErrNotExist) {

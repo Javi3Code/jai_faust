@@ -924,7 +924,7 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust schema` | read | `--json` (mandatory) | Read-only. Emits, from the binary itself and offline, with no process spawn and no network call: the command tree with flags, the exit-code registry, the stable error-code registry, and the JSON Schema (draft 2020-12) of `faust.yml`. Repeated invocation is byte-identical. The document carries `contract_generation`: the deterministic identifier of the contract generation this binary serves — `sha256:` over the canonical JSON of the served contract itself (the marker excluded), computed by the binary and never hand-maintained; the same binary returns the same identifier on every run (invariant 5), and it changes when any served surface changes (S1). It reads no manifest and needs no repository. `schema` without `--json` exits 1 (usage). Purpose: an agent learns the contract without reading this document. |
 | `faust ls` | read | `--json`, `--all`, `--stale`, `--short` | Read-only. |
 | `faust show [short]` | read | `--json`, `--field <path>`, `--section <name>`, `--agents-md`, `--task <string>`, `--mode <pointer\|compiled>` | Read-only. No argument = current manifest. `--agents-md` and `--json` are mutually exclusive (together exit 1, usage); see 4.3.1. `--task <s>` renders only the contract sections `context.tasks` routes to tasks like `<s>` (most trigger hits, ties by declaration order), as compact text measured against the route's token budget (default 2000, floor 100); `--json` carries `task`, `route`, `sections`, `tokens_estimate`, `budget_tokens`, `over_budget`, `truncated`, `content` and the additive compact `digest` (route, sections, declared command keys, declared boundaries, capability/grant status, `tokens_estimate`, `budget_tokens`, `truncated`, `content`) in `data`; over-budget slices are truncated at the budget and reported, never silently; a task matching no route falls back to the full render marked `route: none` (3.3). `--task` and `--agents-md` are mutually exclusive (exit 1, usage). `--mode <pointer\|compiled>` governs the `--agents-md` block alone (4.3.1): without `--agents-md`, or with a value outside the pair, exit 1 (usage); the default is `compiled`, byte-identical to what `show --agents-md` rendered before the flag existed. Deterministic: same manifest + same task, same bytes; nothing executed, nothing written. `--task --json` carries the additive `data.contract_generation` key as the last key of data — the contract-generation identifier `schema --json` serves for the same binary (computed, never hand-maintained; plain `show --json` is unchanged). |
-| `faust init` | write | `--name`, `--short`, `--purpose`, `--path`, `--stack`, `--pack <lang>`, `--print`, `--force`, `--json`, `--dry-run`, `--agents-md` | Re-running with identical inputs produces a byte-identical file (stable key order, no timestamps). Existing valid manifest without `--force`: no write, exit 0. `--agents-md` installs the AGENTS.md block (4.3.1): atomic, idempotent, `--dry-run` prints the block and writes nothing. `--pack <lang>` (`go`, `python`, `node`, `rust`) scaffolds the language pack's stack token and build/test commands: the pack's marker file(s) must exist in the repo root (any one is sufficient: `go.mod`; `pyproject.toml`/`requirements.txt`/`setup.py`; `package.json`; `Cargo.toml`), else exit 2 `config_invalid` with nothing written; an unknown pack is exit 1 `usage`; `--pack go` in a Go repo is byte-identical to auto-detection. |
+| `faust init` | write | `--name`, `--short`, `--purpose`, `--path`, `--stack`, `--pack <lang>`, `--print`, `--force`, `--json`, `--dry-run`, `--agents-md`, `--mode <pointer\|compiled>` | Re-running with identical inputs produces a byte-identical file (stable key order, no timestamps). Existing valid manifest without `--force`: no write, exit 0. `--agents-md` installs the AGENTS.md block (4.3.1): atomic, idempotent, `--dry-run` prints the block and writes nothing. `--mode <pointer\|compiled>` accepts the delivery-mode vocabulary shared with `show --agents-md` (4.3.1) and governs the block `--agents-md` installs alone: `pointer` installs a block byte-identical to `show --agents-md --mode pointer` for the same manifest (the shared pointer renderer, never a second one), `compiled` (the default, explicit or omitted) installs exactly today's compiled block; without `--agents-md`, or with a value outside the pair, exit 1 (usage) writing nothing. The installed block never carries a grant command. `--pack <lang>` (`go`, `python`, `node`, `rust`) scaffolds the language pack's stack token and build/test commands: the pack's marker file(s) must exist in the repo root (any one is sufficient: `go.mod`; `pyproject.toml`/`requirements.txt`/`setup.py`; `package.json`; `Cargo.toml`), else exit 2 `config_invalid` with nothing written; an unknown pack is exit 1 `usage`; `--pack go` in a Go repo is byte-identical to auto-detection. |
 | `faust add <section> ...` | write | `--json`, `--dry-run` | Adding an entry identical to an existing one is a no-op: `changed:false`, exit 0. |
 | `faust edit <key> --set k=v` / `--unset k` | write | `--json`, `--force`, `--dry-run` | Setting a key to its current value is a no-op; `--unset` of an absent key is `not_found` (exit 3) and writes nothing. |
 | `faust rm <section>[.<name>] ` | write | `--yes`, `--if-exists`, `--json`, `--dry-run` | Second identical call exits 3 with no write; with `--if-exists` exits 0 with no write. Never deletes the manifest itself without `--yes`. |
@@ -1041,9 +1041,12 @@ harness does read: `AGENTS.md`.
   command that expands it. `--mode` governs the `--agents-md` block alone:
   without `--agents-md`, or with a value outside `pointer|compiled`, exit 1
   (usage). The default stays `compiled`, byte-identical to what
-  `show --agents-md` rendered before the flag existed, and `faust init
-  --agents-md` keeps installing the compiled block — pointer mode is a read
-  surface, never an installed one.
+  `show --agents-md` rendered before the flag existed. The same vocabulary
+  governs what `faust init --agents-md` installs (S5): `init --agents-md --mode
+  pointer` installs a block byte-identical to `show --agents-md --mode
+  pointer` for the same manifest — the shared pointer renderer, never a second
+  one — while `init --agents-md` (flagless or `--mode compiled`) keeps
+  installing the compiled block byte-identical to what it installed before.
 - **The declared refusal** (S27.2). When the manifest declares at least one check
   and this machine has **not** granted the resolved check set (`checks/declared`,
   5.1), `show` adds exactly one factual line, naming the capability and the
@@ -1062,8 +1065,14 @@ harness does read: `AGENTS.md`.
   repository root. It creates the file if absent; otherwise it replaces only the
   region between the markers `<!-- faust:begin -->` and `<!-- faust:end -->`,
   preserving everything outside them. It never duplicates the block when the
-  markers already exist. It is idempotent (a second run is byte-identical,
-  `changed:false`, exit 0) and atomic (temp + validate + rename).
+  markers already exist. `--mode <pointer|compiled>` selects which block is
+  installed with the vocabulary shared with `show --agents-md` (S5): `pointer`
+  installs the block `show --agents-md --mode pointer` reads for the same
+  manifest, `compiled` (the default) the full delivery block, byte-identical to
+  what flagless `init --agents-md` installed before the mode existed. The
+  writer path is the same atomic temp + validate + rename as the manifest, and
+  the block never carries a grant command. It is idempotent (a second run is
+  byte-identical, `changed:false`, exit 0) and atomic (temp + validate + rename).
   `--dry-run` prints the resulting block and writes nothing, spawns nothing, and
   makes no network call. If the file exists with the begin marker but no end
   marker, that is invalid config: exit 2, `config_invalid`, no write.

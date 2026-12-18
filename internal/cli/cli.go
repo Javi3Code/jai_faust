@@ -83,7 +83,7 @@ type flags struct {
 	// show-only flag (rejected by every other command, SPEC §4.3)
 	Task    string // --task <s>: render the contract slice context.tasks routes to the task
 	HasTask bool
-	Mode    string // --mode pointer|compiled: AGENTS.md delivery mode of show --agents-md (T7)
+	Mode    string // --mode pointer|compiled: AGENTS.md delivery mode of show|init --agents-md (T7, S5)
 	HasMode bool
 
 	// scan-only flags (rejected by every other command, SPEC §4.3)
@@ -225,6 +225,9 @@ Init flags:
   --print            print the manifest init would write; write nothing
   --force            replace an existing manifest
   --agents-md        also install the AGENTS.md delivery block (atomic, idempotent)
+  --mode <pointer|compiled>  with --agents-md: install the block show --agents-md --mode <m> reads —
+                     pointer names the contract and the commands that expand it, compiled (default)
+                     inlines the delivery block; without --agents-md, or outside the pair, exit 1
 
 Add/edit/rm flags:
   --set k=v          edit: set a field of the addressed key (repeatable)
@@ -235,7 +238,7 @@ Add/edit/rm flags:
 
 Show flags:
   --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget, plus the additive compact digest (route, sections, commands, boundaries, capability/grant status) in data.digest; a task matching no route falls back to the full render, marked route: none; plan: embed the same slice, digest included, under data.task_slice for a one-call landing (read-only)
-  --mode <pointer|compiled>  show --agents-md: pointer emits a short block naming the contract and the commands that expand it (no compiled copy to rot); compiled is the default and the full delivery block (read-only)
+  --mode <pointer|compiled>  show|init --agents-md: pointer emits a short block naming the contract and the commands that expand it (no compiled copy to rot); compiled is the default and the full delivery block; show is read-only, init installs the chosen block atomically and idempotently
 
 Scan flags:
   --root <dir>       workspace root to scan (repeatable; default: configured roots, then $HOME)
@@ -743,7 +746,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				f.Task = args[i]
 				f.HasTask = true
 			case "--mode":
-				if !showCmd {
+				if !showCmd && !initCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				if i+1 >= len(args) {
