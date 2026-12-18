@@ -979,7 +979,8 @@ harness does read: `AGENTS.md`.
   "the block never states where `faust.yml` lives" decision (S1 of
   odd/tasks/faust-agent-accessibility.md): the path appears once, as the
   fallback, and the block still carries behaviour only — it never names a
-  grant command (S28.1), never prints service env values or readiness URLs. A manifest that declares
+  grant command (S28.1); the degraded-mode line never prints service env
+  values, readiness URLs or command strings. A manifest that declares
   no check renders the block without the attribution section. When the manifest
   declares `services[]`, the block also names each
   service with where it serves (`readiness.http.url` or the port) and states
