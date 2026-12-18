@@ -56,6 +56,37 @@ const (
 	checkBaseCompared    = "compared-against"
 )
 
+// The provenance vocabulary every verdict-bearing row carries (SPEC §4.6, S2):
+// how the row was produced, never what it claims. `observed` is a declared check
+// command actually measured in this invocation; `declared` is a recorded or
+// replayed result, a manifest-declared boundary verdict or a receipt proof
+// entry; `not_measured` is a check excluded by --only or otherwise unmeasured.
+// `inferred` is reserved by the vocabulary and MUST never be emitted by any
+// current command.
+const (
+	provenanceObserved    = "observed"
+	provenanceDeclared    = "declared"
+	provenanceNotMeasured = "not_measured"
+)
+
+// checkRowProvenance derives the provenance class of one check/delta row: a
+// row excluded by --only is not_measured whatever else is true of it; a
+// replayed (recorded) result is declared; a check measured in this invocation
+// is observed; anything else unmeasured (a hole, a dry-run plan) is
+// not_measured.
+func checkRowProvenance(excluded, replayed, measured bool) string {
+	switch {
+	case excluded:
+		return provenanceNotMeasured
+	case replayed:
+		return provenanceDeclared
+	case measured:
+		return provenanceObserved
+	default:
+		return provenanceNotMeasured
+	}
+}
+
 // checkData is the faust/v1 data member of `check`. It is deltaData plus the one
 // fact delta leaves the reader to infer: whether the base was recorded now, was
 // replayed, or was compared against (S27.1).
@@ -123,6 +154,8 @@ func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []strin
 				Attribution: baselineStatusPlanned,
 				Measured:    false, BaseExitCode: -1, HeadExitCode: -1,
 				Detail: c.DeclError(),
+				// A plan measures nothing, so its rows are never observed (S2).
+				Provenance: provenanceNotMeasured,
 			})
 		}
 		return writeCheckResult(f, data, ctx.warnings, 0, "", stdout)
@@ -239,11 +272,13 @@ func classifyCheck(f flags, ctx *attributionCtx, data checkData, base *baseline.
 	counts := attributionCounts{}
 	for _, v := range verdicts {
 		row := checkRow(v, samples[v.Name])
-		if _, ok := selected[v.Name]; !ok {
+		_, selectedRow := selected[v.Name]
+		if !selectedRow {
 			// S25.1: --only narrowed what this run measured. The declared check
 			// is reported, never green, and the reason is the filter.
 			row.Detail = fmt.Sprintf("not measured: excluded by --only %q", ctx.only)
 		}
+		row.Provenance = checkRowProvenance(!selectedRow, replayed, v.Measured)
 		data.Checks = append(data.Checks, row)
 		data.Counts[v.Attribution]++
 		counts.add(v.Attribution)
@@ -309,6 +344,7 @@ func checkRowsRegistered(declared, measured []baseline.Check, records []baseline
 		}
 		if _, ok := selected[c.Name]; !ok {
 			row.Detail = fmt.Sprintf("not measured: excluded by --only %q", only)
+			row.Provenance = checkRowProvenance(true, false, false)
 			out = append(out, row)
 			continue
 		}
@@ -322,6 +358,8 @@ func checkRowsRegistered(declared, measured []baseline.Check, records []baseline
 				row.Detail = r.Detail
 			}
 		}
+		// The registration run measured the selected checks now (S2).
+		row.Provenance = checkRowProvenance(false, false, row.Measured)
 		out = append(out, row)
 	}
 	return out

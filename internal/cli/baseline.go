@@ -152,6 +152,11 @@ type deltaCheckData struct {
 	// exactly when a disagreement is reported `unstable`.
 	Samples int    `json:"samples"`
 	Detail  string `json:"detail,omitempty"`
+	// Provenance is the additive S2 vocabulary (SPEC §4.3/§4.6): how this
+	// row's verdict was produced — observed, declared or not_measured.
+	// Appended as the last key so every pre-existing key keeps its position,
+	// name, type and meaning (additive-only JSON).
+	Provenance string `json:"provenance"`
 }
 
 type deltaData struct {
@@ -400,6 +405,8 @@ func runDelta(f flags, prog string, stdout, stderr io.Writer, positional []strin
 				Attribution: baselineStatusPlanned,
 				Measured:    false, BaseExitCode: -1, HeadExitCode: -1,
 				Detail: c.DeclError(),
+				// A plan measures nothing, so its rows are never observed (S2).
+				Provenance: provenanceNotMeasured,
 			})
 		}
 		return writeDeltaResult(f, data, ctx.warnings, 0, "", stdout)
@@ -524,11 +531,13 @@ func classifyAndWrite(f flags, ctx *attributionCtx, data deltaData, base *baseli
 			entry.HeadDigest = v.Head.OutputDigest
 			entry.HeadTruncated = v.Head.Truncated
 		}
-		if _, ok := selected[v.Name]; !ok {
+		_, selectedRow := selected[v.Name]
+		if !selectedRow {
 			// S25.1: --only narrowed what this run measured. The declared check
 			// is reported, never green, and the reason is the filter.
 			entry.Detail = fmt.Sprintf("not measured: excluded by --only %q", ctx.only)
 		}
+		entry.Provenance = checkRowProvenance(!selectedRow, data.Replayed, v.Measured)
 		data.Checks = append(data.Checks, entry)
 		data.Counts[v.Attribution]++
 		counts.add(v.Attribution)
@@ -742,23 +751,44 @@ func capabilityRef(cap *suite.Capability) string {
 // whose walk failed (unreadable file, walk error) — so nothing was measured
 // and the exit is 4. Where no commit resolves at all, the content identity
 // stands in and this path is not taken (faust-content-identity S3).
+// incomparableCheckRow is one data.checks[] row on the incomparable path,
+// rendered as an ordered struct rather than a map: Go marshals map keys
+// alphabetically, which would push the additive S2 `provenance` key before
+// `samples` and reorder a pre-existing envelope. Declaration order keeps every
+// pre-existing key in its alphabetical position and `provenance` last (SPEC
+// §4.6: the key is last on every data-bearing path, incomparable included).
+type incomparableCheckRow struct {
+	Attribution string `json:"attribution"`
+	Cmd         string `json:"cmd"`
+	Detail      string `json:"detail"`
+	Measured    bool   `json:"measured"`
+	Name        string `json:"name"`
+	// Samples: nothing was measured, so the row stands for no observation at
+	// all; every row carries the field (S28.2).
+	Samples int `json:"samples"`
+	// No identity, no measurement: the row is not_measured (S2).
+	Provenance string `json:"provenance"`
+}
+
 func attributionIncomparable(f flags, cmdName string, err error, checks []baseline.Check, stdout io.Writer) int {
 	msg := err.Error()
 	if f.JSON {
 		data := map[string]any{
 			"identity": nil,
-			"checks":   []map[string]any{},
+			"checks":   []incomparableCheckRow{},
 			"measured": 0,
 		}
 		verdicts := baseline.AllIncomparable(checks, msg)
-		items := make([]map[string]any, 0, len(verdicts))
+		items := make([]incomparableCheckRow, 0, len(verdicts))
 		for _, v := range verdicts {
-			items = append(items, map[string]any{
-				"name": v.Name, "cmd": v.Cmd,
-				"attribution": v.Attribution, "measured": false, "detail": v.Detail,
-				// Nothing was measured, so the row stands for no observation at
-				// all: every row carries the field (S28.2).
-				"samples": 0,
+			items = append(items, incomparableCheckRow{
+				Attribution: v.Attribution,
+				Cmd:         v.Cmd,
+				Detail:      v.Detail,
+				Measured:    false,
+				Name:        v.Name,
+				Samples:     0,
+				Provenance:  provenanceNotMeasured,
 			})
 		}
 		data["checks"] = items
@@ -1035,6 +1065,7 @@ func deltaChecksRegistered(declared, measured []baseline.Check, records []baseli
 			Detail: "nothing was compared: this run registered the base"}
 		if _, ok := selected[c.Name]; !ok {
 			d.Detail = fmt.Sprintf("not measured: excluded by --only %q", only)
+			d.Provenance = checkRowProvenance(true, false, false)
 			out = append(out, d)
 			continue
 		}
@@ -1046,6 +1077,8 @@ func deltaChecksRegistered(declared, measured []baseline.Check, records []baseli
 			d.Measured = r.Measured()
 			d.Detail = mergeDetail("nothing was compared: this run registered the base", r.Detail)
 		}
+		// The registration run measured the selected checks now (S2).
+		d.Provenance = checkRowProvenance(false, false, d.Measured)
 		out = append(out, d)
 	}
 	return out

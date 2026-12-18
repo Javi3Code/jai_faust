@@ -57,8 +57,12 @@ import (
 
 // guardData is the data payload of the guard envelope.
 type guardData struct {
-	Path       string           `json:"path"`
+	Path       string            `json:"path"`
 	Violations []guard.Violation `json:"violations"`
+	// Provenance is the additive S2 vocabulary (SPEC §4.6): a guard verdict is
+	// a manifest-declared boundary verdict, so it is `declared`. Appended as
+	// the last key (additive-only JSON).
+	Provenance string `json:"provenance"`
 }
 
 // preToolData is the data payload of the `--stage pre-tool` verdict (S51):
@@ -71,6 +75,10 @@ type preToolData struct {
 	Decision   string            `json:"decision"`
 	Violations []guard.Violation `json:"violations"`
 	Limits     []string          `json:"limits"`
+	// Provenance is the additive S2 vocabulary (SPEC §4.6): the pre-tool
+	// verdict is a manifest-declared boundary verdict (or the gate's
+	// fail-closed refusal), so it is `declared`, appended as the last key.
+	Provenance string `json:"provenance"`
 }
 
 // hookData is the data payload of the guard --hook envelope (SPEC §4.2):
@@ -315,6 +323,7 @@ func writePreToolUnreadable(f flags, reason error, stdout io.Writer) int {
 		Decision:   "deny",
 		Violations: []guard.Violation{},
 		Limits:     guard.PreToolLimits(),
+		Provenance: provenanceDeclared,
 	}
 	if f.JSON {
 		writeJSON(stdout, Envelope{
@@ -367,6 +376,7 @@ func sameManifestFile(given, discovered string) bool {
 // in text mode, one tight line per violation carrying rule, pattern, input
 // and the failure-as-instruction reason (never a dump, S4).
 func writePreToolVerdict(f flags, data preToolData, stdout io.Writer) {
+	data.Provenance = provenanceDeclared
 	if f.JSON {
 		env := Envelope{
 			Schema:   "faust/v1",
@@ -468,13 +478,44 @@ const guardDefaultSuitePath = "faust-guard-suite.json"
 
 // suiteData is the data payload of the `guard --suite` envelope: the suite and
 // manifest judged, the pass/fail counts, and one row per case (T9).
+// suiteCaseRow is one per-case row of `guard --suite --json`: guard.CaseResult
+// plus the additive S2 provenance key, appended last (additive-only JSON).
+type suiteCaseRow struct {
+	ID         string            `json:"id"`
+	Stage      string            `json:"stage"`
+	Expect     string            `json:"expect"`
+	Actual     string            `json:"actual"`
+	Rule       string            `json:"rule"`
+	Pass       bool              `json:"pass"`
+	Message    string            `json:"message"`
+	Violations []guard.Violation `json:"violations,omitempty"`
+	Provenance string            `json:"provenance"`
+}
+
+// suiteCaseRows renders guard's case results as the served rows: every case is
+// a manifest-declared boundary verdict, so every row is `declared` (S2).
+func suiteCaseRows(results []guard.CaseResult) []suiteCaseRow {
+	if results == nil {
+		return nil
+	}
+	rows := make([]suiteCaseRow, 0, len(results))
+	for _, r := range results {
+		rows = append(rows, suiteCaseRow{
+			ID: r.ID, Stage: r.Stage, Expect: r.Expect, Actual: r.Actual,
+			Rule: r.Rule, Pass: r.Pass, Message: r.Message, Violations: r.Violations,
+			Provenance: provenanceDeclared,
+		})
+	}
+	return rows
+}
+
 type suiteData struct {
-	Suite    string             `json:"suite"`
-	Manifest string             `json:"manifest"`
-	Total    int                `json:"total"`
-	Passed   int                `json:"passed"`
-	Failed   int                `json:"failed"`
-	Cases    []guard.CaseResult `json:"cases"`
+	Suite    string         `json:"suite"`
+	Manifest string         `json:"manifest"`
+	Total    int            `json:"total"`
+	Passed   int            `json:"passed"`
+	Failed   int            `json:"failed"`
+	Cases    []suiteCaseRow `json:"cases"`
 	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
 	// deterministic identifier of the contract generation this binary serves,
 	// the same value `schema --json` carries in its data, as the last key of
@@ -547,7 +588,7 @@ func runGuardSuite(f flags, prog string, stdout, stderr io.Writer) int {
 			Schema:   "faust/v1",
 			Command:  "guard",
 			OK:       failed == 0,
-			Data:     suiteData{Suite: suitePath, Manifest: mp, Total: len(results), Passed: passed, Failed: failed, Cases: results, ContractGeneration: schema.ContractGeneration()},
+			Data:     suiteData{Suite: suitePath, Manifest: mp, Total: len(results), Passed: passed, Failed: failed, Cases: suiteCaseRows(results), ContractGeneration: schema.ContractGeneration()},
 			Warnings: []string{},
 			Meta:     Meta{ExitCode: 0},
 			Next: []NextEntry{{
@@ -681,6 +722,8 @@ func readStdLines(r io.Reader) ([]string, error) {
 
 // writeGuardSuccess writes the success envelope (exit 0, no violations).
 func writeGuardSuccess(f flags, cmdName string, data guardData, warnings []string, stdout io.Writer) {
+	// The advisory verdict object carries the additive S2 provenance last.
+	data.Provenance = provenanceDeclared
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmdName, OK: true,

@@ -27,19 +27,43 @@ import (
 	"github.com/Javi3Code/faust/internal/validate"
 )
 
+// receiptProofRow is one proof entry of the receipt contract plus the additive
+// S2 provenance key (SPEC §4.6), appended last so every pre-existing key keeps
+// its position, name, type and meaning (additive-only JSON).
+type receiptProofRow struct {
+	Command    string `json:"command"`
+	Status     string `json:"status"`
+	Note       string `json:"note,omitempty"`
+	Provenance string `json:"provenance"`
+}
+
+// receiptProofRows renders the recorded proof entries as the served rows: a
+// receipt proof entry is a recorded result, so every row is `declared` (S2) —
+// never `observed` (receipt verify executes nothing) and never `inferred`.
+func receiptProofRows(proof []receipt.Proof) []receiptProofRow {
+	rows := make([]receiptProofRow, 0, len(proof))
+	for _, p := range proof {
+		rows = append(rows, receiptProofRow{
+			Command: p.Command, Status: p.Status, Note: p.Note,
+			Provenance: provenanceDeclared,
+		})
+	}
+	return rows
+}
+
 // receiptVerifyData is the data payload of the success envelope: the
 // receipt as read, plus the manifest it was cross-checked against.
 type receiptVerifyData struct {
-	Path         string          `json:"path"`
-	Manifest     string          `json:"manifest"`
-	Schema       string          `json:"schema"`
-	Task         string          `json:"task"`
-	Changed      []string        `json:"changed"`
-	Proof        []receipt.Proof `json:"proof"`
-	Assumptions  []string        `json:"assumptions"`
-	OpenLoops    []string        `json:"open_loops"`
-	Handoff      []string        `json:"handoff"`
-	CrossChecked []string        `json:"cross_checked"`
+	Path         string            `json:"path"`
+	Manifest     string            `json:"manifest"`
+	Schema       string            `json:"schema"`
+	Task         string            `json:"task"`
+	Changed      []string          `json:"changed"`
+	Proof        []receiptProofRow `json:"proof"`
+	Assumptions  []string          `json:"assumptions"`
+	OpenLoops    []string          `json:"open_loops"`
+	Handoff      []string          `json:"handoff"`
+	CrossChecked []string          `json:"cross_checked"`
 }
 
 // runReceipt dispatches the receipt command family. Today the only
@@ -109,7 +133,7 @@ func runReceiptVerify(f flags, prog string, positional []string, stdout, stderr 
 		Schema:       r.Schema,
 		Task:         r.Task,
 		Changed:      nonNil(r.Changed),
-		Proof:        r.Proof,
+		Proof:        receiptProofRows(r.Proof),
 		Assumptions:  nonNil(r.Assumptions),
 		OpenLoops:    nonNil(r.OpenLoops),
 		Handoff:      nonNil(r.Handoff),
