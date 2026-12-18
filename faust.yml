@@ -44,3 +44,22 @@ context:
     - docs/ai/SPEC.md
     - README.md
     - AGENTS.md
+  # Routes from a task phrase to the contract slice `faust show --task` needs
+  # (SPEC §3.3): the repo's real task vocabulary, budgeted per route.
+  tasks:
+    - id: guard-rules
+      triggers: [guard rule, deny class, deny_paths, redteam, guard suite, boundary]
+      sections: [boundaries, commands, context]
+      budget_tokens: 600
+    - id: cli-surface
+      triggers: [cli, subcommand, exit code, command surface, new command]
+      sections: [commands, boundaries, context]
+      budget_tokens: 700
+    - id: docs-spec
+      triggers: [spec, documentation, readme, docs]
+      sections: [context, commands]
+      budget_tokens: 400
+    - id: bench-measurement
+      triggers: [bench, measurement, e2e, benchmark]
+      sections: [commands, context]
+      budget_tokens: 500
