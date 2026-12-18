@@ -13,6 +13,12 @@
 // named in the registry and in descriptions, not faked in the schema.
 package schema
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+)
+
 // Document is the data payload of the schema envelope.
 type Document struct {
 	ManifestVersion int            `json:"manifest_version"`
@@ -25,6 +31,15 @@ type Document struct {
 	// 2020-12) of the work-unit receipt document `faust receipt verify`
 	// validates. Absent consumers are unaffected; the key is new.
 	ReceiptSchema map[string]any `json:"receipt_schema"`
+	// ContractGeneration is the additive S1 surface: the deterministic
+	// identifier of the contract generation this binary serves — "sha256:"
+	// + hex of the SHA-256 over the canonical JSON of the served contract
+	// itself (every member above, the marker excluded). Computed by the
+	// binary, never hand-maintained: byte-identical across reruns of the
+	// same binary (invariant 5) and changed when any served surface
+	// changes. The schema-skew hint on a manifest failure names it, so a
+	// stale binary can be told apart from a wrong manifest.
+	ContractGeneration string `json:"contract_generation"`
 }
 
 // Command is one entry of the SPEC §4.3 tree. Class is "read" or "write".
@@ -62,6 +77,19 @@ type ErrorCodes struct {
 // Build returns the whole contract document. Deterministic: maps marshal
 // with sorted keys and every slice is in contract order.
 func Build() Document {
+	d := contractDocument()
+	d.ContractGeneration = contractGeneration(d)
+	return d
+}
+
+// ContractGeneration returns the contract-generation identifier this binary
+// serves without building the full envelope: the schema-skew hint and any
+// comparison surface read the one computed value (S1).
+func ContractGeneration() string {
+	return contractGeneration(contractDocument())
+}
+
+func contractDocument() Document {
 	return Document{
 		ManifestVersion: 1,
 		Commands:        commandTree(),
@@ -76,6 +104,43 @@ func Build() Document {
 	}
 }
 
+// generationPayload mirrors the served contract surface with the marker
+// excluded: the hash input of the contract-generation identifier. Struct
+// fields marshal in declaration order and maps with sorted keys, so the
+// payload — and with it the digest — is deterministic (invariant 5).
+type generationPayload struct {
+	ManifestVersion int            `json:"manifest_version"`
+	Commands        []Command      `json:"commands"`
+	GlobalFlags     []GlobalFlag   `json:"global_flags"`
+	ExitCodes       []ExitCode     `json:"exit_codes"`
+	ErrorCodes      ErrorCodes     `json:"error_codes"`
+	ManifestSchema  map[string]any `json:"manifest_schema"`
+	ReceiptSchema   map[string]any `json:"receipt_schema"`
+}
+
+// contractGeneration computes the identifier: "sha256:" + hex of the
+// SHA-256 over the canonical JSON of the served contract document with the
+// marker itself excluded. d.ContractGeneration is ignored, so this never
+// recurses into its own result.
+func contractGeneration(d Document) string {
+	payload, err := json.Marshal(generationPayload{
+		ManifestVersion: d.ManifestVersion,
+		Commands:        d.Commands,
+		GlobalFlags:     d.GlobalFlags,
+		ExitCodes:       d.ExitCodes,
+		ErrorCodes:      d.ErrorCodes,
+		ManifestSchema:  d.ManifestSchema,
+		ReceiptSchema:   d.ReceiptSchema,
+	})
+	if err != nil {
+		// Unreachable for these fixed types; stay deterministic rather than
+		// panic on a read path.
+		payload = []byte("faust schema document serialization error: " + err.Error())
+	}
+	sum := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 func commandTree() []Command {
 	return []Command{
 		{Name: "validate", Class: "read",
@@ -83,7 +148,7 @@ func commandTree() []Command {
 			Description: "check faust.yml against the contract; exit 0 ok, 2 config_invalid, 3 not_found; read-only, repeat is identical"},
 		{Name: "schema", Class: "read",
 			Flags:       []string{"--json"},
-			Description: "serve the contract itself as JSON: command tree, exit-code and error-code registries, and the JSON Schema of faust.yml; reads no manifest, spawns nothing, byte-identical on repeat; without --json exits 1 (usage)"},
+			Description: "serve the contract itself as JSON: command tree, exit-code and error-code registries, and the JSON Schema of faust.yml; reads no manifest, spawns nothing, byte-identical on repeat; the document carries contract_generation, the computed sha256 identifier of the contract generation this binary serves (never hand-maintained; the schema-skew hint on a manifest failure names it); without --json exits 1 (usage)"},
 		{Name: "ls", Class: "read",
 			Flags:       []string{"--json", "--all", "--stale", "--short"},
 			Description: "list the contract surfaces of faust.yml"},
@@ -211,8 +276,8 @@ func envelopeCodes() map[string]string {
 // never silent, and marks existing grants stale).
 func violationCodes() map[string]string {
 	return map[string]string{
-		"decode_error":             "Manifest YAML syntax or type error at decode time.",
-		"unknown_field":            "Strict decode rejects an unknown key at every level (§3.5): a typo must not silently drop a boundary.",
+		"decode_error":             "Manifest YAML syntax or type error at decode time. Unknown-field rejections are not decode errors: they are reported as unknown_field, and a manifest failure carrying them also carries the additive schema-skew hint pointing at `faust schema --json` (S1).",
+		"unknown_field":            "Strict decode rejects an unknown key at every level (§3.5): a typo must not silently drop a boundary. A manifest failure carrying this code also carries the additive schema-skew hint: the manifest may declare fields this binary does not know because this binary may be older than the manifest, and `faust schema --json` names the contract generation this binary serves (contract_generation) — the skew cause, named distinctly from a wrong manifest (S1).",
 		"unsupported_version":      "version is not 1 (§3.5).",
 		"symlinked_manifest":       "faust.yml is a symlink; the manifest must be a regular file inside the repo (§3.5).",
 		"config_invalid":           "Machine config (~/.config/faust/config.yml) is unreadable or malformed.",

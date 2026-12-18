@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/faust/internal/schema"
 	"github.com/Javi3Code/faust/internal/validate"
 )
 
@@ -935,21 +936,30 @@ func manifestFailure(cmdName string, f flags, res *validate.Result, stdout io.Wr
 
 	case len(res.Violations) > 0:
 		msg := fmt.Sprintf("%d violation(s) in %s", len(res.Violations), filepath.Base(res.ManifestPath))
+		// S1.2: when strict decode rejected manifest fields this binary does
+		// not know, name that cause distinctly from a wrong manifest with an
+		// additive hint. The exit code, the error.code and the violation codes
+		// are unchanged; genuine syntax/type errors carry no hint.
+		skew := hasUnknownFieldViolation(res.Violations)
 		if f.JSON {
+			envelopeErr := &EnvelopeError{
+				Code:       "config_invalid",
+				Message:    msg,
+				Path:       res.ManifestPath,
+				Retryable:  false,
+				Violations: res.Violations,
+			}
+			if skew {
+				envelopeErr.Hint = schemaSkewHint()
+			}
 			writeJSON(stdout, Envelope{
 				Schema:   "faust/v1",
 				Command:  cmdName,
 				OK:       false,
 				Data:     nil,
 				Warnings: nonNil(res.Warnings),
-				Error: &EnvelopeError{
-					Code:       "config_invalid",
-					Message:    msg,
-					Path:       res.ManifestPath,
-					Retryable:  false,
-					Violations: res.Violations,
-				},
-				Meta: Meta{ExitCode: 2},
+				Error:    envelopeErr,
+				Meta:     Meta{ExitCode: 2},
 				Next: []NextEntry{{
 					By:          "user",
 					Command:     nil,
@@ -965,6 +975,9 @@ func manifestFailure(cmdName string, f flags, res *validate.Result, stdout io.Wr
 					fmt.Fprintf(stdout, "%s: %s\n", v.Code, v.Message)
 				}
 			}
+			if skew {
+				fmt.Fprintf(stdout, "hint: %s\n", schemaSkewHint())
+			}
 			for _, w := range res.Warnings {
 				fmt.Fprintf(stdout, "warning: %s\n", w)
 			}
@@ -972,6 +985,32 @@ func manifestFailure(cmdName string, f flags, res *validate.Result, stdout io.Wr
 		return 2
 	}
 	return 0
+}
+
+// hasUnknownFieldViolation reports whether strict decode rejected manifest
+// fields this binary does not know (S1.2): the schema-skew cause, named
+// distinctly from a wrong manifest. Only unknown_field triggers it — an
+// unknown vocabulary entry (unknown_class, unknown_section, …) is a
+// documented-vocabulary violation, not a binary-vs-manifest skew.
+func hasUnknownFieldViolation(violations []manifest.Issue) bool {
+	for _, v := range violations {
+		if v.Code == "unknown_field" {
+			return true
+		}
+	}
+	return false
+}
+
+// schemaSkewHint is the additive hint (JSON `error.hint`, text `hint:` line)
+// that names the schema-skew cause: the manifest declares fields this faust
+// build does not know and this binary may be older than the manifest. It
+// points at `faust schema --json`, which serves the contract generation this
+// binary computes (contract_generation, S1).
+func schemaSkewHint() string {
+	return fmt.Sprintf("schema skew: the manifest declares fields this faust build "+
+		"does not know; this binary may be older than the manifest — run "+
+		"`faust schema --json` to see the contract this binary serves "+
+		"(contract_generation %s)", schema.ContractGeneration())
 }
 
 func runValidate(f flags, positional []string, stdout io.Writer) int {
