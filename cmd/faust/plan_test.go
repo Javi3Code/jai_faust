@@ -550,7 +550,7 @@ func TestPlanUsage(t *testing.T) {
 
 // ---- S5/S6: schema --json serves the plan row, everything else byte-identical
 
-const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); the additive orientation object (schema faust/orientation/v1, source plan): the verbatim self-orientation prompt, the fixed exit-code vocabulary 0-5 (each with code and meaning), the limiting invariants (no daemon, no auto-grant, fail-closed, additive JSON) and an envelope_fingerprint sha256: digest binding the machine facts to the manifest and grants state they were computed from (same state: same digest; a manifest edit or a grants-state change: a different digest); nothing in it executes; a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output; --task <s> embeds the routed contract slice under the additive task_slice key: the same object show --task --json serves (task, route, sections, tokens_estimate, budget_tokens, over_budget, truncated, content), built by the same route selection, measured budget, truncation and route: none full-render fallback; the key is absent without the flag, so plan --json without it stays byte-identical"
+const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the faust invocation that exercises it (checks -> faust check, services -> faust up <name>, setup -> faust up; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); the additive orientation object (schema faust/orientation/v1, source plan): the verbatim self-orientation prompt, the fixed exit-code vocabulary 0-5 (each with code and meaning), the limiting invariants (no daemon, no auto-grant, fail-closed, additive JSON) and an envelope_fingerprint sha256: digest binding the machine facts to the manifest and grants state they were computed from (same state: same digest; a manifest edit or a grants-state change: a different digest); nothing in it executes; a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output; --task <s> embeds the routed contract slice under the additive task_slice key: the same object show --task --json serves (task, route, sections, tokens_estimate, budget_tokens, over_budget, truncated, content, digest), built by the same route selection, measured budget, truncation and route: none full-render fallback; the key is absent without the flag, so plan --json without it stays byte-identical"
 
 func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 	bin := faustBin(t)
@@ -1519,10 +1519,10 @@ func TestPlanTextOutputHasNoOrientationLines(t *testing.T) {
 // ---- S2 of faust-agent-accessibility: plan --task (one-call landing) ------
 
 // plan --task --json embeds the routed slice under the additive data.task_slice
-// key: the same object show --task --json serves, with exactly its eight keys
+// key: the same object show --task --json serves, with exactly its nine keys
 // (task, route, sections, tokens_estimate, budget_tokens, over_budget,
-// truncated, content), byte for byte — one route-selection behaviour, never
-// restated (S2.1/S2.2).
+// truncated, content, digest), byte for byte — one route-selection behaviour,
+// never restated (S2.1/S2.2).
 func TestPlanTaskSliceMatchesShowTaskSlice(t *testing.T) {
 	bin := faustBin(t)
 	repo := planFixtureRepo(t)
@@ -1546,7 +1546,7 @@ func TestPlanTaskSliceMatchesShowTaskSlice(t *testing.T) {
 		t.Fatalf("data.task_slice absent with --task: %v", planData)
 	}
 	sl, _ := slice.(map[string]any)
-	wantKeys := []string{"task", "route", "sections", "tokens_estimate", "budget_tokens", "over_budget", "truncated", "content"}
+	wantKeys := []string{"task", "route", "sections", "tokens_estimate", "budget_tokens", "over_budget", "truncated", "content", "digest"}
 	if len(sl) != len(wantKeys) {
 		t.Fatalf("task_slice carries %d keys (%v), want exactly %d", len(sl), sl, len(wantKeys))
 	}
@@ -1561,6 +1561,28 @@ func TestPlanTaskSliceMatchesShowTaskSlice(t *testing.T) {
 	content, _ := sl["content"].(string)
 	if !strings.Contains(content, "commands.build: go build ./...") {
 		t.Fatalf("task_slice content missing the routed section:\n%s", content)
+	}
+	// The compact digest rides inside the slice object, identically for both
+	// commands; its measured cost stays strictly below the slice's own.
+	digest, ok := sl["digest"].(map[string]any)
+	if !ok {
+		t.Fatalf("task_slice.digest missing: %v", sl)
+	}
+	dest, _ := digest["tokens_estimate"].(float64)
+	sliceEst, _ := sl["tokens_estimate"].(float64)
+	if dest <= 0 {
+		t.Fatalf("task_slice.digest.tokens_estimate = %v, want > 0", digest["tokens_estimate"])
+	}
+	fullR := runPlanCLI(t, bin, repo, grants, state, "plan", "--task", "nothing matches this task", "--json")
+	if fullR.exit != 0 {
+		t.Fatalf("plan fallback exit = %d, want 0", fullR.exit)
+	}
+	fullSlice, _ := oneEnvelope(t, fullR)["data"].(map[string]any)["task_slice"].(map[string]any)
+	fullEst, _ := fullSlice["tokens_estimate"].(float64)
+	fullDigest, _ := fullSlice["digest"].(map[string]any)
+	fullDigestEst, _ := fullDigest["tokens_estimate"].(float64)
+	if fullDigestEst <= 0 || fullDigestEst >= fullEst {
+		t.Fatalf("digest tokens_estimate = %v must be > 0 and strictly lower than the full slice render %v (routed slice %v)", fullDigestEst, fullEst, sliceEst)
 	}
 	// The slice is the same object show --task --json serves: the two data
 	// payloads marshal byte-identically (maps sort keys, so this is exact).

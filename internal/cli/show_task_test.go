@@ -13,6 +13,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -431,5 +432,157 @@ context:
 	}
 	if norm(wantJSON) != norm(gotJSON) {
 		t.Fatalf("plain show --json changed by context.tasks:\n%s\n%s", wantJSON, gotJSON)
+	}
+}
+
+// --- compact task-scoped digest (S1.1) --------------------------------------
+
+// The additive digest member rides inside showTaskData: it carries the routed
+// section names, the declared command route, the declared boundaries and the
+// capability/grant status, and costs strictly fewer tokens than the full
+// task-slice render of the same manifest.
+func TestShowTaskDigestCarriesRouteLimitsAndGrants(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, taskTestManifest)
+
+	code, stdout := runCLI(t, "show", "--task", "build", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	digest, ok := data["digest"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.digest missing from show --task --json: %v", data)
+	}
+	if digest["route"] != "build" {
+		t.Fatalf("digest.route = %v, want build", digest["route"])
+	}
+	secs, _ := digest["sections"].([]any)
+	if len(secs) != 2 || secs[0] != "commands.build" || secs[1] != "commands.test" {
+		t.Fatalf("digest.sections = %v, want the routed section names", digest["sections"])
+	}
+	cmds, _ := digest["commands"].([]any)
+	if len(cmds) != 3 || cmds[0] != "build" || cmds[1] != "lint" || cmds[2] != "test" {
+		t.Fatalf("digest.commands = %v, want the declared command keys sorted", digest["commands"])
+	}
+	bounds, _ := digest["boundaries"].([]any)
+	foundDeny := false
+	for _, b := range bounds {
+		if s, _ := b.(string); strings.Contains(s, "boundaries.deny_paths: secret/**") {
+			foundDeny = true
+		}
+	}
+	if !foundDeny {
+		t.Fatalf("digest.boundaries = %v, want the declared boundaries", digest["boundaries"])
+	}
+	caps, _ := digest["capabilities"].([]any)
+	foundSvc, foundChecks := false, false
+	for _, c := range caps {
+		s, _ := c.(string)
+		if s == "services/api not_granted" {
+			foundSvc = true
+		}
+		if s == "checks/declared not_granted" {
+			foundChecks = true
+		}
+	}
+	if !foundSvc || !foundChecks {
+		t.Fatalf("digest.capabilities = %v, want the capability/grant status", digest["capabilities"])
+	}
+	dest, _ := digest["tokens_estimate"].(float64)
+	if dest <= 0 {
+		t.Fatalf("digest.tokens_estimate = %v, want > 0", digest["tokens_estimate"])
+	}
+	content, _ := digest["content"].(string)
+	for _, want := range []string{"route: build", "sections: commands.build, commands.test", "commands: build, lint, test", "boundaries.deny_paths: secret/**", "capabilities: "} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("digest.content missing %q:\n%s", want, content)
+		}
+	}
+}
+
+// The digest is the cheap expansion: its measured cost is strictly lower than
+// the full task-slice render of the same manifest, and it is bounded by its
+// own documented budget, truncating at a line boundary when it must.
+func TestShowTaskDigestStrictlyCheaperThanFullRender(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, taskTestManifest)
+
+	// The full task-slice render of this manifest: the no-match fallback. Its
+	// own digest costs strictly fewer tokens than the render it summarizes.
+	_, fullOut := runCLI(t, "show", "--task", "something unrelated zzz", "--json", repo)
+	var fullDoc map[string]any
+	if err := json.Unmarshal([]byte(fullOut), &fullDoc); err != nil {
+		t.Fatal(err)
+	}
+	fullData, _ := fullDoc["data"].(map[string]any)
+	fullEst, _ := fullData["tokens_estimate"].(float64)
+	dig, _ := fullData["digest"].(map[string]any)
+	if dig == nil {
+		t.Fatalf("data.digest missing from the route: none render: %v", fullData)
+	}
+	digEst, _ := dig["tokens_estimate"].(float64)
+	if digEst >= fullEst {
+		t.Fatalf("digest tokens_estimate = %v must be strictly lower than the full slice render %v", digEst, fullEst)
+	}
+
+	// A digest whose content overflows its budget truncates at a line
+	// boundary and reports it — never silently, and never above the budget.
+	var b strings.Builder
+	b.WriteString("version: 1\nname: demo\nshort: demo\npurpose: A demo repository.\npath: \".\"\ncommands:\n  build: go build ./...\nboundaries:\n  deny_paths:\n")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&b, "    - \"verylongdeniedpathsegment%d/**\"\n", i)
+	}
+	b.WriteString("context:\n  tasks:\n    - id: release\n      triggers: [release]\n      sections: [boundaries]\n")
+	bigRepo := envelopeFixtureRepo(t, b.String())
+
+	code, bigOut := runCLI(t, "show", "--task", "release", "--json", bigRepo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, bigOut)
+	}
+	var bigDoc map[string]any
+	if err := json.Unmarshal([]byte(bigOut), &bigDoc); err != nil {
+		t.Fatal(err)
+	}
+	bigData, _ := bigDoc["data"].(map[string]any)
+	bigSliceEst, _ := bigData["tokens_estimate"].(float64)
+	bigDig, _ := bigData["digest"].(map[string]any)
+	if bigDig == nil {
+		t.Fatalf("data.digest missing: %v", bigData)
+	}
+	if bigDig["truncated"] != true {
+		t.Fatalf("digest.truncated = %v, want true for an overflowing digest", bigDig["truncated"])
+	}
+	bigDigEst, _ := bigDig["tokens_estimate"].(float64)
+	if bigDigEst > 300 {
+		t.Fatalf("digest tokens_estimate = %v exceeds the documented 300-token digest budget", bigDigEst)
+	}
+	if bigDig["budget_tokens"] != float64(300) {
+		t.Fatalf("digest.budget_tokens = %v, want 300", bigDig["budget_tokens"])
+	}
+	if bigDigEst >= bigSliceEst {
+		t.Fatalf("digest tokens_estimate = %v must be strictly lower than the slice render %v", bigDigEst, bigSliceEst)
+	}
+}
+
+// The preservation gate: without --task no document grows a digest member.
+func TestShowWithoutTaskHasNoDigest(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, taskTestManifest)
+	code, stdout := runCLI(t, "show", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	if _, present := data["digest"]; present {
+		t.Fatalf("flagless show --json grew a digest member: %v", data)
 	}
 }

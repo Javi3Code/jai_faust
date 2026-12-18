@@ -188,7 +188,7 @@ Commands:
   up [service...]              start declared services
   down [service...]            stop running services
   status                       show service status
-  plan                         resolved environment plan an agent consumes on landing (capabilities with a one-line what-they-are summary + grant state + the owner-only grant path, commands, checks, boundaries, context docs/links, manifest version, the additive orientation object; --task <s> embeds the task-routed contract slice under data.task_slice; read-only)
+  plan                         resolved environment plan an agent consumes on landing (capabilities with a one-line what-they-are summary + grant state + the owner-only grant path, commands, checks, boundaries, context docs/links, manifest version, the additive orientation object; --task <s> embeds the task-routed contract slice, compact digest included, under data.task_slice; read-only)
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
   diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
                                deny_paths, deny_classes, protected_paths and lifecycle script keys (read-only)
@@ -234,7 +234,7 @@ Add/edit/rm flags:
   --if-exists        rm: exit 0 with no write when the key is absent
 
 Show flags:
-  --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget; a task matching no route falls back to the full render, marked route: none; plan: embed the same slice under data.task_slice for a one-call landing (read-only)
+  --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget, plus the additive compact digest (route, sections, commands, boundaries, capability/grant status) in data.digest; a task matching no route falls back to the full render, marked route: none; plan: embed the same slice, digest included, under data.task_slice for a one-call landing (read-only)
   --mode <pointer|compiled>  show --agents-md: pointer emits a short block naming the contract and the commands that expand it (no compiled copy to rot); compiled is the default and the full delivery block (read-only)
 
 Scan flags:

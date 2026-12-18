@@ -10,6 +10,7 @@ package main
 // the binary emits for a fixture repository, note tail included.
 
 import (
+	"path/filepath"
 	"testing"
 )
 
@@ -25,6 +26,7 @@ const wantAgentsMDPointer = "<!-- faust:begin -->\n" +
 	"\n" +
 	"Expand the contract with:\n" +
 	"- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
+	"- `faust show --task \"<task>\" --json` — the compact digest: routed sections, declared commands, declared boundaries and capability/grant status in a few hundred tokens\n" +
 	"- `faust show` — the full contract in text\n" +
 	"- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
 	"- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`\n" +
@@ -49,4 +51,42 @@ func TestShowAgentsMDPointerNamesPlanAndCheck(t *testing.T) {
 	}
 	// Pure read: the pointer block names commands, writes nothing.
 	assertSnapshotUnchanged(t, repo, before)
+}
+
+// The compact digest travels in the show --task --json envelope and survives
+// python3 -m json.tool as one document; its tokens_estimate is strictly lower
+// than the full task-slice render of the same manifest, and the pointer golden
+// already pins the line naming it.
+func TestShowTaskDigestJSONPipesAndCheaperThanFullRender(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "show", "--task", "nothing matches this task", "--json")
+	if r.exit != 0 {
+		t.Fatalf("show --task (no match) exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	jsonToolPretty(t, "show --task --json (no match)", r.stdout)
+	fullData, _ := oneEnvelope(t, r)["data"].(map[string]any)
+	fullEst, _ := fullData["tokens_estimate"].(float64)
+	digest, ok := fullData["digest"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.digest missing from show --task --json: %v", fullData)
+	}
+	dest, _ := digest["tokens_estimate"].(float64)
+	if dest <= 0 || dest >= fullEst {
+		t.Fatalf("digest tokens_estimate = %v, want > 0 and strictly lower than the full slice render %v", dest, fullEst)
+	}
+
+	// A routed task serves the digest too, in the same shape.
+	r2 := runPlanCLI(t, bin, repo, grants, state, "show", "--task", "build it", "--json")
+	if r2.exit != 0 {
+		t.Fatalf("show --task exit = %d, want 0 (stdout: %q stderr: %q)", r2.exit, r2.stdout, r2.stderr)
+	}
+	jsonToolPretty(t, "show --task --json", r2.stdout)
+	data, _ := oneEnvelope(t, r2)["data"].(map[string]any)
+	if d, ok := data["digest"].(map[string]any); !ok || d["route"] != "build-task" {
+		t.Fatalf("routed digest wrong: %v", data["digest"])
+	}
 }

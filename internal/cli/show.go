@@ -702,6 +702,33 @@ type showTaskData struct {
 	OverBudget     bool     `json:"over_budget"`
 	Truncated      bool     `json:"truncated"`
 	Content        string   `json:"content"`
+	// Digest is the additive compact task-scoped digest (S1.1 of
+	// faust-compact-digest): routed section names, the declared command route,
+	// the declared boundaries and the capability/grant status in a few hundred
+	// tokens. It rides last, so every pre-existing key keeps its position,
+	// name and type (additive-only JSON).
+	Digest *showTaskDigest `json:"digest,omitempty"`
+}
+
+// taskDigestBudget is the documented token budget of the compact digest
+// (SPEC §3.3): a few hundred tokens, measured with estimateTokens and
+// truncated with truncateToBudget at a line boundary, exactly like the slice.
+const taskDigestBudget = 300
+
+// showTaskDigest is the compact, task-scoped digest: what the route names,
+// which commands the manifest declares, which boundaries limit the work and
+// the capability/grant status on this machine — the cheap expansion inside
+// the slice object, never a substitute for the slice itself.
+type showTaskDigest struct {
+	Route          string   `json:"route"`
+	Sections       []string `json:"sections"`
+	Commands       []string `json:"commands"`
+	Boundaries     []string `json:"boundaries"`
+	Capabilities   []string `json:"capabilities"`
+	TokensEstimate int      `json:"tokens_estimate"`
+	BudgetTokens   int      `json:"budget_tokens"`
+	Truncated      bool     `json:"truncated"`
+	Content        string   `json:"content"`
 }
 
 func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.Writer) int {
@@ -709,7 +736,7 @@ func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.
 	// --task` embeds the very same object, so route selection, budget,
 	// truncation and the route: none fallback are one deterministic
 	// behaviour, never restated (S2.2 of faust-agent-accessibility).
-	slice := buildTaskSlice(m, f.Task)
+	slice := buildTaskSlice(m, filepath.Dir(res.ManifestPath), f.Task)
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema:  "faust/v1",
@@ -739,10 +766,11 @@ func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.
 // context.tasks route the task string matches (manifest.SelectTaskRoute: most
 // trigger hits, ties by declaration order), renders ONLY the route's declared
 // sections, measures the estimate against the route's budget, truncates at
-// the budget when over, and falls back to the full render marked route: none
-// under the default budget when nothing matches. One implementation, both
-// commands — plan never restates it.
-func buildTaskSlice(m *manifest.Manifest, task string) showTaskData {
+// the budget when over, falls back to the full render marked route: none
+// under the default budget when nothing matches, and attaches the additive
+// compact digest (buildTaskDigest, which resolves capabilities against
+// repoRoot). One implementation, both commands — plan never restates it.
+func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 	var route *manifest.ContextTask
 	if m.Context != nil {
 		route = manifest.SelectTaskRoute(m.Context.Tasks, task)
@@ -780,7 +808,77 @@ func buildTaskSlice(m *manifest.Manifest, task string) showTaskData {
 		OverBudget:     over,
 		Truncated:      truncated,
 		Content:        content,
+		Digest:         buildTaskDigest(m, repoRoot, routeID, sections),
 	}
+}
+
+// buildTaskDigest builds the compact task-scoped digest (S1.1): the routed
+// section names, the declared command route (sorted keys), the declared
+// boundaries and the capability/grant status on this machine, measured with
+// estimateTokens and bounded by taskDigestBudget via truncateToBudget. It is
+// a pure function of the manifest, the routes and the grants state; a grants
+// file the read cannot trust grants nothing here, exactly like the slice
+// builder's caller expects of a read.
+func buildTaskDigest(m *manifest.Manifest, repoRoot, routeID string, sections []string) *showTaskDigest {
+	d := &showTaskDigest{
+		Route:        routeID,
+		Sections:     append([]string{}, sections...),
+		Commands:     []string{},
+		Boundaries:   []string{},
+		Capabilities: []string{},
+		BudgetTokens: taskDigestBudget,
+	}
+	for _, k := range sortedKeys(m.Commands) {
+		if m.Commands[k] != nil {
+			d.Commands = append(d.Commands, k)
+		}
+	}
+	var bb strings.Builder
+	renderTaskSection(&bb, m, "boundaries")
+	for _, line := range strings.Split(strings.TrimSuffix(bb.String(), "\n"), "\n") {
+		if line != "" {
+			d.Boundaries = append(d.Boundaries, line)
+		}
+	}
+	store := grant.NewStore(grant.GrantsPath())
+	// A read never fails over an unusable grants file: a failed load leaves
+	// the store empty, so every capability reports not_granted.
+	_ = store.Load()
+	for _, cap := range suite.Resolve(m, repoRoot) {
+		status := "not_granted"
+		switch store.State(cap.Fingerprint) {
+		case grant.GrantActive:
+			status = "granted"
+		case grant.GrantExpired:
+			status = "expired"
+		}
+		d.Capabilities = append(d.Capabilities, cap.ID+" "+status)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "route: %s\n", routeID)
+	fmt.Fprintf(&b, "sections: %s\n", joinOrNone(d.Sections))
+	fmt.Fprintf(&b, "commands: %s\n", joinOrNone(d.Commands))
+	for _, line := range d.Boundaries {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "capabilities: %s\n", joinOrNone(d.Capabilities))
+	content := b.String()
+	if estimateTokens(content) > taskDigestBudget {
+		content = truncateToBudget(content, taskDigestBudget)
+		d.Truncated = true
+	}
+	d.Content = content
+	d.TokensEstimate = estimateTokens(content)
+	return d
+}
+
+// joinOrNone joins items for a digest line, naming an empty list as "none".
+func joinOrNone(items []string) string {
+	if len(items) == 0 {
+		return "none"
+	}
+	return strings.Join(items, ", ")
 }
 
 // plainShowBody renders the same body plain show renders — header plus every
@@ -1074,6 +1172,7 @@ func renderAgentsMDPointer(m *manifest.Manifest, contractPath string, w io.Write
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Expand the contract with:")
 	fmt.Fprintln(w, "- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget")
+	fmt.Fprintln(w, "- `faust show --task \"<task>\" --json` — the compact digest: routed sections, declared commands, declared boundaries and capability/grant status in a few hundred tokens")
 	fmt.Fprintln(w, "- `faust show` — the full contract in text")
 	// `plan` is named in the pointer itself: the block carries the reason to
 	// call it, and `plan --json` is where the orientation envelope is served.

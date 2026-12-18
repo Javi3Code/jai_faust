@@ -356,7 +356,7 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 	// (S2.2). Without the flag the pointer stays nil and the key is absent:
 	// the flagless envelope is byte-identical to before (S2.1).
 	if f.HasTask {
-		slice := buildTaskSlice(res.Manifest, f.Task)
+		slice := buildTaskSlice(res.Manifest, filepath.Dir(res.ManifestPath), f.Task)
 		data.TaskSlice = &slice
 	}
 

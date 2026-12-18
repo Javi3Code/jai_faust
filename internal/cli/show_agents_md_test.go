@@ -32,6 +32,7 @@ func TestAgentsMDPointerBlockPinned(t *testing.T) {
 		"\n" +
 		"Expand the contract with:\n" +
 		"- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
+		"- `faust show --task \"<task>\" --json` — the compact digest: routed sections, declared commands, declared boundaries and capability/grant status in a few hundred tokens\n" +
 		"- `faust show` — the full contract in text\n" +
 		"- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
 		"- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`\n" +
@@ -61,6 +62,7 @@ func TestAgentsMDPointerNoToolsHandoffPinned(t *testing.T) {
 		"\n" +
 		"Expand the contract with:\n" +
 		"- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
+		"- `faust show --task \"<task>\" --json` — the compact digest: routed sections, declared commands, declared boundaries and capability/grant status in a few hundred tokens\n" +
 		"- `faust show` — the full contract in text\n" +
 		"- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
 		"- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`\n" +
