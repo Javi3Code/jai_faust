@@ -168,7 +168,7 @@ var contractCommands = map[string]bool{
 	"validate": true, "schema": true, "ls": true, "show": true, "init": true, "add": true,
 	"edit": true, "rm": true, "scan": true, "up": true, "down": true,
 	"status": true, "plan": true, "guard": true, "diff": true, "receipt": true, "suite": true,
-	"grant": true, "mcp": true,
+	"grant": true, "mcp": true, "launch": true,
 	"baseline": true, "check": true, "delta": true,
 	"detect": true,
 }
@@ -192,6 +192,7 @@ Commands:
   up [service...]              start declared services
   down [service...]            stop running services
   status                       show service status
+  launch <name>                spawn a declared agent (tooling.agents[].name == <name>) under its agents/<name> grant: assembles the provisioning document (tools allowlist, context docs, launch-time prompt selection) and spawns the declared cmd via sh -c; --task <s> selects the task_match prompts, --dry-run renders the document without spawning (v5 provisioning)
   plan                         resolved environment plan an agent consumes on landing (capabilities with a one-line what-they-are summary + grant state + the owner-only grant path, commands, checks, boundaries, context docs/links, manifest version, the additive orientation object; --task <s> embeds the task-routed contract slice, compact digest included, under data.task_slice; read-only)
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
   diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
@@ -243,7 +244,7 @@ Add/edit/rm flags:
   --if-exists        rm: exit 0 with no write when the key is absent
 
 Show flags:
-  --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget, plus the additive compact digest (route, sections, commands, boundaries, capability/grant status) in data.digest; a task matching no route falls back to the full render, marked route: none; plan: embed the same slice, digest included, under data.task_slice for a one-call landing (read-only)
+  --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget, plus the additive compact digest (route, sections, commands, boundaries, capability/grant status) in data.digest; a task matching no route falls back to the full render, marked route: none; plan: embed the same slice, digest included, under data.task_slice for a one-call landing (read-only); launch: select the prompts[] whose when==task_match triggers match <s> (lowercase substring, the context.tasks rule) into the provisioning document — the when==always prompts are always selected and when==check_failed never is; without --task only the always prompts are selected
   --mode <pointer|compiled>  show|init --agents-md: pointer emits a short block naming the contract and the commands that expand it (no compiled copy to rot); compiled is the default and the full delivery block; show is read-only, init installs the chosen block atomically and idempotently
   --cost             show --agents-md: report the deterministic token cost of the rendered block on stderr —
                      one line tokens_estimate: N (mode: compiled|pointer) — stdout stays byte-identical;
@@ -267,7 +268,7 @@ Scan flags:
   --depth <n>        directory levels below each root to descend (default 3, minimum 1)
   --prune            prune junk directories (.git, node_modules, vendor, ...); pruning is unconditional
 
-Runtime flags (up/down/status):
+Runtime flags (up/down/status/launch):
   --all              up/down: act on every declared service (the bare form acts on all too)
   --timeout <s>      up: readiness budget in seconds (default 30); down: stop timeout in seconds (default: the service's stop.timeout_s)
   --follow           up: stream the started services' logs to stdout until they exit (mutually exclusive with --json and --dry-run)
@@ -473,6 +474,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runDown(f, prog, stdout, stderr, positional)
 	case "status":
 		return runStatus(f, prog, stdout, stderr, positional)
+	case "launch":
+		return runLaunch(f, prog, stdout, stderr, positional)
 	case "plan":
 		return runPlan(f, prog, stdout, stderr, positional)
 	case "baseline":
@@ -623,6 +626,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	deltaCmd := cmdName == "delta"
 	showCmd := cmdName == "show"
 	planCmd := cmdName == "plan"
+	launchCmd := cmdName == "launch"
 	suiteSub := suiteSubcommand(args)
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
@@ -794,7 +798,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 			case "--agents-md":
 				f.AgentsMD = true
 			case "--task":
-				if !showCmd && !planCmd {
+				if !showCmd && !planCmd && !launchCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				if i+1 >= len(args) {

@@ -78,6 +78,46 @@ func LogPath(stateDir, key, stream string) string {
 	return filepath.Join(ServicesDir(stateDir), key+"."+stream+".log")
 }
 
+// ── agent runtime state (v5 provisioning, W4a) ────────────────────────────
+//
+// `faust launch` tracks each spawned agent the way `up` tracks a service: a
+// pidfile plus a command fingerprint under the state dir, and the provisioning
+// document it passes to the child via FAUST_PROVISIONING. The agent state lives
+// under <state>/agents, separate from the service state under <state>/services,
+// so the two runtime surfaces never collide.
+
+// AgentsDir is the directory under the state dir that holds agent pidfiles,
+// provisioning documents and agent logs.
+func AgentsDir(stateDir string) string {
+	return filepath.Join(stateDir, "agents")
+}
+
+// AgentKey is the state-dir base key of one agent: the first 12 hex digits of
+// sha256(resolved repo root) plus the sanitized agent name. The repo-root hash
+// makes the key unique per repository; the name is sanitized so a hostile name
+// cannot escape the agents dir (the same rule service Key uses). Unlike Key it
+// carries no extension, so the pidfile, provisioning document and log streams
+// of one agent share a base name.
+func AgentKey(repoRoot, name string) string {
+	sum := sha256.Sum256([]byte(repoRoot))
+	return hex.EncodeToString(sum[:])[:12] + "-" + sanitize(name)
+}
+
+// AgentPidPath is the full path of an agent pidfile.
+func AgentPidPath(stateDir, key string) string {
+	return filepath.Join(AgentsDir(stateDir), key+".pid")
+}
+
+// AgentProvisioningPath is the full path of an agent provisioning document.
+func AgentProvisioningPath(stateDir, key string) string {
+	return filepath.Join(AgentsDir(stateDir), key+".provisioning.json")
+}
+
+// AgentLogPath is the full path of an agent log stream file.
+func AgentLogPath(stateDir, key, stream string) string {
+	return filepath.Join(AgentsDir(stateDir), key+"."+stream+".log")
+}
+
 // ── pidfile ───────────────────────────────────────────────────────────────
 
 // PidFile tracks one detached child: its pid plus the command fingerprint
@@ -89,10 +129,10 @@ type PidFile struct {
 	Cmd         string `json:"cmd"`
 }
 
-// ReadPidFile reads the pidfile. A missing file yields (nil, nil): an
-// absent pidfile means "not running", never an error.
-func ReadPidFile(stateDir, key string) (*PidFile, error) {
-	data, err := os.ReadFile(PidPath(stateDir, key))
+// readPidFile reads one pidfile from an explicit path. A missing file yields
+// (nil, nil): an absent pidfile means "not running", never an error.
+func readPidFile(path string) (*PidFile, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -101,17 +141,17 @@ func ReadPidFile(stateDir, key string) (*PidFile, error) {
 	}
 	var pf PidFile
 	if err := json.Unmarshal(data, &pf); err != nil {
-		return nil, fmt.Errorf("cannot parse pidfile %s: %w", key, err)
+		return nil, fmt.Errorf("cannot parse pidfile %s: %w", path, err)
 	}
 	return &pf, nil
 }
 
-// WritePidFile writes the pidfile atomically via internal/atomicfs (temp +
-// fsync + rename, serialized by the advisory lock): a concurrent status or
-// down never observes a half-written pidfile. Pidfiles are runtime handles,
-// not manifests, but invariant 3's mechanism is the right one for them.
-func WritePidFile(stateDir, key string, pf *PidFile) error {
-	if err := os.MkdirAll(ServicesDir(stateDir), 0o755); err != nil {
+// writePidFile writes one pidfile atomically via internal/atomicfs (temp +
+// fsync + rename, serialized by the advisory lock): a concurrent reader never
+// observes a half-written pidfile. Pidfiles are runtime handles, not manifests,
+// but invariant 3's mechanism is the right one for them.
+func writePidFile(path string, pf *PidFile) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	b, err := json.Marshal(pf)
@@ -119,12 +159,65 @@ func WritePidFile(stateDir, key string, pf *PidFile) error {
 		return err
 	}
 	b = append(b, '\n')
-	return atomicfs.Write(PidPath(stateDir, key), b, 0o644, nil)
+	return atomicfs.Write(path, b, 0o644, nil)
 }
 
-// RemovePidFile deletes a pidfile.
+// removePidFile deletes one pidfile; an absent file is not an error.
+func removePidFile(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// ReadPidFile reads the service pidfile. A missing file yields (nil, nil): an
+// absent pidfile means "not running", never an error.
+func ReadPidFile(stateDir, key string) (*PidFile, error) {
+	return readPidFile(PidPath(stateDir, key))
+}
+
+// WritePidFile writes the service pidfile atomically.
+func WritePidFile(stateDir, key string, pf *PidFile) error {
+	return writePidFile(PidPath(stateDir, key), pf)
+}
+
+// RemovePidFile deletes a service pidfile.
 func RemovePidFile(stateDir, key string) error {
-	err := os.Remove(PidPath(stateDir, key))
+	return removePidFile(PidPath(stateDir, key))
+}
+
+// AgentReadPidFile reads an agent pidfile (the launch handle). A missing file
+// yields (nil, nil).
+func AgentReadPidFile(stateDir, key string) (*PidFile, error) {
+	return readPidFile(AgentPidPath(stateDir, key))
+}
+
+// AgentWritePidFile writes an agent pidfile atomically.
+func AgentWritePidFile(stateDir, key string, pf *PidFile) error {
+	return writePidFile(AgentPidPath(stateDir, key), pf)
+}
+
+// AgentRemovePidFile deletes an agent pidfile.
+func AgentRemovePidFile(stateDir, key string) error {
+	return removePidFile(AgentPidPath(stateDir, key))
+}
+
+// WriteAgentProvisioning writes one agent provisioning document atomically into
+// the state dir (L2): the document faust assembles for the agent it launches,
+// handed to the child via FAUST_PROVISIONING. It is the only file faust writes
+// for a launch — never another harness's configuration file.
+func WriteAgentProvisioning(stateDir, key string, data []byte) error {
+	if err := os.MkdirAll(AgentsDir(stateDir), 0o755); err != nil {
+		return err
+	}
+	return atomicfs.Write(AgentProvisioningPath(stateDir, key), data, 0o644, nil)
+}
+
+// RemoveAgentProvisioning deletes an agent provisioning document; an absent
+// file is not an error.
+func RemoveAgentProvisioning(stateDir, key string) error {
+	err := os.Remove(AgentProvisioningPath(stateDir, key))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -340,6 +433,133 @@ func killChild(cmd *exec.Cmd, done <-chan struct{}) {
 			<-done
 		}
 	}
+}
+
+// ── agent spawn (v5 provisioning, W4a) ────────────────────────────────────
+
+// ResolveAgent expands ${VAR} in an agent's cwd and env values, exactly like
+// Resolve does for a service: the cwd becomes an absolute path under the repo
+// root and the env values are resolved, while the cmd string stays verbatim
+// (invariant 11: sh runs the manifest's own cmd string, once). Unresolved
+// ${VAR} names are an error: launch cannot run what it cannot locate.
+func ResolveAgent(ag manifest.AgentDecl, o Options) (*Resolved, error) {
+	r := &Resolved{Name: ag.Name, Cmd: ag.Cmd}
+	cwd := ag.Cwd
+	if cwd == "" {
+		cwd = "."
+	}
+	resolved, unresolved := manifest.ResolveVars(cwd, o.Vars)
+	if len(unresolved) > 0 {
+		return nil, fmt.Errorf("tooling.agents[%s].cwd: unresolved ${%s}", ag.Name, strings.Join(unresolved, ", ${"))
+	}
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(o.RepoRoot, resolved)
+	}
+	r.Cwd = resolved
+	r.Env = make(map[string]string, len(ag.Env))
+	for k, v := range ag.Env {
+		ev, un := manifest.ResolveVars(v, o.Vars)
+		if len(un) > 0 {
+			return nil, fmt.Errorf("tooling.agents[%s].env.%s: unresolved ${%s}", ag.Name, k, strings.Join(un, ", ${"))
+		}
+		r.Env[k] = ev
+	}
+	return r, nil
+}
+
+// StartAgent forks a declared agent's cmd verbatim via sh -c (invariant 11) as a
+// detached child (setsid), wires stdout/stderr to per-agent log files in the
+// state dir, passes the provisioning document path to the child through
+// FAUST_PROVISIONING (L2), and writes the pidfile carrying the agent capability
+// fingerprint. On any failure after spawn the child is killed and the logs and
+// pidfile removed: launch never leaves an orphan behind a failure. The caller
+// owns the provisioning document (written before the call, removed on failure).
+func StartAgent(ag manifest.AgentDecl, o Options, fingerprint, provisioningPath string) (*Handle, error) {
+	r, err := ResolveAgent(ag, o)
+	if err != nil {
+		return nil, err
+	}
+	key := AgentKey(o.RepoRoot, ag.Name)
+	if err := os.MkdirAll(AgentsDir(o.StateDir), 0o755); err != nil {
+		return nil, err
+	}
+	logStd := AgentLogPath(o.StateDir, key, "stdout")
+	logErr := AgentLogPath(o.StateDir, key, "stderr")
+	fStd, err := os.OpenFile(logStd, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open stdout log %s: %w", logStd, err)
+	}
+	fErr, err := os.OpenFile(logErr, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		fStd.Close()
+		os.Remove(logStd)
+		return nil, fmt.Errorf("cannot open stderr log %s: %w", logErr, err)
+	}
+
+	// The agent env overrides the inherited environment for its keys, and
+	// FAUST_PROVISIONING is always set by faust to the document path (L2).
+	override := make(map[string]bool, len(r.Env)+1)
+	for k := range r.Env {
+		override[k] = true
+	}
+	override["FAUST_PROVISIONING"] = true
+	env := make([]string, 0, len(os.Environ())+len(r.Env)+1)
+	for _, e := range os.Environ() {
+		k, _, _ := strings.Cut(e, "=")
+		if !override[k] {
+			env = append(env, e)
+		}
+	}
+	keys := make([]string, 0, len(r.Env))
+	for k := range r.Env {
+		keys = append(keys, k)
+	}
+	// Sorted for determinism of the child environment.
+	sortStrings(keys)
+	for _, k := range keys {
+		env = append(env, k+"="+r.Env[k])
+	}
+	env = append(env, "FAUST_PROVISIONING="+provisioningPath)
+
+	cmd := exec.Command("sh", "-c", ag.Cmd) // invariant 11: sh runs the manifest's own cmd string, verbatim, once
+	cmd.Dir = r.Cwd
+	cmd.Env = env
+	cmd.Stdout = fStd
+	cmd.Stderr = fErr
+	// nil Stdin connects the child to the null device: a launched agent must
+	// never wait on a TTY.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // detached: no controlling terminal, own process group
+	if err := cmd.Start(); err != nil {
+		fStd.Close()
+		fErr.Close()
+		os.Remove(logStd)
+		os.Remove(logErr)
+		return nil, fmt.Errorf("cannot start agent %s: %w", ag.Name, err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait() // reaps the child so faust never leaves a zombie behind
+		fStd.Close()
+		fErr.Close()
+		close(done)
+	}()
+
+	pf := &PidFile{PID: cmd.Process.Pid, Fingerprint: fingerprint, Cmd: ag.Cmd}
+	if err := AgentWritePidFile(o.StateDir, key, pf); err != nil {
+		killChild(cmd, done)
+		os.Remove(logStd)
+		os.Remove(logErr)
+		return nil, fmt.Errorf("cannot write pidfile for agent %s: %w", ag.Name, err)
+	}
+	return &Handle{
+		PID:    cmd.Process.Pid,
+		FP:     fingerprint,
+		Done:   done,
+		LogStd: logStd,
+		LogErr: logErr,
+		Cmd:    ag.Cmd,
+	}, nil
 }
 
 func sortStrings(s []string) {

@@ -64,12 +64,13 @@ type planCapability struct {
 
 // capabilitySummary is the one-line statement of what a capability is, for
 // exactly the capability types suite.Resolve emits (faust-completion-pass S2):
-// checks, services and setup are invocations faust performs only once granted;
-// mcp, skills, subagents, permissions and model are declarations faust never
-// loads — the harness loads them, once granted. Every summary states the grant
-// gate, so no ungranted capability is ever presented as usable, and none names
-// a runnable grant command (never `faust grant --allow ...`, never
-// `faust grant --all`).
+// checks, services, setup and agents are invocations faust performs only once
+// granted; mcp, skills, subagents, permissions and model are declarations faust
+// never loads — the harness loads them, once granted. (jobs is the remaining
+// provisioning type: its runtime `faust job` is W4b, so until then it keeps the
+// generic declaration summary below.) Every summary states the grant gate, so no
+// ungranted capability is ever presented as usable, and none names a runnable
+// grant command (never `faust grant --allow ...`, never `faust grant --all`).
 func capabilitySummary(typ string) string {
 	switch typ {
 	case "checks":
@@ -78,6 +79,8 @@ func capabilitySummary(typ string) string {
 		return "a declared service: faust starts it and probes its readiness (faust up) only when this capability is granted"
 	case "setup":
 		return "the declared setup validation commands: faust runs them with faust up after services are ready, only when this capability is granted"
+	case "agents":
+		return "a declared agent: faust launches it (faust launch <name>) only when this capability is granted"
 	case "mcp":
 		return "a declared MCP server: faust never loads it; the harness loads it when this capability is granted"
 	case "skills":
@@ -96,10 +99,11 @@ func capabilitySummary(typ string) string {
 
 // capabilityHow names the faust invocation that exercises a granted
 // capability (S3), for exactly the capability types suite.Resolve emits:
-// checks → faust check, services → faust up <name>, setup → faust up.
-// Every other type (mcp, skills, subagents, permissions, model) is loaded by
-// the harness, not by faust — faust has no loader semantics — so those carry
-// no invocation and no `how` key.
+// checks → faust check, services → faust up <name>, setup → faust up,
+// agents → faust launch <name>. Every other type (mcp, skills, subagents,
+// permissions, model, and jobs until its W4b runtime lands) is loaded by the
+// harness or has no faust invocation yet — faust has no loader semantics — so
+// those carry no invocation and no `how` key.
 func capabilityHow(typ, name string) (string, bool) {
 	switch typ {
 	case "checks":
@@ -108,6 +112,8 @@ func capabilityHow(typ, name string) (string, bool) {
 		return "faust up " + name, true
 	case "setup":
 		return "faust up", true
+	case "agents":
+		return "faust launch " + name, true
 	}
 	return "", false
 }
