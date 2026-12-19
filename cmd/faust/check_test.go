@@ -339,3 +339,25 @@ func TestCheckJSONNoFindingsHasNoNextKey(t *testing.T) {
 		t.Fatalf("data.next present on a finding-free run: %v", data["next"])
 	}
 }
+
+// TestCheckJSONNextCarriesIncomparable (T5, S4): the incomparable verdict
+// path (an explicit --ref that does not resolve, exit 4) carries the
+// additive data.next remediation entry derived from the verdict's own Detail
+// text, the way writeCheckResult derives it for compared rows. Exit code,
+// envelope shape and the rows themselves are unchanged.
+func TestCheckJSONNextCarriesIncomparable(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, attributionManifest)
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+	j := runBaselineCLI(t, bin, repo, state, "check", "--json",
+		"--ref", "0000000000000000000000000000000000000000")
+	if j.exit != 4 {
+		t.Fatalf("check --json --ref <unresolvable> exit = %d, want 4 (stdout: %q)", j.exit, j.stdout)
+	}
+	data, _ := oneEnvelope(t, j)["data"].(map[string]any)
+	next, ok := data["next"].([]any)
+	if !ok || len(next) == 0 {
+		t.Fatalf("data.next = %v, want a remediation entry for the incomparable row", data["next"])
+	}
+}

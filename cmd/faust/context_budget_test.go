@@ -490,3 +490,43 @@ context:
 		t.Fatalf("slice content = %q, want no hint or rule lines", content)
 	}
 }
+
+// TestShowTaskRulesComposeSpecificEntry (T5, S3): a specific declared
+// boundary entry composes its rule line. The class glob (.git/hooks/**) is
+// the pattern and the declared entry the path being matched — the
+// codebase's class-matching convention (internal/cli/diff.go, detect.go) —
+// and the declared entry is also tried as the pattern, so a `**` entry does
+// not regress. Declaration order, why-only rendering and exit codes hold.
+func TestShowTaskRulesComposeSpecificEntry(t *testing.T) {
+	bin := faustBin(t)
+	manifest := `version: 1
+name: demo
+short: demo
+purpose: A demo repository used by faust tests.
+path: "."
+
+boundaries:
+  deny_classes:
+    - git_hooks
+  deny_paths:
+    - pattern: ".git/hooks/pre-commit"
+      why: the pre-commit hook is owned by CI
+
+context:
+  tasks:
+    - id: hooks
+      triggers: [hook]
+      sections: [boundaries]
+      rules:
+        - git_hooks
+`
+	repo := fixtureRepo(t, manifest)
+	rj := runFaust(t, bin, repo, "show", "--task", "hook task", "--json")
+	if rj.exit != 0 {
+		t.Fatalf("show --task exit = %d, want 0 (stdout: %q)", rj.exit, rj.stdout)
+	}
+	content, _ := oneEnvelope(t, rj)["data"].(map[string]any)["content"].(string)
+	if !strings.Contains(content, "rules.git_hooks .git/hooks/pre-commit: the pre-commit hook is owned by CI") {
+		t.Fatalf("slice content = %q, want the specific entry's why composed", content)
+	}
+}

@@ -792,6 +792,22 @@ func attributionIncomparable(f flags, cmdName string, err error, checks []baseli
 			})
 		}
 		data["checks"] = items
+		// S4 (agent contract ergonomics): the additive data.next remediation
+		// text rides this envelope too, derived from the verdict's own cause
+		// detail exactly as writeCheckResult derives it for compared rows
+		// (checkFindingsNext: the Detail text, falling back to the row name).
+		// Text only: the verdict, the exit code and the rows are unchanged.
+		var next []string
+		for _, v := range verdicts {
+			text := v.Detail
+			if text == "" {
+				text = v.Name
+			}
+			next = append(next, text)
+		}
+		if len(next) > 0 {
+			data["next"] = next
+		}
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmdName, OK: false,
 			Warnings: []string{}, Data: data,

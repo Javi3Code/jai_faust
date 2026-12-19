@@ -953,12 +953,15 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 // contract-ergonomics): for each declared rule — an existing deny_classes id,
 // validated at decode — the declared why text of every boundary entry that
 // matches the class's documented expansion, in declaration order (deny_paths,
-// then deny_commands, then protected_paths). An entry matches when its
-// pattern covers one of the class's globs under the deny_paths glob semantics
-// (manifest.MatchPathGlob, the class glob read as the path being matched). An
-// entry without a why contributes no line. Read-only: it composes text into
-// the rendered slice; guard verdicts and the always-blocked tier are
-// unchanged.
+// then deny_commands, then protected_paths). An entry matches when either
+// side covers the other under the deny_paths glob semantics
+// (manifest.MatchPathGlob): the class glob read as the pattern against the
+// declared entry — the codebase's class-matching convention (internal/cli/
+// diff.go, detect.go) — or the declared entry read as the pattern against the
+// class glob, so a specific declared entry such as `.git/hooks/pre-commit`
+// composes a rule line and a `**` entry does not regress. An entry without a
+// why contributes no line. Read-only: it composes text into the rendered
+// slice; guard verdicts and the always-blocked tier are unchanged.
 func composeRuleLines(m *manifest.Manifest, rules []string) []string {
 	if m.Boundaries == nil || len(rules) == 0 {
 		return nil
@@ -982,7 +985,7 @@ func composeRuleLines(m *manifest.Manifest, rules []string) []string {
 				continue
 			}
 			for _, g := range globs {
-				if manifest.MatchPathGlob(e.pattern, g) {
+				if manifest.MatchPathGlob(g, e.pattern) || manifest.MatchPathGlob(e.pattern, g) {
 					out = append(out, fmt.Sprintf("rules.%s %s: %s", id, e.pattern, e.why))
 					break
 				}
