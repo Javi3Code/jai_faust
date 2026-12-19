@@ -112,6 +112,11 @@ claim and no self-scored quality claim appears in this record or in the delivery
 `brief.md`, `DESIGN.md`, `storyboard.md`, `video-spec.json`, `stack-declaration.json`,
 `render/make_spec.py`, `render/make_scene.py`, `render/capture.mjs`, `render/make_audio.py`,
 `render/encode.swift`, `render/encode.py` (declared Blender path, observed failure),
-`render/vo/*.wav`, `render/frames/frame-0000..1619.png`, `render/audio.wav`, `render/poster.png`,
-`render/piece.mp4`, `render/audio-receipt.json`, `render/capture-receipt.json`, `render/vo-metrics.json`,
-`gates/gate-1..4.json`, `gateway-run/` (gateway gate records + summary).
+`render/scene.html`, `render/audio.wav`, `render/poster.png`, `render/audio-receipt.json`,
+`render/capture-receipt.json`, `render/vo-metrics.json`, `gates/gate-1..4.json`,
+`gateway-run/` (gateway gate records + summary).
+
+The run also produced bulky intermediates — `render/frames/` (the 1620 captured PNG frames),
+`render/vo/` (the voice stems) and the duplicate `render/piece.mp4` — which the parent pruned
+from the committed run; the reproducibility sources listed above were kept (see
+`docs/promo/faust-promo-single-2026-12-19-record.md`).
