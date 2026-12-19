@@ -1,0 +1,12 @@
+{
+  "frames": 1620,
+  "from": 0,
+  "to": 1619,
+  "seconds": 80,
+  "binary": "/Users/javitxy/Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+  "port": 9333,
+  "size": {
+    "w": 1920,
+    "h": 1080
+  }
+}

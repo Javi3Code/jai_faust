@@ -1,0 +1,20 @@
+{
+  "gate": 1,
+  "command": "python3 .agents/skills/design-full/scripts/refresh_capability_index.py --check",
+  "exit_code": 0,
+  "class": "script",
+  "status": "pass",
+  "checks": [
+    {
+      "id": "capability-index-current",
+      "measured": 0,
+      "threshold": "exit_code == 0",
+      "pass": true
+    }
+  ],
+  "blind_spots": [
+    "front-procedure-correctness",
+    "ref-usefulness",
+    "gate-execution-outside-the-index"
+  ]
+}

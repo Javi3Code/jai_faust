@@ -1,0 +1,34 @@
+{
+  "gate": 4,
+  "command": "keyframe contrast, bounds and console checks through the pinned browser MCP",
+  "exit_code": null,
+  "class": "headless",
+  "status": "gate_unavailable",
+  "checks": [
+    {
+      "id": "keyframe-contrast",
+      "measured": null,
+      "threshold": "every declared check passes at the fixed conditions",
+      "pass": false,
+      "reason": "no pinned browser MCP is registered for this front (verified 2026-12-19: no browser MCP in any .pi/mcp.json; the Playwright-cache chromium_headless_shell-1255 used for capture is not the pinned MCP). Registering it is a deliberate recorded change, never a side effect of a run."
+    },
+    {
+      "id": "element-bounds",
+      "measured": null,
+      "threshold": "element bounds inside the safe area in the rendered DOM",
+      "pass": false,
+      "reason": "same as keyframe-contrast: the pinned browser MCP is absent"
+    },
+    {
+      "id": "console-issues",
+      "measured": null,
+      "threshold": "console issues at the sampled moments",
+      "pass": false,
+      "reason": "same as keyframe-contrast: the pinned browser MCP is absent"
+    }
+  ],
+  "blind_spots": [
+    "the whole gate: no live-browser measurement of this render exists",
+    "motion in flight, gradients and transparency behind text as a live DOM would read them"
+  ]
+}
