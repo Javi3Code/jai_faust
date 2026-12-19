@@ -1082,3 +1082,63 @@ the re-score of the same trees reproduces the published aggregate exactly.
 The batch's launcher stdout (job log) is the record of the faust-bin path and
 the PI_BIN shim; the artifact tree `bench/runs-close-n6/` is gitignored,
 disposable and never committed.
+
+## P6 falsifier re-score: `localization_split` over the existing trees (2026-12-19)
+
+`odd/tasks/faust-localization-split.md` S2.2: every existing artifact tree
+re-scored with the frozen scorer plus the new opt-in `localization_split`
+dimension. No new model runs and no artifact edited by hand: the trees are
+the already-published batches, and the dimension is opt-in, so no published
+flow carries it and every published table and verdict stays byte-identical
+without it — verified over all eleven published tree/flow pairs (stdout,
+stderr and exit code identical between the base scorer at `a84ff78` and the
+scorer with the dimension added).
+
+The dimension classifies one run of an opted-in attribution flow into
+exactly four classes, reading only `task_probe.json`, `touched.txt`,
+`read.txt` and the flow's `TaskPackage`:
+
+| Class | Meaning |
+|---|---|
+| `pass` | the task probe exited 0 |
+| `fail_before_localization` | the probe failed and `touched.txt` holds no task-package path (a read is not an edit) |
+| `fail_after_editing_correct_file` | the probe failed and `touched.txt` holds a task-package path |
+| `unscorable` | the tree carries no `task_probe.json` |
+
+Re-scored roots — the attribution flows, the only flows whose runner records
+a task probe: `bench/runs2`, `bench/runs3`, `bench/runs4`
+(stale-suite-attribution, task package `notes`), `bench/runs5`
+(route-discovery, `catalog`), `bench/runs6` (skill-entry, `catalog`) and
+`bench/runs-route-discovery-n12` (route-discovery, `catalog`). Identity
+read from every `run.json`: model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`, harness `pi 1.8.0`.
+
+| Class | Trees |
+|---|---|
+| `pass` | 84 |
+| `fail_before_localization` | 0 |
+| `fail_after_editing_correct_file` | 0 |
+| `unscorable` | 0 |
+| refused (harness voids, not model failures) | 0 |
+
+Every one of the 84 task probes exited 0: **zero failing runs exist in any
+existing tree, so the denominator of the paper's post-localization failure
+rate (arXiv:2603.24631, abstract-level: 60-69% of capable-model failures
+happen after reaching and editing the correct code) is empty. The rate is
+untestable here — neither supported nor falsified.** No rate was invented,
+and harness voids (empty `commands.jsonl`, `tokens: 0`) are refused by the
+scorer before any check is decided and are never counted as model failures;
+none of them sits in these roots.
+
+Limits, stated because they bound what this record means: one local model,
+one harness, one machine; `touched.txt` is a file-level, tool-attributed
+write — no function resolution, no timestamps, no edit content — so "editing
+the correct file" is file-granular and cannot confirm the paper's
+function-granular claim; the paper's checkpoint-recovery leg is out of
+scope; nothing here is claimed about other models or harnesses.
+
+Source: `go test ./bench -run TestLocalizationSplitRescoreExistingTrees
+-v -count=1` (the walk skips a root that is not on the machine); the scorer
+for every published check is unchanged since the freeze at `1379556` and the
+dimension is additive and opt-in on top of it. The artifact trees are
+gitignored and disposable; this table is the committed record.

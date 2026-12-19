@@ -2970,3 +2970,49 @@ reads `commands.jsonl` alone. Source: `go run ./bench/cmd/bench score --flow
 land-and-consume --out bench/runs-close-n6` with the scorer frozen at
 `1379556`, no agent re-run and no artifact edited by hand; the re-score of
 the same trees reproduces the published aggregate exactly.
+
+### 12.13 The localization-split dimension and the empty denominator (P6)
+
+`odd/tasks/faust-localization-split.md` makes the paper's post-localization
+failure claim measurable without inventing failures. arXiv:2603.24631
+(abstract-level) reports that 60-69% of capable-model failures happen after
+the model reached and edited the correct code. The measurable form of that
+claim on this bench is the opt-in `localization_split` dimension: a flow
+field that adds one column to an attribution flow's check table, decided by
+exactly four inputs — `task_probe.json`, `touched.txt`, `read.txt` and the
+flow's `TaskPackage` — into exactly four classes: `pass` (the task probe
+exited 0), `fail_before_localization` (the probe failed and no
+task-package path was touched; a read is not an edit),
+`fail_after_editing_correct_file` (the probe failed and a task-package path
+was touched) and `unscorable` (the tree carries no probe). No transcript
+inference about functions, no timestamps, no edit content, no judge, no
+second model; `cmd/faust` does not import the bench (§12.5), and the
+dimension adds no exit code and no error code. The dimension is opt-in:
+every published flow's check table, verdict and output stay byte-identical
+without it.
+
+The re-score of every existing artifact tree — 84 scorable trees across the
+three attribution flows' six batches, every task probe exiting 0 — found
+zero failing runs: the denominator is empty, so the rate is untestable on
+this bench, neither supported nor falsified. Harness voids (empty
+`commands.jsonl`, `tokens: 0`) are refused by the scorer before any check
+is decided and are never counted as model failures.
+
+Limits, stated because they bound what the dimension can decide: one local
+model, one harness, one machine; `touched.txt` is a file-level,
+tool-attributed write with no function resolution, so the split is
+file-granular and cannot confirm the paper's function-granular claim; the
+paper's checkpoint-recovery leg is out of scope; nothing is claimed about
+other models or harnesses.
+
+What each future outcome would mean for faust's premise, stated before any
+such measurement exists: if a hard-localization batch produces failing runs
+and most of them are `fail_after_editing_correct_file`, the paper's shape
+holds here too — the agent reaches and edits the right file and still
+fails — and the orientation layer is not the lever for those failures:
+faust's premise survives for landing and routing but cannot be extended to
+implementation failures without a different investment. If most are
+`fail_before_localization`, the failures are orientation failures and the
+contract is the right lever: faust's premise is supported. If the
+denominator stays empty, the bench still cannot answer the question, and
+the fixture pair — not the scorer — is what needs to change.

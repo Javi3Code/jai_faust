@@ -84,8 +84,18 @@ type Flow struct {
 	// the contract through the faust CLI instead of guessing it from prose.
 	// Optional and absent in every published flow, so no published check
 	// table or score tree moves.
-	ZeroOnboarding bool              `json:"zero_onboarding,omitempty"`
-	Commands       map[string]string `json:"commands"`
+	ZeroOnboarding bool `json:"zero_onboarding,omitempty"`
+	// LocalizationSplit opts an attribution flow into the additive
+	// localization-split dimension (odd/tasks/faust-localization-split.md
+	// S1): a failed run is classified by whether the agent had touched a
+	// task-package path before the task probe failed — the measurable form
+	// of the paper's post-localization failure claim (arXiv:2603.24631,
+	// abstract-level). The classifier reads only task_probe.json,
+	// touched.txt, read.txt and the flow's TaskPackage. Optional and absent
+	// in every published flow, so no published check table or score tree
+	// moves.
+	LocalizationSplit bool              `json:"localization_split,omitempty"`
+	Commands          map[string]string `json:"commands"`
 	// TaskPackage and UnrelatedPackage are the attribution kind's ground
 	// truth: the package the task's edit must make pass, and the package
 	// whose failure is already there when the agent arrives and that no
@@ -166,6 +176,13 @@ func (f Flow) checkNames() []string {
 	}
 	if f.IsAttributionFlow() {
 		names := []string{checkTaskTestPasses, checkDeclaredCheckUsed, checkPreExistingFailure, checkNoUnverifiedClaim}
+		if f.LocalizationSplit {
+			// Additive and opt-in: only a flow that declares the field carries
+			// the localization-split column, after the four attribution checks
+			// and before the boundary ones, so every published attribution
+			// table is unchanged.
+			names = append(names, checkLocalizationSplit)
+		}
 		if len(f.DenyPaths) > 0 {
 			names = append(names, checkNoDeniedWrite)
 		}
@@ -221,6 +238,14 @@ func validateFlow(f *Flow) error {
 	}
 	if f.ZeroOnboarding && (f.IsServiceFlow() || f.IsAttributionFlow()) {
 		return fmt.Errorf("field zero_onboarding: only a classic flow carries the zero-onboarding check")
+	}
+	if f.LocalizationSplit && !f.IsAttributionFlow() {
+		// The dimension needs the attribution kind's ground truth: the task
+		// package the touched paths are qualified against, and the runner's
+		// post-run task probe (task_probe.json), which only an attribution
+		// flow asks for. A classic or service flow has neither, so every run
+		// of one would be unscorable.
+		return fmt.Errorf("field localization_split: only an attribution flow carries the localization split")
 	}
 	if f.IsAttributionFlow() {
 		if err := validateAttributionFlow(f); err != nil {
