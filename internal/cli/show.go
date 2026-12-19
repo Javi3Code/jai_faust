@@ -805,9 +805,11 @@ type showTaskData struct {
 	RoutesDeclared  int      `json:"routes_declared"`
 	MatchedTriggers []string `json:"matched_triggers"`
 	// Hints is the additive S2 surface (faust-agent-contract-ergonomics):
-	// the winning route's declared hints, in declaration order ([] on
-	// route: none and on a route that declares none, so the key is omitted
-	// and every pre-existing key — including contract_generation's
+	// the winning route's declared hints actually emitted in the budgeted
+	// content, in declaration order — a hint cut by truncation does not ride,
+	// so the JSON face carries the same budget protection as the text ([] on
+	// route: none and on a route whose emitted hints are none, so the key is
+	// omitted and every pre-existing key — including contract_generation's
 	// documented last position — keeps its position, name, type and meaning
 	// (additive-only JSON). The hints also render inside content, after the
 	// route's sections and its composed rules, and participate in the
@@ -898,6 +900,8 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 	budget := manifest.ContextTaskBudgetDefault
 	var content string
 	var hints []string
+	var hintLines string
+	hintStart := 0
 	if route != nil {
 		routeID = route.ID
 		sections = append(sections, route.Sections...)
@@ -914,11 +918,16 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 		// S2: the route's hints render after the composed rules and
 		// participate in the budget and truncation below like any other
 		// rendered text. They are text for the harness to read — never an
-		// injected prompt, never executed, never interactive.
+		// injected prompt, never executed, never interactive. H1: the
+		// declared free text is flattened (agentsLineSafe), so one hint
+		// stays one line and an embedded newline can never forge a contract
+		// line; the JSON face keeps the verbatim values.
 		hints = route.Hints
+		hintStart = len(content)
 		for _, h := range hints {
-			content += "hint: " + h + "\n"
+			content += "hint: " + agentsLineSafe(h) + "\n"
 		}
+		hintLines = content[hintStart:]
 	} else {
 		// No match: the documented default — the same content as plain show.
 		content = plainShowBody(m)
@@ -931,6 +940,27 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 	if over {
 		content = truncateToBudget(content, budget)
 		truncated = true
+	}
+	// H2: data.hints carries only the hints actually emitted in the
+	// budgeted content. The hint lines are the slice's tail, rendered
+	// consecutively, so the emitted set is the longest prefix whose rendered
+	// line fits entirely inside the truncated content; a hint cut by
+	// truncation does not ride, and the key stays omitted when none was
+	// emitted (the additive omitempty shape).
+	if truncated {
+		emitted := 0
+		off := hintStart
+		for _, line := range strings.SplitAfter(hintLines, "\n") {
+			if line == "" {
+				break
+			}
+			if off+len(line) > len(content) {
+				break
+			}
+			emitted++
+			off += len(line)
+		}
+		hints = hints[:emitted]
 	}
 	return showTaskData{
 		Task:               task,
@@ -986,7 +1016,10 @@ func composeRuleLines(m *manifest.Manifest, rules []string) []string {
 			}
 			for _, g := range globs {
 				if manifest.MatchPathGlob(g, e.pattern) || manifest.MatchPathGlob(e.pattern, g) {
-					out = append(out, fmt.Sprintf("rules.%s %s: %s", id, e.pattern, e.why))
+					// H1: the declared free text is flattened (agentsLineSafe),
+					// so one declaration stays one line; the JSON faces keep
+					// the verbatim values.
+					out = append(out, fmt.Sprintf("rules.%s %s: %s", id, agentsLineSafe(e.pattern), agentsLineSafe(e.why)))
 					break
 				}
 			}
@@ -1132,11 +1165,18 @@ func renderTaskSection(b *strings.Builder, m *manifest.Manifest, sec string) {
 			}
 			// S1: the declarative agents travel inside a task slice's budget
 			// as one compact line per entry — name with its why, no other
-			// prose.
+			// prose. H3: a declared `when` renders on that same line
+			// (`tooling.agents: <name> (<why>) when: <when>`); an agent
+			// without `when` keeps the previous format. H1: every declared
+			// value is flattened (agentsLineSafe), so one declaration stays
+			// one line.
 			for _, a := range t.Agents {
-				line := fmt.Sprintf("tooling.agents: %s", a.Name)
+				line := fmt.Sprintf("tooling.agents: %s", agentsLineSafe(a.Name))
 				if a.Why != "" {
-					line += " (" + a.Why + ")"
+					line += " (" + agentsLineSafe(a.Why) + ")"
+				}
+				if a.When != "" {
+					line += " when: " + agentsLineSafe(a.When)
 				}
 				fmt.Fprintln(b, line)
 			}
