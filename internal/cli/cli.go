@@ -85,6 +85,7 @@ type flags struct {
 	HasTask bool
 	Mode    string // --mode pointer|compiled: AGENTS.md delivery mode of show|init --agents-md (T7, S5)
 	HasMode bool
+	Cost    bool // --cost: show --agents-md reports the block's deterministic token cost on stderr (faust-context-budget S1)
 
 	// scan-only flags (rejected by every other command, SPEC §4.3)
 	ScanRoots []string
@@ -226,7 +227,9 @@ Init flags:
   --pack <lang>      language pack template: go, python, node, rust (generates stack + build/test commands)
   --print            print the manifest init would write; write nothing
   --force            replace an existing manifest
-  --agents-md        also install the AGENTS.md delivery block (atomic, idempotent)
+  --agents-md        also install the AGENTS.md delivery block (atomic, idempotent);
+                     --json adds the additive data.agents_md_tokens_estimate: the
+                     deterministic token estimate of the block it installs
   --mode <pointer|compiled>  with --agents-md: install the block show --agents-md --mode <m> reads —
                      pointer names the contract and the commands that expand it, compiled (default)
                      inlines the delivery block; without --agents-md, or outside the pair, exit 1
@@ -241,6 +244,9 @@ Add/edit/rm flags:
 Show flags:
   --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget, plus the additive compact digest (route, sections, commands, boundaries, capability/grant status) in data.digest; a task matching no route falls back to the full render, marked route: none; plan: embed the same slice, digest included, under data.task_slice for a one-call landing (read-only)
   --mode <pointer|compiled>  show|init --agents-md: pointer emits a short block naming the contract and the commands that expand it (no compiled copy to rot); compiled is the default and the full delivery block; show is read-only, init installs the chosen block atomically and idempotently
+  --cost             show --agents-md: report the deterministic token cost of the rendered block on stderr —
+                     one line tokens_estimate: N (mode: compiled|pointer) — stdout stays byte-identical;
+                     text-only: --cost with --json, or without --agents-md, is exit 1 (usage)
 
 Detect flags:
   detect takes no flags of its own: --json is mandatory (as on schema; without it exit 1 usage).
@@ -410,6 +416,14 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 	case "show":
 		if len(positional) > 2 {
 			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		// faust-context-budget S1: --cost is text-only. With --json it is a
+		// usage error that emits no JSON document — the envelope would be the
+		// document — so the refusal goes to stderr before the envelope-writing
+		// usageError below can fire: exit 1, no new exit code, no new error code.
+		if f.Cost && f.JSON {
+			fmt.Fprintf(stderr, "faust: --cost is text-only: --json is a usage error, no JSON document is emitted\n")
+			return 1
 		}
 		if f.AgentsMD && f.JSON {
 			return usageError(prog, f, "flags --agents-md and --json are mutually exclusive", cmdName, stdout, stderr)
@@ -775,6 +789,14 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				i++
 				f.Mode = args[i]
 				f.HasMode = true
+			case "--cost":
+				// faust-context-budget S1: --cost belongs to show alone — it
+				// governs the --agents-md block's reported cost, and every other
+				// command keeps the plain unknown-flag refusal.
+				if !showCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.Cost = true
 			case "--strict":
 				f.Strict = true
 			case "--root":

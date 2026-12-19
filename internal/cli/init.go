@@ -51,6 +51,12 @@ type initData struct {
 	AgentsMDPath    *string `json:"agents_md_path,omitempty"`
 	AgentsMDChanged *bool   `json:"agents_md_changed,omitempty"`
 	AgentsMDBlock   string  `json:"agents_md_block,omitempty"`
+	// AgentsMDTokensEstimate is the additive faust-context-budget S2 key: the
+	// deterministic estimateTokens value of the block init installs, in the
+	// same mode. Present and > 0 with --agents-md (including --dry-run),
+	// absent without it. It rides last — after every pre-existing key — so no
+	// key changes name, type, meaning or position.
+	AgentsMDTokensEstimate *int `json:"agents_md_tokens_estimate,omitempty"`
 }
 
 func runInit(f flags, prog string, stdout, stderr io.Writer) int {
@@ -242,9 +248,10 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 		if f.AgentsMD {
 			if f.JSON {
 				ap, ac := agentsPath, false
+				est := estimateTokens(agentsBlock)
 				writeJSON(stdout, Envelope{
 					Schema: "faust/v1", Command: "init", OK: true,
-					Data:     initData{Path: absMP, AgentsMDPath: &ap, AgentsMDChanged: &ac, AgentsMDBlock: agentsBlock},
+					Data:     initData{Path: absMP, AgentsMDPath: &ap, AgentsMDChanged: &ac, AgentsMDBlock: agentsBlock, AgentsMDTokensEstimate: &est},
 					Warnings: nonNil(genWarnings),
 					Meta:     Meta{ExitCode: 0},
 					Next:     []NextEntry{},
@@ -329,6 +336,8 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 			ap, ac := agentsPath, agentsWrite
 			data.AgentsMDPath = &ap
 			data.AgentsMDChanged = &ac
+			est := estimateTokens(agentsBlock)
+			data.AgentsMDTokensEstimate = &est
 		}
 		if f.InitPack != "" {
 			data.Pack = f.InitPack

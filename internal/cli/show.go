@@ -173,6 +173,21 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	// faust-context-budget S1: --cost belongs to show --agents-md alone and is
+	// text-only. --cost with --json is a usage error that emits no JSON
+	// document — the envelope would be the document — so the refusal goes to
+	// stderr like the --mode usage errors above: exit 1, no new exit code, no
+	// new error code. --cost without the block it governs is a usage error too.
+	if f.Cost {
+		if f.JSON {
+			fmt.Fprintf(stderr, "faust: --cost is text-only: --json is a usage error, no JSON document is emitted\n")
+			return 1
+		}
+		if !f.AgentsMD {
+			fmt.Fprintf(stderr, "faust: --cost applies to --agents-md only\n")
+			return 1
+		}
+	}
 	mp := resolveManifestPath(f, positional)
 	res := validate.Run(validate.Options{ManifestPath: mp, Strict: f.Strict, ConfigPath: f.Config})
 	if code := manifestFailure("show", f, res, stdout); code != 0 {
@@ -205,6 +220,19 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 		// machine, byte for byte.
 		if note != "" {
 			fmt.Fprintln(stdout, note)
+		}
+		if f.Cost {
+			// faust-context-budget S1: the deterministic cost of the rendered
+			// block — the one estimateTokens value of the block bytes the
+			// effective mode renders — as exactly one factual stderr line.
+			// stdout stays byte-identical to `show --agents-md`; the note tail
+			// is machine state, never part of the block's cost.
+			mode := "compiled"
+			if f.Mode == "pointer" {
+				mode = "pointer"
+			}
+			block := agentsMDBlockMode(m, f.Mode, showContractPath(res))
+			fmt.Fprintf(stderr, "tokens_estimate: %d (mode: %s)\n", estimateTokens(block), mode)
 		}
 		for _, wmsg := range res.Warnings {
 			fmt.Fprintf(stderr, "faust: warning: %s\n", wmsg)
