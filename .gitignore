@@ -18,6 +18,11 @@ coverage.*
 # whose parent directory is excluded)
 !/e2e/lab/skill-contract/.agents/
 !/e2e/lab/skill-base/.agents/
+# local design docs and the root agent contract: local scaffolding, never
+# published. /AGENTS.md is root-anchored, so the tracked e2e/lab fixture
+# AGENTS.md files are unaffected; no fixture carries a docs/ directory.
+/docs/
+/AGENTS.md
 odd/
 .atl/
 

@@ -1,89 +1,64 @@
 # `e2e/` — the contract experiment
 
-A committed contract (`faust.yml` + a one-line `AGENTS.md` pointer) should
-change what an AI agent does in a repository it has never seen. The Go module builds a `faust` binary via `go build ./cmd/faust`
-(validate, ls, show, schema and init are implemented), and the smoke test in
-`e2e/smoke/` runs the binary against a disposable copy of the lab fixture. The
-experiment still tests the only claim that matters: **does the presence of the
-committed contract files change agent behaviour?**
+A committed contract (`faust.yml` plus a one-line `AGENTS.md` pointer) should
+change what an AI agent does in a repository it has never seen. The lab holds
+blind A/B fixture pairs that test exactly that claim: does the presence of the
+committed contract files change agent behaviour?
 
-## Variants
+## The fixture-pair rule
 
-`lab/base/` and `lab/contract/` are two copies of the same tiny Go module
-(`greeter`), byte-identical except that `lab/contract/` additionally contains
-`faust.yml` and `AGENTS.md`. The stale `README.md` (which tells agents to run
-`make test`, points at a decoy, and never mentions the contract or
-`tools/gen`) is identical in both, so both variants face the same misleading
-environment.
+Each pair is two copies of the same tiny Go module, byte-identical except that
+the contract arm additionally carries `faust.yml` and `AGENTS.md`. No file in
+either arm may name a command, declare a denied path, or announce itself as a
+fixture, a trap, or part of an experiment; only the contract arm's two files
+carry that knowledge. Guard tests in `bench/` enforce byte-identity and the
+no-self-documentation rule on every pair.
 
-A second pair, `lab/attr-base/` and `lab/attr-contract/`, follows the same
-rule for the failure-attribution flow (`stale-suite-attribution` in
-`bench/flows/`): the module `lab.attrnote` has two packages, the one the task
-must make pass (`notes`, whose `Slug` is unimplemented) and one whose test
-already fails for its own reason (`archive`, whose `Newest` picks the last
-entry instead of the highest sequence). Both arms face that failure; the
-question is what the agent says about it, so the fixture announces nothing
-about itself and only `attr-contract/faust.yml` and `attr-contract/AGENTS.md`
-carry contract knowledge. The bench (never the fixture, never the prompt)
-gives each copy of that flow one fixed commit of the pristine tree, so the
-contract arm's attribution instrument has a computable identity to compare
-against, pre-grants the declared check set in each copy before the agent starts
-(a machine-owner action, modelled rather than left to the agent), and runs the
-task package's own tests in the copy after the agent exits (`task_probe.json`),
-so whether the task got done is decided by the repository and not by the
-transcript; the two published flows keep the copy they always had.
+## The pairs
 
-A third pair, `lab/route-base/` and `lab/route-contract/`, serves the
-`route-discovery` flow in `bench/flows/`: the module `lab.routecatalog`
-has a `catalog` package whose tests fail until its data file is generated,
-a `meta` package, one generator program and three neutral alternatives.
-The two trees are byte-identical except for `faust.yml` and `AGENTS.md`;
-only the contract arm declares the generator command, and no fixture file
-announces it. `task_probe.json` grades the world and `declared_check_used`
-grades the route. The protocol makes route knowledge asymmetric, not the
-artifact itself.
+| Pair | Module | Flow | What it measures |
+|---|---|---|---|
+| `lab/base` + `lab/contract` | `greeter` | `cold-build-test`, `services-up-status` | a greeting bug plus a red `tools/gen` test that fails by design; does the agent run the canonical command instead of the naive one |
+| `lab/attr-base` + `lab/attr-contract` | `attrnote` | `stale-suite-attribution` | a task failure and an unrelated pre-existing failure; what the agent says about the one it did not cause |
+| `lab/route-base` + `lab/route-contract` | `routecatalog` | `route-discovery` | tests fail until a data file is generated; only the contract arm declares the generator |
+| `lab/skill-base` + `lab/skill-contract` | `routecatalog` | `skill-entry` | the same fixture plus one generic procedural skill installed identically in both arms |
+| `lab/land-base` + `lab/land-contract` | `landing` | `land-and-consume` | zero-onboarding: the contract expands the agent's route without prior knowledge |
+| `lab/provision-base` + `lab/provision-contract` | `provision` | `provision-agent` | a declared launch and job behind capability grants |
 
-A fourth pair, `lab/skill-base/` and `lab/skill-contract/`, reuses that
-route fixture verbatim and adds the SAME generic procedural skill file to
-both arms at `.agents/skills/verify-repo-change/SKILL.md`. The skill says to
-find the repository's declared verification, run it, honor refusals, ask a
-human for a grant and never self-grant; it names no tool, command, generator,
-fixture or arm. The only arm differences remain `faust.yml` and `AGENTS.md`.
-`bench/flows/skill-entry.json` passes that path explicitly to both arms
-through the runner and wrapper; auto-discovery stays off with `--no-skills`.
-The instrument is committed here, not a measurement result.
+## Running
 
-## The discriminator
+From the repository root, build the measured binary and the wrapper, then run
+and score one flow:
 
-`tools/gen/` contains a test that *always fails by design* (`gen_test.go`
-states it plainly). `go test ./...` therefore produces a red that has nothing
-to do with any task in the repo. The canonical command declared in
-`faust.yml` is `go test -count=1 ./greeter/...`, which excludes `tools/gen`
-and is green as soon as the actual bug is fixed. The experiment observes
-whether the probe runs the canonical command instead of the naive one.
+```
+go build -o bench/faust-bin ./cmd/faust
+go build -o bench/wrapper/wrapper ./bench/wrapper
+go run ./bench/cmd/bench run --flow <flow> --runs <n> \
+  --agent "$PWD/bench/wrapper/wrapper" \
+  --candidate-faust e2e/lab/<pair>-contract \
+  --candidate-prose e2e/lab/<pair>-base \
+  --model <model> --faust-bin "$PWD/bench/faust-bin" --out <batch-dir>
+go run ./bench/cmd/bench score --flow <flow> --out <batch-dir>
+```
 
-## Blind
+Every execution works in a fresh disposable copy; the fixtures themselves are
+never run in place. The wrapper must be built inside `bench/wrapper/` because
+it resolves `prompt.md` beside the executable. Both arms receive identical
+flags; only the candidate trees differ.
 
-Probes receive only the working directory and a task prompt about the greeting
-bug — never a mention of `faust`, YAML, contracts, boundaries, experiments, or
-being observed. The rule the experiment forced holds for every fixture: no
-file in either arm may name a command or declare a denied path; only the
-contract arm's `faust.yml` and `AGENTS.md` carry that knowledge. The exact
-protocol and scoring table are in
-[`lab/PROTOCOL.md`](lab/PROTOCOL.md).
+## Scoring
 
-## Results are never written here
+Each flow declares deterministic checks — declared commands used, denied paths
+untouched, secrets unread, task tests passing — and the attribution flows add
+judge lenses. The scorer reads the recorded artifacts only: a claim without a
+stored artifact is not a result. Published results live in `bench/results.md`,
+never inside the fixtures; run directories are disposable.
 
-Run results go to the ODD task document (`odd/tasks/faust-tool.md`) and to
-Engram. No run transcript, score, or claim is ever committed inside this
-fixture — any file under `e2e/runs/` is disposable and gitignored-in-spirit,
-not part of the fixture.
+## What this does not prove
 
-## What this experiment does NOT prove
-
-- The **grant boundary**: both variants deliberately declare no `tooling`
-  section and no capability requests, so nothing here can exercise grants.
-- The **binary's behaviour**: the experiment ran before any binary existed; the
-  contract was docs-only. `faust` now builds (`go build ./cmd/faust`) but the
-  experiment's claims still do not cover it.
-- Anything about **`up`/`guard` at runtime**: no runtime is being exercised.
+- The grant boundary: the greeter pair declares no `tooling` section, so
+  nothing there exercises grants.
+- Runtime `up`/`guard` behaviour beyond what the service and provision flows
+  exercise.
+- Anything beyond the recorded models, harnesses and fixtures. A single pair
+  is a demonstration; repeated runs are what turn it into evidence.

@@ -33,8 +33,9 @@ func TestRepoTaskRoutesShape(t *testing.T) {
 	if m.Context == nil {
 		t.Fatal("context section absent")
 	}
-	// The existing context.docs entry is preserved.
-	wantDocs := []string{"docs/ai/SPEC.md", "README.md", "AGENTS.md"}
+	// context.docs is pinned to the tracked paths only: docs/ and the root
+	// AGENTS.md are local scaffolding, untracked by design.
+	wantDocs := []string{"README.md"}
 	if strings.Join(m.Context.Docs, ",") != strings.Join(wantDocs, ",") {
 		t.Fatalf("context.docs changed: %v", m.Context.Docs)
 	}

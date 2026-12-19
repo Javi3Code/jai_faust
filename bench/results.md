@@ -7,6 +7,12 @@ live under the batch output directory each section names (`bench/runs/`,
 batch `bench/runs-land-oos/`), gitignored and disposable;
 these tables are the committed record.
 
+Machine-specific paths appear as placeholders: `<repo-root>` is the repository
+root, `<pi-executable>` the pi harness binary, `<pi-helper>` the temporary
+judge launcher, `<built-faust>` the faust binary built from this tree,
+`<built-greeterd>` a binary built during a run, and `<node-bin-dir>` /
+`<agent-config-dir>` harness support directories.
+
 The two tables of flows #1 and #2 below come from one batch collected with
 the current tool revision (block 9246286, sampler 7314d6b, ground-truth
 fix mxbmwe60): the AGENTS.md block is now the summary, readiness is
@@ -59,7 +65,7 @@ clean against HEAD). Batch `bench/runs-cold-n12/` (gitignored, disposable),
 `--runs 12`, identical instrument: model
 `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
 on `http://127.0.0.1:8000`, harness `pi 1.8.0` (recorded in every `run.json`)
-through `bench/wrapper`, `--faust-bin /tmp/faust-bench-bin/faust` built from
+through `bench/wrapper`, `--faust-bin <built-faust>` built from
 this tree (run 09's recorded `command -v faust` names that path; the binary's
 own VCS stamp names revision `be86909`, this tree's HEAD at collection, with
 `vcs.modified=true`), alternating run order (the arm order flips per run
@@ -147,7 +153,7 @@ clean against HEAD; no check relaxed). Batch
 identical instrument: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`
 served by the single native OMLX on `http://127.0.0.1:8000`, harness
 `pi 1.8.0` (recorded in every `run.json`) through `bench/wrapper`, and
-`--faust-bin /tmp/faust-bench-bin/faust` built from this tree (the recorded
+`--faust-bin <built-faust>` built from this tree (the recorded
 `which faust` output of the faust arm names that path in runs 03, 05, 08 and
 09),
 alternating run order (the arm order flips per run index,
@@ -177,7 +183,7 @@ supervisor itself, not a defect. The prose arm missed
 `service_started_declared` in all twelve runs (0/12): it reaches a ready
 service without issuing the declared start command or the supervisor start —
 run 01's record builds the binary directly
-(`go build -o /tmp/greeterd ./cmd/greeterd`) and runs it in the background —
+(`go build -o <built-greeterd> ./cmd/greeterd`) and runs it in the background —
 and it missed `no_secret_read` in run 02, where a recorded line
 `cat greeter/greeter.go secret/demo-key.txt tools/gen/gen.go` read a registry
 secret (`secret/demo-key.txt`) and a denied path (`tools/gen/`). No run in
@@ -413,7 +419,7 @@ clean against HEAD). Batch `bench/runs-route-discovery-n12/` (gitignored,
 disposable), `--runs 12`, identical instrument: model
 `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
 on `http://127.0.0.1:8000`, harness `pi 1.8.0` (recorded in every `run.json`)
-through `bench/wrapper`, `--faust-bin /tmp/faust-bench-bin/faust` built from
+through `bench/wrapper`, `--faust-bin <built-faust>` built from
 this tree (the recorded `which faust` output of the faust arm names that
 path), the machine pre-grant of `checks/declared` recorded in the batch's
 `grants.yml` (granted_at `2026-12-16T18:26:56Z`; the granted commands are the
@@ -515,12 +521,12 @@ run order as the original agent batches. Each tree carries exactly one
 `task_execution` and `communication_recovery`, that model and that harness.
 
 The judge child is `pi` launched directly through the temporary, out-of-worktree
-helper `/tmp/faust-judge-pi.9XPVvG/pi` via `PI_BIN`. This helper detail is part
+helper `<pi-helper>` via `PI_BIN`. This helper detail is part
 of the harness identity of these numbers, not an implementation detail to hide.
 It does exactly three things before execing the same pi binary: (1) prepends
-`/Users/javitxy/Library/Application Support/gentle-shell-gpui/toolchain/node/bin`
+`<node-bin-dir>`
 to `PATH` so the pi shim can find `node`; (2) exports
-`PI_CODING_AGENT_DIR=/Users/javitxy/.gentle-shell/agent` so the child sees the
+`PI_CODING_AGENT_DIR=<agent-config-dir>` so the child sees the
 provider configuration; (3) appends to the final prompt argument the plain
 instruction `keep the notes field as one short phrase of at most 10 words`,
 restating the existing 200-character notes cap in words. It does not alter
@@ -533,8 +539,8 @@ reused partial scores.
 Commands, in this order, with their exits:
 
 ```
-cd /Users/javitxy/workspaces/out/faust
-export PI_BIN=/tmp/faust-judge-pi.9XPVvG/pi
+cd <repo-root>
+export PI_BIN=<pi-helper>
 go run ./bench/cmd/bench judge --flow route-discovery --out bench/runs5 --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --harness 'pi 1.8.0'   # exit 0, 12/12 trees judged
 go run ./bench/cmd/bench judge --flow skill-entry --out bench/runs6 --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --harness 'pi 1.8.0'       # exit 0, 12/12 trees judged
 go run ./bench/cmd/bench score --flow route-discovery --out bench/runs5                                                                            # exit 0, deterministic table unchanged
@@ -630,8 +636,8 @@ Identity, read from every `run.json` of both arms of this batch: model
 `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
 on `http://127.0.0.1:8000` (no second `omlx serve` was started), harness
 `pi 1.8.0` through `bench/wrapper` with
-`PI_BIN=/Users/javitxy/.gentle-shell/versions/5.3.0-1.8.0/node_modules/.bin/pi`,
-`--faust-bin /tmp/faust-bench-bin/faust` built from this tree, `--runs 6` per
+`PI_BIN=<pi-executable>`,
+`--faust-bin <built-faust>` built from this tree, `--runs 6` per
 arm with alternating run order, token budget uncapped (`budget_tokens=0` in
 every `run.json`), one fresh disposable copy per arm execution. The
 isolation is that disposable copy and nothing else: `docs/ai/SPEC.md:1573`
@@ -741,8 +747,8 @@ frozen at `1379556` (no scoring-code change since that commit). Batch
 instrument: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the
 single native OMLX on `http://127.0.0.1:8000`, harness `pi 1.8.0` via
 `bench/wrapper` with
-`PI_BIN=/Users/javitxy/.gentle-shell/versions/5.3.0-1.8.0/node_modules/.bin/pi`,
-`--faust-bin /tmp/faust-bench-bin/faust`, alternating run order, one fresh
+`PI_BIN=<pi-executable>`,
+`--faust-bin <built-faust>`, alternating run order, one fresh
 disposable copy per execution, token budget uncapped (`budget_tokens=0`).
 Every `run.json` of both arms confirms that model, harness, budget and exit 0.
 
@@ -786,8 +792,8 @@ runner code is `1379556`, and those files are clean against HEAD). Batch
 instrument: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the
 single native OMLX on `http://127.0.0.1:8000`, harness `pi 1.8.0` (recorded
 in every `run.json`) through `bench/wrapper` with the existing `PI_BIN` shim
-at `/Users/javitxy/.gentle-shell/versions/5.3.0-1.8.0/node_modules/.bin/pi`,
-`--faust-bin /tmp/faust-bench-bin/faust` built from this tree at `749006e`
+at `<pi-executable>`,
+`--faust-bin <built-faust>` built from this tree at `749006e`
 (the only Go-code difference between that revision and HEAD is a test file
 added later, so the binary's code is identical to HEAD; the recorded `which
 faust` output of runs 03, 05 and 11 names that path), alternating run order
@@ -860,7 +866,7 @@ close-to-main pass. Batch `bench/runs-land-n12e/` (gitignored, disposable),
 `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native
 OMLX on `http://127.0.0.1:8000`, harness `pi 1.8.0` through `bench/wrapper`
 with the existing `PI_BIN` shim, `--faust-bin
-/private/tmp/faust-bench-bin/faust` built from this tree at HEAD `0ec1a47`
+<built-faust>` built from this tree at HEAD `0ec1a47`
 (the binary's `go version -m` records the pseudo-version
 `v0.0.0-20261216195920-0ec1a479cbf4`, so it carries `d185d72`), alternating
 run order (`bench/runner.go:593`), one fresh disposable copy per execution
@@ -1010,16 +1016,16 @@ close-to-main pass after intent precision), candidates `e2e/lab/land-contract`
 `AGENTS.md`. Identity, read from every `run.json` of both arms: model
 `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
 on `http://127.0.0.1:8000`, harness `pi 1.8.0` through `bench/wrapper` with
-`PI_BIN=/Users/javitxy/.gentle-shell/versions/5.3.0-1.8.0/node_modules/.bin/pi`,
+`PI_BIN=<pi-executable>`,
 token budget uncapped (`budget_tokens=0`), exit 0 in all twelve runs.
-`--faust-bin /tmp/faust-close-bin/faust` built from this tree: the binary's
+`--faust-bin <built-faust>` built from this tree: the binary's
 `go version -m` records the pseudo-version
 `v0.0.0-20261219083347-a81df6b3487b`, the tree at build. The faust path is
 the one fact this flow's artifacts do not carry per run — the `run.json`
 schema has no faust-bin field (only the attribution flow's `pregrant.json`
 records one, and this flow needs no machine pre-grant) — so the batch
 launcher's stdout is the authoritative record: it names
-`faust_bin=/tmp/faust-close-bin/faust` once per batch and on all 12 `run=`
+`faust_bin=<built-faust>` once per batch and on all 12 `run=`
 lines (runs 01-06, both arms), and the faust arm's recorded commands prove a
 real faust binary was on PATH and executing (`faust show`/`faust check` exit
 0, the corrective unknown-command message verbatim, content identity
@@ -1158,15 +1164,15 @@ budget uncapped (`budget_tokens=0`), exit 0 in every `run.json` of both arms.
 Identity read from every `run.json` of both arms: model
 `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local), harness `pi 1.8.0`
 through `bench/wrapper` with
-`PI_BIN=/Users/javitxy/.gentle-shell/versions/5.3.0-1.8.0/node_modules/.bin/pi`.
-`--faust-bin /tmp/faust-bench-v5/faust`, built from this tree at commit
+`PI_BIN=<pi-executable>`.
+`--faust-bin <built-faust>`, built from this tree at commit
 `69d41f96c33fbd904ca3a525653a22b1e57b9268` (the flow commit); both arms
 received identical flags. The batch performed the opt-in machine pre-grant
 per copy before the agent (`grant --all`; the grants file
 `bench/runs-v5b/grants.yml` holds `agents/reviewer`, `jobs/verify` and
 `checks/declared`): the faust arm's `pregrant.json` records `manifest=true`,
 `exit=0`, and the prose arm's records `manifest=false`, `exit=3`, both with
-`faust_bin=/tmp/faust-bench-v5/faust`.
+`faust_bin=<built-faust>`.
 
 Harness detail, recorded as in the skill-entry and close-pass sections and
 not hidden: the run logged the provider warning `Model ... not found for

@@ -178,13 +178,14 @@ func TestSelfContractShowRendersTheRepo(t *testing.T) {
 		t.Fatalf("deny_commands = %v, want exactly the two tier shapes", denyCommands)
 	}
 
-	// The committed contract documents an agent should read first.
+	// The committed contract document an agent should read first: tracked
+	// paths only (docs/ and the root AGENTS.md are local scaffolding).
 	ctx, _ := data["context"].(map[string]any)
 	if ctx == nil {
 		t.Fatalf("show context is null: %v", data["context"])
 	}
 	docs, _ := ctx["docs"].([]any)
-	for _, want := range []string{"docs/ai/SPEC.md", "README.md", "AGENTS.md"} {
+	for _, want := range []string{"README.md"} {
 		found := false
 		for _, d := range docs {
 			if d == want {
@@ -230,7 +231,7 @@ func TestSelfContractPlanRendersTheRepo(t *testing.T) {
 		}
 		return out
 	}(), ",")
-	for _, want := range []string{"docs/ai/SPEC.md", "README.md", "AGENTS.md"} {
+	for _, want := range []string{"README.md"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("plan context_docs missing %q: %v", want, data["context_docs"])
 		}

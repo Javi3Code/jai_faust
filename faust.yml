@@ -40,10 +40,11 @@ boundaries:
       why: "irreversibly discards uncommitted work; the hardcoded always-blocked tier already denies it."
 
 context:
+  # Tracked paths only: docs/ and the root AGENTS.md are local scaffolding
+  # (.gitignore keeps them untracked), and validate fails on a declared path
+  # that is absent from a fresh clone.
   docs:
-    - docs/ai/SPEC.md
     - README.md
-    - AGENTS.md
   # Routes from a task phrase to the contract slice `faust show --task` needs
   # (SPEC §3.3): the repo's real task vocabulary, budgeted per route.
   tasks:
