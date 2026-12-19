@@ -86,6 +86,7 @@ type flags struct {
 	Mode    string // --mode pointer|compiled: AGENTS.md delivery mode of show|init --agents-md (T7, S5)
 	HasMode bool
 	Cost    bool // --cost: show --agents-md reports the block's deterministic token cost on stderr (faust-context-budget S1)
+	Toolkit bool // --toolkit: show renders the deterministic toolkit pseudo-language block (faust-toolkit-language S1)
 
 	// scan-only flags (rejected by every other command, SPEC §4.3)
 	ScanRoots []string
@@ -182,7 +183,7 @@ Commands:
   schema                       serve the contract as JSON: command tree, exit/error codes, faust.yml schema (--json mandatory)
   detect [path]                print an inferred boundaries candidate list with the evidence behind each row. A DRAFT for a human, never authority: every row carries provenance "inferred", nothing is written, granted or locked, and no code path reaches manifest edit/save, the lockfile or grants. Read-only, --json mandatory (as on schema), byte-identical on repeat; exit 0 ok, 1 usage, 2 config_invalid, 3 not_found. The manifest is never modified by this command.
   ls                           list the contract surfaces of faust.yml
-  show [path]                  render faust.yml (text, --json, or --agents-md)
+  show [path]                  render faust.yml (text, --json, --agents-md, or the --toolkit block)
   init                         create faust.yml (and the AGENTS.md block) in this repository
   add <section> ...            add an entry to the manifest
   edit <key> --set k=v         edit a manifest key
@@ -247,6 +248,12 @@ Show flags:
   --cost             show --agents-md: report the deterministic token cost of the rendered block on stderr —
                      one line tokens_estimate: N (mode: compiled|pointer) — stdout stays byte-identical;
                      text-only: --cost with --json, or without --agents-md, is exit 1 (usage)
+  --toolkit          show: render the deterministic toolkit pseudo-language block — one record per line
+                     (toolkit: v1 header, then tool/denied/mcp/skill/subagent/perm/model/report) derived
+                     only from faust.yml and computed grant state (granted|not_granted|expired); values
+                     verbatim with newlines flattened, missing values as -, empty sections omitted;
+                     text-only: --toolkit with --json, --agents-md or --task is exit 1 (usage);
+                     no new exit code, error code, manifest field or JSON key
 
 Detect flags:
   detect takes no flags of its own: --json is mandatory (as on schema; without it exit 1 usage).
@@ -424,6 +431,23 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		if f.Cost && f.JSON {
 			fmt.Fprintf(stderr, "faust: --cost is text-only: --json is a usage error, no JSON document is emitted\n")
 			return 1
+		}
+		// faust-toolkit-language S1.3: --toolkit is text-only and renders
+		// exactly one block. With --json it is a usage error that emits no
+		// JSON document — the envelope would be the document — so the refusal
+		// goes to stderr like the --cost refusal above: exit 1, no new exit
+		// code, no new error code. With --agents-md or --task it would put
+		// more than the one block on stdout, so it is mutually exclusive with
+		// both (the existing show-flag mutual-exclusion pattern).
+		if f.Toolkit && f.JSON {
+			fmt.Fprintf(stderr, "faust: --toolkit is text-only: --json is a usage error, no JSON document is emitted\n")
+			return 1
+		}
+		if f.Toolkit && f.AgentsMD {
+			return usageError(prog, f, "flags --toolkit and --agents-md are mutually exclusive", cmdName, stdout, stderr)
+		}
+		if f.Toolkit && f.HasTask {
+			return usageError(prog, f, "flags --toolkit and --task are mutually exclusive", cmdName, stdout, stderr)
 		}
 		if f.AgentsMD && f.JSON {
 			return usageError(prog, f, "flags --agents-md and --json are mutually exclusive", cmdName, stdout, stderr)
@@ -797,6 +821,14 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.Cost = true
+			case "--toolkit":
+				// faust-toolkit-language S1: --toolkit belongs to show alone —
+				// it renders the toolkit pseudo-language block, and every other
+				// command keeps the plain unknown-flag refusal.
+				if !showCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.Toolkit = true
 			case "--strict":
 				f.Strict = true
 			case "--root":

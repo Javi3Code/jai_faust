@@ -194,6 +194,20 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	m := res.Manifest
+	// faust-toolkit-language S1.1-S1.3: --toolkit renders the deterministic
+	// pseudo-language block — the one compact rendering of the declared
+	// toolkit — as exactly one block on stdout: two runs on the same
+	// manifest + grants state are byte-identical (invariant 5), a manifest
+	// with no tooling declarations emits only the header, and the read
+	// executes nothing and writes nothing (invariant 9). Warnings go to
+	// stderr, like the --agents-md branch: stdout stays exactly the block.
+	if f.Toolkit {
+		renderToolkitBlock(m, showRepoRoot(res), stdout)
+		for _, wmsg := range res.Warnings {
+			fmt.Fprintf(stderr, "faust: warning: %s\n", wmsg)
+		}
+		return 0
+	}
 	// T6 (S4): --task renders the task-routed slice instead of the whole
 	// contract — the agent's window is its scarcest resource. It is a pure
 	// function of the manifest and the task string: no machine-state note,
@@ -1076,6 +1090,107 @@ func renderListLine(b *strings.Builder, label string, items []string) {
 	if len(items) > 0 {
 		fmt.Fprintf(b, "%s: %s\n", label, strings.Join(items, ", "))
 	}
+}
+
+// ── toolkit pseudo-language (faust-toolkit-language S1) ───────────────────
+//
+// show --toolkit renders one compact, deterministic pseudo-language block of
+// the declared toolkit: tools, denied tools, MCP servers, skills, subagents,
+// permissions and the model hint, each with its declared purpose/cost/when
+// and its computed grant status. It is a pure rendering of faust.yml plus
+// machine grant state — never a loader, never policy, and it executes
+// nothing (S2): no fingerprints in text (they stay in plan --json), no `how`
+// for tooling types (faust has no loader semantics), no invocation recipes
+// that imply execution, no environment expansion, no LLM judgement, no
+// relevance scoring. The block is never authoritative policy: faust.yml,
+// guard verdicts and grants remain the contract.
+
+// renderToolkitBlock writes the block: the header line always, then one
+// record per line in the fixed field order of S1.2 — tool, denied, mcp,
+// skill, subagent, perm, model, report — each section omitted when empty.
+// Values are verbatim with newlines flattened by agentsLineSafe (the
+// existing line-safety helper); a missing or unknown value renders as "-".
+// Declaration order is preserved for every list, so the block is a pure
+// function of the manifest and the grants state (invariant 5).
+func renderToolkitBlock(m *manifest.Manifest, repoRoot string, w io.Writer) {
+	fmt.Fprintln(w, "toolkit: v1")
+	statuses := toolkitGrantStatuses(m, repoRoot)
+	if t := m.Tools; t != nil {
+		for _, e := range t.Allowed {
+			fmt.Fprintf(w, "tool %s cost=%s when=%s why=%s\n",
+				agentsLineSafe(e.Name), toolkitField(e.Cost), toolkitField(e.When), toolkitField(e.Why))
+		}
+		for _, d := range t.Denied {
+			fmt.Fprintf(w, "denied %s\n", agentsLineSafe(d))
+		}
+	}
+	if t := m.Tooling; t != nil {
+		for _, s := range t.MCP {
+			fmt.Fprintf(w, "mcp %s transport=%s tools=%d grant=%s\n",
+				agentsLineSafe(s.Name), toolkitField(s.Transport), len(s.Tools),
+				toolkitGrantOf(statuses, "mcp/"+s.Name))
+		}
+		for _, sk := range t.Skills {
+			fmt.Fprintf(w, "skill %s grant=%s\n", agentsLineSafe(sk), toolkitGrantOf(statuses, "skills/"+sk))
+		}
+		for _, sa := range t.Subagents {
+			fmt.Fprintf(w, "subagent %s grant=%s\n", agentsLineSafe(sa.Name), toolkitGrantOf(statuses, "subagents/"+sa.Name))
+		}
+		if p := t.Permissions; p != nil && (len(p.Allow) > 0 || len(p.Deny) > 0) {
+			fmt.Fprintf(w, "perm allow=%d deny=%d\n", len(p.Allow), len(p.Deny))
+		}
+		if mo := t.Model; mo != nil {
+			fmt.Fprintf(w, "model hint=%s\n", toolkitField(mo.Hint))
+		}
+	}
+	if h := m.Handoff; h != nil {
+		for _, item := range h.MustReport {
+			fmt.Fprintf(w, "report %s\n", agentsLineSafe(item))
+		}
+	}
+}
+
+// toolkitField renders one verbatim value: newlines flattened by the
+// existing line-safety helper, missing or empty as "-".
+func toolkitField(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return agentsLineSafe(s)
+}
+
+// toolkitGrantStatuses computes the grant status of every capability the
+// manifest declares, keyed by capability id, with the same fail-closed rule
+// as the task digest (buildTaskDigest): a grants file the load cannot trust
+// leaves the store empty, so every capability reports not_granted. The
+// vocabulary is exactly the one plan/digest serve: granted|not_granted|expired.
+func toolkitGrantStatuses(m *manifest.Manifest, repoRoot string) map[string]string {
+	store := grant.NewStore(grant.GrantsPath())
+	// A read never fails over an unusable grants file: a failed load leaves
+	// the store empty, so every capability reports not_granted.
+	_ = store.Load()
+	statuses := map[string]string{}
+	for _, cap := range suite.Resolve(m, repoRoot) {
+		status := "not_granted"
+		switch store.State(cap.Fingerprint) {
+		case grant.GrantActive:
+			status = "granted"
+		case grant.GrantExpired:
+			status = "expired"
+		}
+		statuses[cap.ID] = status
+	}
+	return statuses
+}
+
+// toolkitGrantOf looks up one capability's status; an id the resolution
+// never produced fails closed as not_granted, exactly like an unusable
+// grants file.
+func toolkitGrantOf(statuses map[string]string, id string) string {
+	if s, ok := statuses[id]; ok {
+		return s
+	}
+	return "not_granted"
 }
 
 // estimateTokens approximates a token count as one token per four characters
