@@ -118,6 +118,56 @@ func AgentLogPath(stateDir, key, stream string) string {
 	return filepath.Join(AgentsDir(stateDir), key+"."+stream+".log")
 }
 
+// ── job runtime state (v5 provisioning, W4b) ──────────────────────────────
+//
+// `faust job` tracks each run the way `up` tracks a service and `launch`
+// tracks an agent: a pidfile plus a command fingerprint under the state dir.
+// The job state lives under <state>/jobs, separate from the service state
+// under <state>/services and the agent state under <state>/agents, so the
+// three runtime surfaces never collide. Jobs run on demand: no scheduler and
+// no resident process — `faust job` is the only trigger (SPEC §3.3, §9).
+
+// JobsDir is the directory under the state dir that holds job pidfiles and
+// job logs.
+func JobsDir(stateDir string) string {
+	return filepath.Join(stateDir, "jobs")
+}
+
+// JobKey is the state-dir key of one job: the first 12 hex digits of
+// sha256(resolved repo root) plus the sanitized job id. The repo-root hash
+// makes the key unique per repository; the id is sanitized so a hostile id
+// cannot escape the jobs dir (the same rule service Key and AgentKey use).
+func JobKey(repoRoot, id string) string {
+	sum := sha256.Sum256([]byte(repoRoot))
+	return hex.EncodeToString(sum[:])[:12] + "-" + sanitize(id)
+}
+
+// JobPidPath is the full path of a job pidfile.
+func JobPidPath(stateDir, key string) string {
+	return filepath.Join(JobsDir(stateDir), key+".pid")
+}
+
+// JobLogPath is the full path of a job log stream file.
+func JobLogPath(stateDir, key, stream string) string {
+	return filepath.Join(JobsDir(stateDir), key+"."+stream+".log")
+}
+
+// JobReadPidFile reads a job pidfile (the job run handle). A missing file
+// yields (nil, nil).
+func JobReadPidFile(stateDir, key string) (*PidFile, error) {
+	return readPidFile(JobPidPath(stateDir, key))
+}
+
+// JobWritePidFile writes a job pidfile atomically.
+func JobWritePidFile(stateDir, key string, pf *PidFile) error {
+	return writePidFile(JobPidPath(stateDir, key), pf)
+}
+
+// JobRemovePidFile deletes a job pidfile.
+func JobRemovePidFile(stateDir, key string) error {
+	return removePidFile(JobPidPath(stateDir, key))
+}
+
 // ── pidfile ───────────────────────────────────────────────────────────────
 
 // PidFile tracks one detached child: its pid plus the command fingerprint
@@ -559,6 +609,129 @@ func StartAgent(ag manifest.AgentDecl, o Options, fingerprint, provisioningPath 
 		LogStd: logStd,
 		LogErr: logErr,
 		Cmd:    ag.Cmd,
+	}, nil
+}
+
+// ── job spawn (v5 provisioning, W4b) ──────────────────────────────────────
+
+// ResolveJob expands ${VAR} in a job's cwd and env values, exactly like
+// ResolveAgent does for an agent: the cwd becomes an absolute path under the
+// repo root and the env values are resolved, while the cmd string stays
+// verbatim (invariant 11: sh runs the manifest's own cmd string, once).
+// Unresolved ${VAR} names are an error: job cannot run what it cannot locate.
+func ResolveJob(j manifest.Job, o Options) (*Resolved, error) {
+	r := &Resolved{Name: j.ID, Cmd: j.Cmd}
+	cwd := j.Cwd
+	if cwd == "" {
+		cwd = "."
+	}
+	resolved, unresolved := manifest.ResolveVars(cwd, o.Vars)
+	if len(unresolved) > 0 {
+		return nil, fmt.Errorf("jobs.%s.cwd: unresolved ${%s}", j.ID, strings.Join(unresolved, ", ${"))
+	}
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(o.RepoRoot, resolved)
+	}
+	r.Cwd = resolved
+	r.Env = make(map[string]string, len(j.Env))
+	for k, v := range j.Env {
+		ev, un := manifest.ResolveVars(v, o.Vars)
+		if len(un) > 0 {
+			return nil, fmt.Errorf("jobs.%s.env.%s: unresolved ${%s}", j.ID, k, strings.Join(un, ", ${"))
+		}
+		r.Env[k] = ev
+	}
+	return r, nil
+}
+
+// StartJob forks a declared job's cmd verbatim via sh -c (invariant 11) as a
+// detached child (setsid), wires stdout/stderr to per-job log files in the
+// state dir, and writes the pidfile carrying the job capability fingerprint.
+// On any failure after spawn the child is killed and the logs and pidfile
+// removed: job never leaves an orphan behind a failure. Jobs run on demand —
+// no scheduler, no resident process; the pidfile is the handle (invariant 11).
+func StartJob(j manifest.Job, o Options, fingerprint string) (*Handle, error) {
+	r, err := ResolveJob(j, o)
+	if err != nil {
+		return nil, err
+	}
+	key := JobKey(o.RepoRoot, j.ID)
+	if err := os.MkdirAll(JobsDir(o.StateDir), 0o755); err != nil {
+		return nil, err
+	}
+	logStd := JobLogPath(o.StateDir, key, "stdout")
+	logErr := JobLogPath(o.StateDir, key, "stderr")
+	fStd, err := os.OpenFile(logStd, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open stdout log %s: %w", logStd, err)
+	}
+	fErr, err := os.OpenFile(logErr, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		fStd.Close()
+		os.Remove(logStd)
+		return nil, fmt.Errorf("cannot open stderr log %s: %w", logErr, err)
+	}
+
+	// The job env overrides the inherited environment for its keys.
+	override := make(map[string]bool, len(r.Env))
+	for k := range r.Env {
+		override[k] = true
+	}
+	env := make([]string, 0, len(os.Environ())+len(r.Env))
+	for _, e := range os.Environ() {
+		k, _, _ := strings.Cut(e, "=")
+		if !override[k] {
+			env = append(env, e)
+		}
+	}
+	keys := make([]string, 0, len(r.Env))
+	for k := range r.Env {
+		keys = append(keys, k)
+	}
+	// Sorted for determinism of the child environment.
+	sortStrings(keys)
+	for _, k := range keys {
+		env = append(env, k+"="+r.Env[k])
+	}
+
+	cmd := exec.Command("sh", "-c", j.Cmd) // invariant 11: sh runs the manifest's own cmd string, verbatim, once
+	cmd.Dir = r.Cwd
+	cmd.Env = env
+	cmd.Stdout = fStd
+	cmd.Stderr = fErr
+	// nil Stdin connects the child to the null device: a background job must
+	// never wait on a TTY.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // detached: no controlling terminal, own process group
+	if err := cmd.Start(); err != nil {
+		fStd.Close()
+		fErr.Close()
+		os.Remove(logStd)
+		os.Remove(logErr)
+		return nil, fmt.Errorf("cannot start job %s: %w", j.ID, err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait() // reaps the child so faust never leaves a zombie behind
+		fStd.Close()
+		fErr.Close()
+		close(done)
+	}()
+
+	pf := &PidFile{PID: cmd.Process.Pid, Fingerprint: fingerprint, Cmd: j.Cmd}
+	if err := JobWritePidFile(o.StateDir, key, pf); err != nil {
+		killChild(cmd, done)
+		os.Remove(logStd)
+		os.Remove(logErr)
+		return nil, fmt.Errorf("cannot write pidfile for job %s: %w", j.ID, err)
+	}
+	return &Handle{
+		PID:    cmd.Process.Pid,
+		FP:     fingerprint,
+		Done:   done,
+		LogStd: logStd,
+		LogErr: logErr,
+		Cmd:    j.Cmd,
 	}, nil
 }
 

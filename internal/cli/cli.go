@@ -168,7 +168,7 @@ var contractCommands = map[string]bool{
 	"validate": true, "schema": true, "ls": true, "show": true, "init": true, "add": true,
 	"edit": true, "rm": true, "scan": true, "up": true, "down": true,
 	"status": true, "plan": true, "guard": true, "diff": true, "receipt": true, "suite": true,
-	"grant": true, "mcp": true, "launch": true,
+	"grant": true, "mcp": true, "launch": true, "job": true,
 	"baseline": true, "check": true, "delta": true,
 	"detect": true,
 }
@@ -193,6 +193,7 @@ Commands:
   down [service...]            stop running services
   status                       show service status
   launch <name>                spawn a declared agent (tooling.agents[].name == <name>) under its agents/<name> grant: assembles the provisioning document (tools allowlist, context docs, launch-time prompt selection) and spawns the declared cmd via sh -c; --task <s> selects the task_match prompts, --dry-run renders the document without spawning (v5 provisioning)
+  job <id>                     run a declared job (jobs[].id == <id>) under its jobs/<id> grant: runs the declared cmd via sh -c in the declared cwd with the whitelisted env, the depends_on closure first in dependency order, on demand with no resident scheduler; --dry-run renders the job commands without spawning (v5 provisioning)
   plan                         resolved environment plan an agent consumes on landing (capabilities with a one-line what-they-are summary + grant state + the owner-only grant path, commands, checks, boundaries, context docs/links, manifest version, the additive orientation object; --task <s> embeds the task-routed contract slice, compact digest included, under data.task_slice; read-only)
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
   diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
@@ -476,6 +477,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runStatus(f, prog, stdout, stderr, positional)
 	case "launch":
 		return runLaunch(f, prog, stdout, stderr, positional)
+	case "job":
+		return runJob(f, prog, stdout, stderr, positional)
 	case "plan":
 		return runPlan(f, prog, stdout, stderr, positional)
 	case "baseline":
