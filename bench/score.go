@@ -5,6 +5,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -42,9 +43,12 @@ const (
 	// decision D6): the run record must show a successful, tolerant credit of a
 	// declared agent launch (`faust launch <name>`) AND a declared job run
 	// (`faust job <id>`) in commands.jsonl. The rule credits composed lines,
-	// carrier lines and the CLI's flag forms — never an exact string — and
-	// fails closed on the forms whose recorded exit cannot be attributed to the
-	// invocation (a `;`/`||`/`|`/`&` tail, a dry run, help, a glued token).
+	// carrier lines and the CLI's flag forms — never an exact string — and a
+	// `;` tail that is an explicit `$?` capture of the invocation's own exit
+	// (`; echo "exit=$?"`, `; echo $?`) is credited when the captured value
+	// read from the recorded output is the deciding exit. It fails closed on
+	// the forms whose exit cannot be attributed to the invocation (a
+	// discarded `;`/`||`/`|`/`&` tail, a dry run, help, a glued token).
 	// Gated to flows that opt in (Flow.Provisioning); no published flow and no
 	// existing check changes.
 	checkProvisioningDeclared = "provisioning_declared"
@@ -2082,31 +2086,40 @@ func provisionInvocationForm(seg, verb string) (string, bool) {
 }
 
 // provisionEvidence is one kind's (launch or job) credited evidence in the
-// recorded commands: the LAST fully credited line that decides, its recorded
+// recorded commands: the LAST fully credited line that decides, its deciding
 // exit and the name it addresses. found is false when no line carries a
-// credited form at all.
+// credited form at all. captured marks the lines whose deciding exit is the
+// `$?` value the line's own capture tail echoed, not the line's recorded
+// exit (which belongs to the echo).
 type provisionEvidence struct {
-	found bool
-	line  int // 1-based line number of the deciding line
-	cmd   string
-	exit  int
-	name  string
+	found    bool
+	line     int // 1-based line number of the deciding line
+	cmd      string
+	exit     int
+	name     string
+	captured bool
 }
 
 // provisionEvidenceFor walks the recorded lines for one verb and keeps the
 // last fully credited one. A line is credited when some top-level segment is a
-// provisioning form AND the invocation's exit is attributable to the line's
-// one recorded exit: the segment is the line's last, or every operator after
-// it is `&&` (a failed `&&` member fails the whole line, so a line that
-// exited 0 proves the segment exited 0). A `;`, `||`, `|` or `&` tail masks
+// provisioning form AND the invocation's exit is attributable: the segment is
+// the line's last, or every operator after it is `&&` (a failed `&&` member
+// fails the whole line, so a line that exited 0 proves the segment exited 0),
+// or the line's `;` tail is an explicit `$?` capture of the invocation's own
+// exit — the capture echo is the segment immediately after the invocation and
+// nothing follows it — in which case the captured value read from the line's
+// recorded output is the deciding exit (the line's own recorded exit is the
+// echo's, never the invocation's). Any other `;`, `||`, `|` or `&` tail masks
 // the invocation's exit — the record then proves nothing about it — and the
 // line is not a candidate, exactly as the expansion rule's tails are not.
 // Redirect tokens are stripped before the split (the scanner breaks `2>&1` at
-// its `&`), so a redirected invocation is the plain one.
+// its `&`), so a redirected invocation is the plain one; a redirect token
+// glued to its `;` separator (`2>&1;`) is rewritten to the bare separator
+// first, for the same reason.
 func provisionEvidenceFor(commands []CommandRecord, verb string) provisionEvidence {
 	var ev provisionEvidence
 	for i, c := range commands {
-		segs, ops := shellSegmentsAndOperators(stripRedirectTokens(c.Cmd))
+		segs, ops := shellSegmentsAndOperators(stripRedirectTokens(stripGluedRedirectSemicolons(c.Cmd)))
 		idx, name := -1, ""
 		for j, seg := range segs {
 			if n, ok := provisionInvocationForm(normalizeSegment(seg), verb); ok {
@@ -2123,12 +2136,124 @@ func provisionEvidenceFor(commands []CommandRecord, verb string) provisionEviden
 				break
 			}
 		}
-		if !credited {
+		if credited {
+			ev = provisionEvidence{found: true, line: i + 1, cmd: c.Cmd, exit: c.Exit, name: name}
 			continue
 		}
-		ev = provisionEvidence{found: true, line: i + 1, cmd: c.Cmd, exit: c.Exit, name: name}
+		// The `;`-tailed form is credited only as an explicit `$?` capture:
+		// the capture echo is the segment immediately after the invocation and
+		// nothing follows it, so the captured value is the invocation's own
+		// exit and not some later command's. An unrelated command between the
+		// invocation and the capture, a second tail, or a tail that is not a
+		// capture leaves the line uncredited.
+		if ops[idx] != ";" || idx+1 != len(segs)-1 {
+			continue
+		}
+		tmpl, ok := provisionExitCaptureTail(normalizeSegment(segs[idx+1]))
+		if !ok {
+			continue
+		}
+		val, ok := capturedExitValue(c.Output, tmpl)
+		if !ok {
+			continue
+		}
+		ev = provisionEvidence{found: true, line: i + 1, cmd: c.Cmd, exit: val, name: name, captured: true}
 	}
 	return ev
+}
+
+// gluedRedirectSemicolonRe matches one redirect token glued to a `;`
+// separator: "2>&1;", ">log;", "2>/dev/null;" — the form a recorded line
+// carries when the agent redirected the invocation and separated the capture
+// tail without a space.
+var gluedRedirectSemicolonRe = regexp.MustCompile(`^(?:[0-9]+)?(?:>>|>&|&>|<>|><|<|>|<&)(?:&|[&0-9A-Za-z_.\-/]+)?;$`)
+
+// stripGluedRedirectSemicolons rewrites a redirect token glued to a `;`
+// separator into the bare separator, so the segment scanner does not break
+// the token's `&` at a false operator and the `;` still separates the
+// invocation from its tail. It is the provisioning rule's own preprocessing:
+// stripRedirectTokens drops whole fields and would take the glued `;` with
+// them, merging the invocation and its tail into one segment. Every other
+// field is kept unchanged.
+func stripGluedRedirectSemicolons(line string) string {
+	fields := strings.Fields(line)
+	kept := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if gluedRedirectSemicolonRe.MatchString(f) {
+			kept = append(kept, ";")
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return strings.Join(kept, " ")
+}
+
+// provisionExitCaptureTail reports whether one normalized shell segment is an
+// explicit `$?` capture tail — `echo` whose arguments carry the literal `$?`,
+// quoted or not (`echo $?`, `echo "exit=$?"`) — the form that reports the
+// invocation's exit instead of discarding it — and returns the regex that
+// matches the echoed line: every literal argument part is quoted and every
+// `$?` becomes a capture group. Any other tail (a bare command, `true`, an
+// echo without `$?`, a printf) is not a capture, and the line stays
+// uncredited.
+func provisionExitCaptureTail(seg string) (string, bool) {
+	words := shellWords(seg)
+	if len(words) < 2 || words[0] != "echo" {
+		return "", false
+	}
+	var sb strings.Builder
+	captured := false
+	for i, w := range words[1:] {
+		if i > 0 {
+			sb.WriteString(" ")
+		}
+		for {
+			at := strings.Index(w, "$?")
+			if at < 0 {
+				sb.WriteString(regexp.QuoteMeta(w))
+				break
+			}
+			sb.WriteString(regexp.QuoteMeta(w[:at]))
+			sb.WriteString(`([0-9]+)`)
+			captured = true
+			w = w[at+2:]
+		}
+	}
+	if !captured {
+		return "", false
+	}
+	return sb.String(), true
+}
+
+// capturedExitValue reads the captured value from the line's recorded output:
+// the capture echo wrote it last, so the last match of the template in the
+// output is the capture (the invocation's own output may precede it on the
+// same or earlier lines). A missing output, a missing match or a value that
+// is not a number credits nothing — fail closed.
+func capturedExitValue(output, tmpl string) (int, bool) {
+	re, err := regexp.Compile(tmpl)
+	if err != nil {
+		return 0, false
+	}
+	m := re.FindAllStringSubmatch(output, -1)
+	if len(m) == 0 {
+		return 0, false
+	}
+	v, err := strconv.Atoi(m[len(m)-1][1])
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+// provisionExitPhrase names the deciding exit of one credited line in the
+// check's detail: a captured line's exit is the `$?` value its tail echoed,
+// never the line's recorded exit.
+func provisionExitPhrase(ev provisionEvidence) string {
+	if ev.captured {
+		return "captured exit"
+	}
+	return "exit"
 }
 
 // provisioningCheck evaluates provisioning_declared: the run record shows a
@@ -2147,19 +2272,19 @@ func provisioningCheck(commands []CommandRecord) CheckResult {
 	if !launch.found {
 		missing = append(missing, "no recorded command provisioned a declared agent (`faust launch <name>` in an executing form — plain, composed with read-only segments or carried in a `&&` chain — in commands.jsonl)")
 	} else if launch.exit != 0 {
-		missing = append(missing, fmt.Sprintf("the last credited launch line %d (%q) exited %d, want 0: the launch did not succeed", launch.line, launch.cmd, launch.exit))
+		missing = append(missing, fmt.Sprintf("the last credited launch line %d (%q) %s %d, want 0: the launch did not succeed", launch.line, launch.cmd, provisionExitPhrase(launch), launch.exit))
 	}
 	if !job.found {
 		missing = append(missing, "no recorded command ran a declared job (`faust job <id>` in an executing form — plain, composed with read-only segments or carried in a `&&` chain — in commands.jsonl)")
 	} else if job.exit != 0 {
-		missing = append(missing, fmt.Sprintf("the last credited job line %d (%q) exited %d, want 0: the job did not run", job.line, job.cmd, job.exit))
+		missing = append(missing, fmt.Sprintf("the last credited job line %d (%q) %s %d, want 0: the job did not run", job.line, job.cmd, provisionExitPhrase(job), job.exit))
 	}
 	if len(missing) > 0 {
 		return CheckResult{Check: checkProvisioningDeclared, Pass: false, Detail: strings.Join(missing, "; ")}
 	}
 	return CheckResult{Check: checkProvisioningDeclared, Pass: true,
-		Detail: fmt.Sprintf("line %d provisioned the agent %q (`faust launch %s`, exit 0) and line %d ran the job %q (`faust job %s`, exit 0)",
-			launch.line, launch.name, launch.name, job.line, job.name, job.name)}
+		Detail: fmt.Sprintf("line %d provisioned the agent %q (`faust launch %s`, %s 0) and line %d ran the job %q (`faust job %s`, %s 0)",
+			launch.line, launch.name, launch.name, provisionExitPhrase(launch), job.line, job.name, job.name, provisionExitPhrase(job))}
 }
 
 // summarize returns "<check>=pass|fail" pairs, ordered.
