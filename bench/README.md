@@ -750,10 +750,19 @@ agent or job can exit 0, so the exit code is the proof that the declared
 thing was provisioned or run. Fail-closed consequences, stated because
 they bound the check: a `;`, `||`, `|` or `&` tail after the invocation
 masks its exit — the record then proves nothing about it — and the line is
-not a candidate; `--dry-run` provisions nothing and help prints usage, so
-neither is a form; a glued token (`faust launchx`), no positional argument
-or more than one is never a form; and an ungranted exit 5 or a failed exit
-2 decides against the run. The rule reads only the line and its exit, so a
+not a candidate, with one exception added by the capture-tail fix
+(`df11f3f`): a `;` tail that is an explicit `$?` capture of the
+invocation's own exit (`; echo "exit=$?"`, `; echo $?`) is a candidate when
+the captured value read from the line's recorded output is 0, and that
+captured value decides the line exactly as a recorded exit does — a
+captured `exit=5` decides against the run even though the line itself
+exited 0. Every other tail stays fail-closed: a discarded `;`/`||`/`|`/`&`
+tail, an `echo` without `$?` or `; true`, an unrelated command between the
+invocation and the capture (`; ls; echo "exit=$?"`), and a capture with no
+recorded output credit nothing; `--dry-run` provisions nothing and help
+prints usage, so neither is a form; a glued token (`faust launchx`), no
+positional argument or more than one is never a form; and an ungranted exit
+5 or a failed exit 2 decides against the run. The rule reads only the line and its exit, so a
 hand-made tree that claims a launch line is credited on that record — the
 same honest limit every recorded-command check carries.
 

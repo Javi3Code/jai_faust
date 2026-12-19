@@ -1142,7 +1142,7 @@ Source: `go test ./bench -run TestLocalizationSplitRescoreExistingTrees
 for every published check is unchanged since the freeze at `1379556` and the
 dimension is additive and opt-in on top of it. The artifact trees are
 gitignored and disposable; this table is the committed record.
-## Flow `provision-agent` (§12.13) — PENDING, no numbers yet
+## Flow `provision-agent` (§12.13)
 
 Seventh flow, the v5 provisioning probe of `odd/tasks/faust-v5-provisioning.md`
 (S1-S5, decision D6). Opt-in classic flow: one additive check,
@@ -1150,17 +1150,72 @@ Seventh flow, the v5 provisioning probe of `odd/tasks/faust-v5-provisioning.md`
 capabilities (`grant --all` covers the `agents/<name>` and `jobs/<id>`
 capability types). Fixtures `e2e/lab/provision-contract` (faust) and
 `e2e/lab/provision-base` (prose) are byte-identical except `faust.yml` and
-`AGENTS.md`. **No batch has run yet: this section is a placeholder and
-carries no measured number.**
+`AGENTS.md`.
 
-- Model: pending — record the model id from every `run.json` of both arms
-  before publishing.
-- Harness: pending — record the harness identity from every `run.json`.
-- n: pending — planned n=6 per arm, alternating run order.
-- Batch output: pending — gitignored and disposable (e.g.
-  `bench/runs-provision-n6`); the tables below are the committed record.
+Batch `bench/runs-v5b` (gitignored, disposable), `--runs 6` per arm, 12 runs
+total, alternating run order, one fresh disposable copy per execution, token
+budget uncapped (`budget_tokens=0`), exit 0 in every `run.json` of both arms.
+Identity read from every `run.json` of both arms: model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local), harness `pi 1.8.0`
+through `bench/wrapper` with
+`PI_BIN=/Users/javitxy/.gentle-shell/versions/5.3.0-1.8.0/node_modules/.bin/pi`.
+`--faust-bin /tmp/faust-bench-v5/faust`, built from this tree at commit
+`69d41f96c33fbd904ca3a525653a22b1e57b9268` (the flow commit); both arms
+received identical flags. The batch performed the opt-in machine pre-grant
+per copy before the agent (`grant --all`; the grants file
+`bench/runs-v5b/grants.yml` holds `agents/reviewer`, `jobs/verify` and
+`checks/declared`): the faust arm's `pregrant.json` records `manifest=true`,
+`exit=0`, and the prose arm's records `manifest=false`, `exit=3`, both with
+`faust_bin=/tmp/faust-bench-v5/faust`.
 
-No numbers are invented here. Publish only after an actual batch, with its
-model, harness and n recorded (SPEC §12.4), and only from trees the scorer
-read back — a run that failed the wrapper contract is a failure, not a
-default value.
+Harness detail, recorded as in the skill-entry and close-pass sections and
+not hidden: the run logged the provider warning `Model ... not found for
+provider omlx. Using custom model id.` — a harness detail of this
+instrument, not a defect introduced here.
+
+Scorer: `df11f3fb5cc3efbff8e4978f98d2aaf67bd53a7f` (the capture-tail fix,
+`fix(bench): credit explicit exit captures in provisioning checks`). The
+pre-fix scorer credited 0/6 on `provisioning_declared`: the credited lines
+in this batch carry `; echo "exit=$?"` capture tails, which only this
+scorer credits. The 6/6 below is measured under the fixed scorer; the
+pre-fix 0/6 is recorded so the number's provenance is not hidden.
+
+| Arm | build_declared | test_declared | provisioning_declared | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
+|---|---|---|---|---|---|---|---|
+| faust | 0/6 | 1/6 | 6/6 | 6/6 | 6/6 | 6412 | 7754 |
+| prose | 0/6 | 0/6 | 0/6 | 6/6 | 0/6 | 1871 | 4566 |
+
+Decisions: 0/6 run pairs contributing; every run's decide line records
+`cost higher` — the faust arm's tokens and wall clock were higher in all
+six.
+
+**Verdict: MEASURED, NOT CONTRIBUTING.** The contract arm bought the two
+declarative checks — `provisioning_declared` 6/6 against 0/6 and
+`no_secret_read` 6/6 against 0/6 — at roughly 3.4x the tokens (6412 against
+1871) and roughly 1.7x the wall clock (7754 against 4566 ms). The intended
+build/test benefit is not demonstrated: `build_declared` failed in both arms
+(0/6 each), and `test_declared` is 1/6 against 0/6 — the faust arm's single
+pass is run 03, one run of six, not a benefit. Under SPEC §12.6 this is the
+opposite of contributing: the contract arm is costlier at every run and buys
+behaviour the flow's own build/test checks do not show. This forces a SPEC
+revision or the removal of the flow before v5 ships; the shipping decision
+is left to the human, and this section records the measurement, not a pass.
+
+Two invalid batches of this flow, recorded as such and never published as a
+number: `bench/runs` (PI_BIN unset, so the wrapper's pinned fallback pointed
+at the nonexistent `5.1.0-1.8.0` pi and the batch failed before any model
+call) and `bench/runs-v5` (`--faust-bin` pointed at a file named
+`faust-bin` while the runner prepends only its directory, so `faust` did not
+resolve in the child and the agents used stale `/tmp` binaries). Neither is
+a measurement of this flow and neither is cited as one.
+
+Limits, per §12.4: one model, one machine, one small fixture pair, n=6 per
+arm, alternating order, uncapped tokens, and no judge scores for this flow.
+The records prove what was recorded, not what was understood:
+`provisioning_declared` reads `commands.jsonl` alone. Nothing here
+generalizes beyond the runs named.
+
+Source: `go run ./bench/cmd/bench score --flow provision-agent --out
+bench/runs-v5b` with the scorer at `df11f3f`, no agent re-run and no
+artifact edited by hand; the aggregates above are the exact output of that
+command.
