@@ -845,3 +845,111 @@ func emittedEnvelopeCodes(t *testing.T) map[string]bool {
 	}
 	return out
 }
+
+// ---- v5 provisioning: served schema and served codes (W1) -------------------
+
+// TestSchemaServesPromptsJobsSections: the served JSON Schema describes the
+// v5 prompts[] and jobs[] sections the strict decoder implements: closed
+// objects (additionalProperties false), the required fields of each shape,
+// and the when enum derived from the code table (task_match|check_failed|
+// always) so the served schema cannot drift from the decoder. The root
+// required list is unchanged: both sections are optional.
+func TestSchemaServesPromptsJobsSections(t *testing.T) {
+	_, env := schemaEnvelope(t)
+	data, _ := env["data"].(map[string]any)
+	ms, _ := data["manifest_schema"].(map[string]any)
+	props, _ := ms["properties"].(map[string]any)
+
+	prompts, ok := props["prompts"].(map[string]any)
+	if !ok {
+		t.Fatalf("manifest_schema must describe prompts: %v", props["prompts"])
+	}
+	if prompts["type"] != "array" {
+		t.Fatalf("prompts must be an array: %v", prompts)
+	}
+	items, _ := prompts["items"].(map[string]any)
+	if items["additionalProperties"] != false {
+		t.Fatalf("prompts items must be closed objects: %v", items)
+	}
+	req, _ := items["required"].([]any)
+	reqSet := map[string]bool{}
+	for _, r := range req {
+		s, _ := r.(string)
+		reqSet[s] = true
+	}
+	for _, field := range []string{"id", "triggers", "when", "text"} {
+		if !reqSet[field] {
+			t.Fatalf("prompts items required must include %q: %v", field, req)
+		}
+	}
+	itemProps, _ := items["properties"].(map[string]any)
+	when, _ := itemProps["when"].(map[string]any)
+	enum, _ := when["enum"].([]any)
+	if len(enum) != 3 || enum[0] != "task_match" || enum[1] != "check_failed" || enum[2] != "always" {
+		t.Fatalf("prompts when enum = %v, want [task_match check_failed always]", enum)
+	}
+
+	jobs, ok := props["jobs"].(map[string]any)
+	if !ok {
+		t.Fatalf("manifest_schema must describe jobs: %v", props["jobs"])
+	}
+	if jobs["type"] != "array" {
+		t.Fatalf("jobs must be an array: %v", jobs)
+	}
+	jItems, _ := jobs["items"].(map[string]any)
+	if jItems["additionalProperties"] != false {
+		t.Fatalf("jobs items must be closed objects: %v", jItems)
+	}
+	jReq, _ := jItems["required"].([]any)
+	jReqSet := map[string]bool{}
+	for _, r := range jReq {
+		s, _ := r.(string)
+		jReqSet[s] = true
+	}
+	if !jReqSet["id"] || !jReqSet["cmd"] {
+		t.Fatalf("jobs items required must include id and cmd: %v", jReq)
+	}
+	if jReqSet["cwd"] || jReqSet["env"] || jReqSet["depends_on"] || jReqSet["when"] {
+		t.Fatalf("jobs cwd/env/depends_on/when must stay optional: %v", jReq)
+	}
+	jProps, _ := jItems["properties"].(map[string]any)
+	for _, field := range []string{"cwd", "env", "depends_on", "when"} {
+		if _, present := jProps[field]; !present {
+			t.Fatalf("jobs items properties must describe %q: %v", field, jProps)
+		}
+	}
+	jWhen, _ := jProps["when"].(map[string]any)
+	jEnum, _ := jWhen["enum"].([]any)
+	if len(jEnum) != 3 || jEnum[0] != "task_match" || jEnum[1] != "check_failed" || jEnum[2] != "always" {
+		t.Fatalf("jobs when enum = %v, want [task_match check_failed always]", jEnum)
+	}
+
+	// The root required list is unchanged: prompts and jobs are optional.
+	required, _ := ms["required"].([]any)
+	for _, r := range required {
+		s, _ := r.(string)
+		if s == "prompts" || s == "jobs" {
+			t.Fatalf("prompts/jobs must stay optional at the root: %v", required)
+		}
+	}
+}
+
+// TestSchemaServesV5ViolationCodes: the stable codes the v5 sections report
+// are registered in the served error registry the same way agent_name_dup
+// is: a code the decoder emits but the registry omits is a lying contract.
+func TestSchemaServesV5ViolationCodes(t *testing.T) {
+	_, env := schemaEnvelope(t)
+	data, _ := env["data"].(map[string]any)
+	errCodes, _ := data["error_codes"].(map[string]any)
+	violations, _ := errCodes["violations"].(map[string]any)
+	for _, code := range []string{
+		"prompt_id_dup", "invalid_prompt_when",
+		"job_id_dup", "invalid_job_when",
+		"job_depends_unknown", "job_dep_cycle",
+	} {
+		rule, ok := violations[code].(string)
+		if !ok || rule == "" {
+			t.Fatalf("violation code %q missing from the served registry: %v", code, violations)
+		}
+	}
+}

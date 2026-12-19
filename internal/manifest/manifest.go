@@ -60,6 +60,16 @@ type Manifest struct {
 	Tools        *Tools        `yaml:"tools,omitempty"`
 	Handoff      *Handoff      `yaml:"handoff,omitempty"`
 	Context      *Context      `yaml:"context"`
+	// Prompts and Jobs are the additive v5 provisioning sections
+	// (odd/tasks/faust-v5-provisioning.md W1, S1-S5): prompts[] is the
+	// injection surface (declarations resolved at launch time into the
+	// context of an agent faust itself launches — W4) and jobs[] the
+	// on-demand job shape (each a jobs/<name> capability — W2). Optional and
+	// omitempty: a manifest without them decodes and encodes exactly as
+	// before. W1 decodes, validates and encodes them; nothing is executed,
+	// resolved or spawned (invariant 9).
+	Prompts      []Prompt      `yaml:"prompts,omitempty"`
+	Jobs         []Job         `yaml:"jobs,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
 	// RegistrySignature is the optional T43/S11 integrity attestation: a
@@ -312,6 +322,11 @@ type rawManifest struct {
 	Tools        *Tools        `yaml:"tools,omitempty"`
 	Handoff      *Handoff      `yaml:"handoff,omitempty"`
 	Context      *Context      `yaml:"context"`
+	// Prompts and Jobs mirror Manifest for the strict top-level decode
+	// (v5 provisioning, W1): the closed Prompt/Job structs give strict
+	// unknown-field rejection at every level for free.
+	Prompts      []Prompt      `yaml:"prompts,omitempty"`
+	Jobs         []Job         `yaml:"jobs,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
 	// RegistrySignature mirrors Manifest.RegistrySignature for strict decode.
@@ -368,6 +383,8 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		Tools:             raw.Tools,
 		Handoff:           raw.Handoff,
 		Context:           raw.Context,
+		Prompts:           raw.Prompts,
+		Jobs:              raw.Jobs,
 		Setup:             raw.Setup,
 		Verification:      raw.Verification,
 		RegistrySignature: raw.RegistrySignature,
@@ -477,6 +494,22 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	if m.Tooling != nil && len(m.Tooling.Agents) > 0 {
 		issues = append(issues, validateAgents(m.Tooling.Agents)...)
 	}
+
+	// ── prompts / jobs validation (v5 provisioning, W1) ────────────────────
+	// The provisioning sections fail closed at decode time like the rest of
+	// the document: a duplicate id, a missing required field, an out-of-enum
+	// when, an escaping cwd, an unknown or cyclic dependency and a ${VAR}
+	// whitelist violation are reported as Issues, so every manifest reader
+	// (validate, show, guard, …) exits 2 on them. checkProvisioningVars runs
+	// only when a section is declared, so a manifest without either behaves
+	// byte-identically everywhere.
+	if len(m.Prompts) > 0 {
+		issues = append(issues, validatePrompts(m.Prompts)...)
+	}
+	if len(m.Jobs) > 0 {
+		issues = append(issues, validateJobs(m.Jobs)...)
+	}
+	issues = append(issues, checkProvisioningVars(m)...)
 
 	// ── registry_signature verification (T43/S11) ────────────────────────
 	// Optional field, fail-closed when present: verify against the raw
@@ -1022,6 +1055,15 @@ type manifestOut struct {
 	Tools        *Tools        `yaml:"tools,omitempty"`
 	Handoff      *Handoff      `yaml:"handoff,omitempty"`
 	Context      *Context      `yaml:"context,omitempty"`
+	// Prompts and Jobs are emitted after context and before setup — the
+	// canonical v5 field order of SPEC §3.2 (the order W0 fixed and W2
+	// fingerprints the canonical JSON against): the order is part of the
+	// contract, so reordering the YAML keys or sections produces the same
+	// canonical bytes (struct field order + sorted map keys, pinned by
+	// TestProvisioningCanonicalOrder). omitempty: a manifest without either
+	// section encodes byte-identically to what it encoded before.
+	Prompts      []Prompt      `yaml:"prompts,omitempty"`
+	Jobs         []Job         `yaml:"jobs,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
 	// RegistrySignature is emitted last (after verification) so the canonical
@@ -1045,6 +1087,8 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Tools:        m.Tools,
 		Handoff:      m.Handoff,
 		Context:      m.Context,
+		Prompts:      m.Prompts,
+		Jobs:         m.Jobs,
 		Setup:        m.Setup,
 		Verification: m.Verification,
 

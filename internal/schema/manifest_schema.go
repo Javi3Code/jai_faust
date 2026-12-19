@@ -446,6 +446,79 @@ func manifestSchema() map[string]any {
 		"description": "Optional verification declarations: lightweight state-check commands (T40/S11, execution S24). `faust validate` and `faust suite check` read them without executing; `faust baseline` and `faust delta` execute them through `sh -c` only after the machine granted the resolved check set (checks/declared, SPEC 5.1).",
 	}
 
+	// promptsSchema and jobsSchema (v5 provisioning, W1 of
+	// odd/tasks/faust-v5-provisioning.md): the injection surface and the
+	// on-demand job shape. Both are closed objects with the when enum derived
+	// from the code table (manifest.PromptWhenOrder) so the served schema
+	// cannot drift from the strict decoder. W1 decodes, validates and encodes
+	// the declarations; nothing is executed, resolved or spawned — capability
+	// resolution, grant gating and `launch` are W2-W4.
+	promptsSchema := map[string]any{
+		"type": "array",
+		"items": map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"id", "triggers", "when", "text"},
+			"properties": map[string]any{
+				"id": map[string]any{
+					"type":        "string",
+					"description": "Stable prompt id, unique within the section (prompt_id_dup).",
+				},
+				"triggers": map[string]any{
+					"type":        "array",
+					"minItems":    1,
+					"items":       map[string]any{"type": "string", "minLength": 1},
+					"description": "Lowercase substrings matched against the task string, exactly like the context.tasks triggers (both sides lowercased at match time); at least one, none empty.",
+				},
+				"when": map[string]any{
+					"type":        "string",
+					"enum":        manifest.PromptWhenOrder,
+					"description": "task_match | check_failed | always. An outside value is invalid_prompt_when (exit 2, fail-closed at decode).",
+				},
+				"text": map[string]any{
+					"type":        "string",
+					"description": "The prompt text. " + varNote + " Resolved into the context of an agent faust itself launches (faust launch, W4); faust never writes another harness's configuration.",
+				},
+			},
+		},
+		"description": "Optional prompt declarations (v5 provisioning): the injection surface. Each entry is resolved at launch time into the context of an agent faust itself launches by when and triggers. Faust never writes another harness's configuration file. A manifest without prompts behaves byte-identically everywhere.",
+	}
+
+	jobsSchema := map[string]any{
+		"type": "array",
+		"items": map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"id", "cmd"},
+			"properties": map[string]any{
+				"id": map[string]any{
+					"type":        "string",
+					"description": "Stable job id, unique within the section (job_id_dup).",
+				},
+				"cmd": map[string]any{
+					"type":        "string",
+					"description": "The job command: a single string run as sh -lc <cmd>, exactly like commands.*.cmd. " + varNote,
+				},
+				"cwd": map[string]any{
+					"type":        "string",
+					"description": "Repo-relative working directory; defaults to \".\". An absolute path or a .. escape is containment_violation (exit 2, fail-closed at decode). " + varNote,
+				},
+				"env": strMap(varNote),
+				"depends_on": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Job ids this job depends on; the dependency graph must be acyclic. An entry naming no declared job is job_depends_unknown and a cycle is job_dep_cycle (both exit 2, fail-closed at decode).",
+				},
+				"when": map[string]any{
+					"type":        "string",
+					"enum":        manifest.PromptWhenOrder,
+					"description": "Optional; when declared, one of task_match | check_failed | always (the same enum prompts use). An outside value is invalid_job_when (exit 2, fail-closed at decode).",
+				},
+			},
+		},
+		"description": "Optional on-demand job declarations (v5 provisioning): the flexible, extensible job shape. No resident scheduler: jobs run on demand, never on a timer and never as a background service. Each job is a jobs/<name> capability (W2) and runs only under a matching grant (W3). A manifest without jobs behaves byte-identically everywhere.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "faust.yml",
@@ -468,6 +541,8 @@ func manifestSchema() map[string]any {
 			"tools":        toolsSchema,
 			"handoff":      handoffSchema,
 			"context":      contextSchema,
+			"prompts":      promptsSchema,
+			"jobs":         jobsSchema,
 			"setup":        setupSchema,
 			"verification": verificationSchema,
 			"registry_signature": map[string]any{

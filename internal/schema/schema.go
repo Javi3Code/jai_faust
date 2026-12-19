@@ -332,5 +332,13 @@ func violationCodes() map[string]string {
 		"agent_name_dup":       "Two tooling.agents entries share a name (S1 of faust-agent-contract-ergonomics): an agent is declared once, so the section stays a list of facts, not a merge of duplicates. Reported at decode time, exit 2.",
 		"unknown_tool_cost":    "A tools.allowed cost is outside the documented enum cheap|moderate|expensive (T7): the enum lives in code and the served schema derives from it, so a manifest can use a cost, never invent one.",
 		"unknown_handoff_item": "A handoff.must_report item is outside the documented vocabulary changed_files|proof|assumptions|open_loops (T7): the vocabulary lives in code and a manifest can use an item, never invent one.",
+		// v5 provisioning (W1 of odd/tasks/faust-v5-provisioning.md): the
+		// prompts[] and jobs[] declaration codes, fail-closed at decode time.
+		"prompt_id_dup":       "Two prompts[] entries share an id (v5 provisioning): prompt ids address prompts, so they must be unique. Reported at decode time, exit 2.",
+		"invalid_prompt_when": "A prompts[].when is outside the documented enum task_match|check_failed|always (v5 provisioning): the enum lives in code and the served schema derives from it, so a manifest can use a value, never invent one. Reported at decode time, exit 2.",
+		"job_id_dup":          "Two jobs[] entries share an id (v5 provisioning): job ids address jobs (the jobs/<name> capability), so they must be unique. Reported at decode time, exit 2.",
+		"invalid_job_when":    "A jobs[].when is outside the documented enum task_match|check_failed|always (v5 provisioning): the same enum prompts use, optional on jobs. Reported at decode time, exit 2.",
+		"job_depends_unknown": "A jobs[].depends_on entry names an id no job declares (v5 provisioning): dependencies address declared jobs. Reported at decode time, exit 2.",
+		"job_dep_cycle":       "jobs[].depends_on contains a dependency cycle (v5 provisioning): the job graph must be acyclic. Reported at decode time, exit 2.",
 	}
 }

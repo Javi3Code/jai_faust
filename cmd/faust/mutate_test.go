@@ -1220,3 +1220,57 @@ func TestMutationWriteFailureOriginalByteIdentical(t *testing.T) {
 		t.Fatalf("original not byte-identical:\nbefore %q\nafter %q", beforeBytes, afterBytes)
 	}
 }
+
+// ---- v5 provisioning: mutation round trip (W1) -------------------------------
+
+// TestEditRewritePreservesPromptsJobs: faust edit re-encodes the whole
+// document through the canonical encoder; a manifest declaring prompts and
+// jobs must survive that rewrite with both sections intact (the sections are
+// data like any other — a mutation of an unrelated key must never drop or
+// corrupt them) and the rewritten file must validate clean.
+func TestEditRewritePreservesPromptsJobs(t *testing.T) {
+	bin := faustBin(t)
+	manifest := v5BaseManifest + `prompts:
+  - id: deploy-help
+    triggers:
+      - deploy
+    when: task_match
+    text: Check the deploy runbook before touching production.
+jobs:
+  - id: lint
+    cmd: golangci-lint run
+  - id: test
+    cmd: go test ./...
+    depends_on:
+      - lint
+    when: check_failed
+`
+	repo := fixtureRepo(t, manifest)
+	r := runFaust(t, bin, repo, "edit", "purpose", "--set", "purpose=Rewritten by the v5 round-trip test.")
+	if r.exit != 0 {
+		t.Fatalf("edit exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, "faust.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(data)
+	for _, want := range []string{
+		"id: deploy-help",
+		"when: task_match",
+		"text: Check the deploy runbook before touching production.",
+		"id: lint",
+		"id: test",
+		"depends_on:",
+		"- lint",
+		"when: check_failed",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("rewritten manifest lost %q:\n%s", want, s)
+		}
+	}
+	rv := runFaust(t, bin, repo, "validate")
+	if rv.exit != 0 {
+		t.Fatalf("rewritten manifest validate exit = %d, want 0 (stdout: %q stderr: %q)", rv.exit, rv.stdout, rv.stderr)
+	}
+}

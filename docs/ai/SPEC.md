@@ -549,7 +549,7 @@ byte-identically everywhere, including plain `show`.
 | `when` | enum | yes | — | `task_match` \| `check_failed` \| `always`. |
 | `text` | string | yes | — | The prompt text. Subject to the `${VAR}` whitelist (3.4) like every other manifest string. |
 
-Resolved into the context of an agent that faust itself launches (`faust launch`, 4.3): at launch time faust selects the declared prompts whose `when` and `triggers` match and assembles their `text` into the launched agent's context. Faust never writes another harness's configuration file — injection means assembling context for the process faust itself launches, nothing else. Decode-time violations (duplicate `id`, empty `triggers`, an unknown `when`) are `config_invalid` (exit 2), like every other manifest rule. A manifest without `prompts` behaves byte-identically everywhere.
+Resolved into the context of an agent that faust itself launches (`faust launch`, 4.3): at launch time faust selects the declared prompts whose `when` and `triggers` match and assembles their `text` into the launched agent's context. Faust never writes another harness's configuration file — injection means assembling context for the process faust itself launches, nothing else. Decode-time violations are `config_invalid` (exit 2), like every other manifest rule, and fail closed at decode so every manifest reader exits 2: a duplicate `id` is `prompt_id_dup`; a missing `id`, `triggers`, `when` or `text`, or an empty trigger, is `missing_field`; an unknown `when` is `invalid_prompt_when`; a `${VAR}` outside the machine whitelist (3.4) in `text` is `env_var_invalid`. A manifest without `prompts` behaves byte-identically everywhere.
 
 **`jobs[]`** (v5 provisioning) — the flexible, extensible job shape. An optional top-level list of objects `{id, cmd, cwd?, env?, depends_on?, when?}`:
 
@@ -560,9 +560,9 @@ Resolved into the context of an agent that faust itself launches (`faust launch`
 | `cwd` | string | no | `"."` | Repo-relative working directory. |
 | `env` | map[string]string | no | `{}` | Environment values, subject to the `${VAR}` whitelist (3.4). |
 | `depends_on` | []string | no | `[]` | Job ids this job depends on; the dependency graph must be acyclic. |
-| `when` | string | no | — | Optional free-form text naming the condition under which the job is relevant. |
+| `when` | enum | no | — | Optional; when declared, one of `task_match` \| `check_failed` \| `always` — the same enum `prompts[]` uses (an outside value is `invalid_job_when`, exit 2, fail-closed at decode). |
 
-No resident scheduler: jobs run on demand, never on a timer and never as a background service. Each job is a capability (`jobs/<name>`, 5.1) and runs only under a matching grant. Decode-time violations (duplicate `id`, a `depends_on` naming an unknown job, a dependency cycle) are `config_invalid` (exit 2). A manifest without `jobs` behaves byte-identically everywhere.
+No resident scheduler: jobs run on demand, never on a timer and never as a background service. Each job is a capability (`jobs/<name>`, 5.1) and runs only under a matching grant. Decode-time violations are `config_invalid` (exit 2), like every other manifest rule, and fail closed at decode so every manifest reader exits 2: a duplicate `id` is `job_id_dup`; a missing `id` or `cmd` is `missing_field`; an absolute or `..`-escaping `cwd` is `containment_violation`; an unknown `when` is `invalid_job_when`; a `depends_on` naming an unknown job is `job_depends_unknown`; a dependency cycle is `job_dep_cycle`; a `${VAR}` outside the machine whitelist (3.4) in `cmd`, `cwd` or an `env` value is `env_var_invalid`. A manifest without `jobs` behaves byte-identically everywhere.
 
 **`setup`** — dependencies, environment expectations, and deterministic
 validation commands.
@@ -630,7 +630,7 @@ attestation lowers attack success rate 52.8% → 12.4% at 8.3ms overhead).
 
 ### 3.4 The only substitution: `${VAR}` from a machine whitelist
 
-`path`, `commands.*.cwd`, `services[].cwd` and env values may contain `${VAR}`.
+`path`, `commands.*.cwd`, `services[].cwd`, `prompts[].text`, `jobs[].cmd`, `jobs[].cwd` and env values may contain `${VAR}`.
 Resolution rules:
 
 - The whitelist lives on the machine: `~/.config/faust/config.yml`, key
@@ -687,6 +687,12 @@ after decoding, and each is reported with a stable error code:
 | `tool_name_dup` | Two `tools.allowed` entries share a `name` (T7): the allowlist names each sanctioned tool once. Reported at decode time, exit 2. |
 | `unknown_tool_cost` | A `tools.allowed` `cost` is outside `cheap` \| `moderate` \| `expensive` (T7): the enum lives in code and the served schema derives from it. Exit 2. |
 | `unknown_handoff_item` | A `handoff.must_report` item is outside `changed_files` \| `proof` \| `assumptions` \| `open_loops` (T7): the vocabulary lives in code and a manifest can use an item, never invent one. Exit 2. |
+| `prompt_id_dup` | Two `prompts[]` entries share an `id` (v5 provisioning): prompt ids address prompts, so they must be unique. Reported at decode time, exit 2. |
+| `invalid_prompt_when` | A `prompts[].when` is outside `task_match` \| `check_failed` \| `always` (v5 provisioning): the enum lives in code and the served schema derives from it, so a manifest can use a value, never invent one. Exit 2. |
+| `job_id_dup` | Two `jobs[]` entries share an `id` (v5 provisioning): job ids address jobs (the `jobs/<name>` capability), so they must be unique. Reported at decode time, exit 2. |
+| `invalid_job_when` | A `jobs[].when` is outside `task_match` \| `check_failed` \| `always` (v5 provisioning): the same enum `prompts[]` uses, optional on jobs. Exit 2. |
+| `job_depends_unknown` | A `jobs[].depends_on` entry names an id no job declares (v5 provisioning): dependencies address declared jobs. Reported at decode time, exit 2. |
+| `job_dep_cycle` | `jobs[].depends_on` contains a dependency cycle (v5 provisioning): the job graph must be acyclic. Reported at decode time, exit 2. |
 | `symlinked_manifest` | `faust.yml` is a symlink. The manifest must be a regular file inside the repo. |
 | `unsupported_version` | `version` is not `1`. |
 
