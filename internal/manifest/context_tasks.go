@@ -106,7 +106,7 @@ func validateContextTasks(m *Manifest) []Issue {
 		for j, s := range t.Sections {
 			if !knownContextSection(m, s) {
 				issues = append(issues, Issue{
-					Code: "unknown_section",
+					Code:    "unknown_section",
 					Message: fmt.Sprintf("context section %q is not a declared contract section: known sections are commands, commands.<key>, services, boundaries, tooling, tools, context, environment", s),
 					Field:   fmt.Sprintf("context.tasks.%d.sections.%d", i, j),
 				})
@@ -130,23 +130,42 @@ func validateContextTasks(m *Manifest) []Issue {
 // route is declared): the caller then falls back to the documented default,
 // deterministically and non-interactively.
 func SelectTaskRoute(tasks []ContextTask, task string) *ContextTask {
+	route, _ := SelectTaskRouteWithMatches(tasks, task)
+	return route
+}
+
+// SelectTaskRouteWithMatches is the observing form of SelectTaskRoute
+// (faust-intent-precision S2): it returns the same winning route plus the
+// literal trigger strings of that route which matched the task string, in
+// declaration order. The matches are recorded inside the SAME selection pass
+// that picks the winner — one matching rule, one hit count, one winner — so
+// the observed triggers can never disagree with the route that won, and the
+// routing outcome is byte-identical to SelectTaskRoute. Matching is exactly
+// the existing rule (lowercase substring on both sides); the reported
+// triggers are the declared literals, never the lowered form. It returns
+// (nil, nil) when no trigger hits or no route is declared.
+func SelectTaskRouteWithMatches(tasks []ContextTask, task string) (*ContextTask, []string) {
 	lower := strings.ToLower(task)
 	bestHits := 0
 	bestIdx := -1
+	var bestMatches []string
 	for i := range tasks {
 		hits := 0
+		var matches []string
 		for _, tr := range tasks[i].Triggers {
 			if strings.Contains(lower, strings.ToLower(tr)) {
 				hits++
+				matches = append(matches, tr)
 			}
 		}
 		if hits > bestHits {
 			bestHits = hits
 			bestIdx = i
+			bestMatches = matches
 		}
 	}
 	if bestIdx == -1 {
-		return nil
+		return nil, nil
 	}
-	return &tasks[bestIdx]
+	return &tasks[bestIdx], bestMatches
 }

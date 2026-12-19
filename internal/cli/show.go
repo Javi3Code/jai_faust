@@ -20,24 +20,24 @@ import (
 )
 
 type showData struct {
-	ManifestPath string              `json:"manifest_path"`
-	Version      int                 `json:"version"`
-	Name         string              `json:"name"`
-	Short        string              `json:"short"`
-	Purpose      string              `json:"purpose"`
-	Path         string              `json:"path"`
-	Stack        []string            `json:"stack"`
-	Commands     map[string]showCmd  `json:"commands"`
-	Services     []showSvc           `json:"services"`
-	Boundaries   showBoundaries      `json:"boundaries"`
-	Tooling      *showTooling        `json:"tooling"`
+	ManifestPath string             `json:"manifest_path"`
+	Version      int                `json:"version"`
+	Name         string             `json:"name"`
+	Short        string             `json:"short"`
+	Purpose      string             `json:"purpose"`
+	Path         string             `json:"path"`
+	Stack        []string           `json:"stack"`
+	Commands     map[string]showCmd `json:"commands"`
+	Services     []showSvc          `json:"services"`
+	Boundaries   showBoundaries     `json:"boundaries"`
+	Tooling      *showTooling       `json:"tooling"`
 	// Tools and Handoff are the additive T7 sections (declarative knowledge,
 	// never executed): absent when the manifest declares neither, so an
 	// undeclared manifest's envelope is byte-identical to what it was before
 	// (S3 preservation gate).
-	Tools        *showTools          `json:"tools,omitempty"`
-	Handoff      *showHandoff        `json:"handoff,omitempty"`
-	Context      *showContext        `json:"context"`
+	Tools   *showTools   `json:"tools,omitempty"`
+	Handoff *showHandoff `json:"handoff,omitempty"`
+	Context *showContext `json:"context"`
 }
 
 type showCmd struct {
@@ -51,18 +51,18 @@ type showCmd struct {
 }
 
 type showSvc struct {
-	Name      string         `json:"name"`
-	Cmd       string         `json:"cmd"`
-	Cwd       string         `json:"cwd"`
+	Name      string            `json:"name"`
+	Cmd       string            `json:"cmd"`
+	Cwd       string            `json:"cwd"`
 	Env       map[string]string `json:"env"`
-	Readiness showReadiness  `json:"readiness"`
-	Stop      showStop       `json:"stop"`
+	Readiness showReadiness     `json:"readiness"`
+	Stop      showStop          `json:"stop"`
 }
 
 type showReadiness struct {
-	Port *int         `json:"port,omitempty"`
-	HTTP *showHTTP    `json:"http,omitempty"`
-	Log  *showLog     `json:"log,omitempty"`
+	Port *int      `json:"port,omitempty"`
+	HTTP *showHTTP `json:"http,omitempty"`
+	Log  *showLog  `json:"log,omitempty"`
 }
 
 type showHTTP struct {
@@ -713,9 +713,22 @@ type showTaskData struct {
 	// Digest is the additive compact task-scoped digest (S1.1 of
 	// faust-compact-digest): routed section names, the declared command route,
 	// the declared boundaries and the capability/grant status in a few hundred
-	// tokens. It rides last, so every pre-existing key keeps its position,
-	// name and type (additive-only JSON).
+	// tokens. It rides before the intent-precision keys, so every pre-existing
+	// key keeps its position, name and type (additive-only JSON).
 	Digest *showTaskDigest `json:"digest,omitempty"`
+	// RoutesDeclared and MatchedTriggers are the additive intent-precision
+	// surface (SPEC §4.3, faust-intent-precision S1/S2): routes_declared is
+	// the integer count of declared context.tasks routes (0 when the manifest
+	// declares none), and matched_triggers carries exactly the literal trigger
+	// strings of the winning route that matched the task, in declaration order
+	// ([] on route: none). They ride before contract_generation, so every
+	// pre-existing key — including contract_generation's documented last
+	// position — keeps its position, name, type and meaning (additive-only
+	// JSON). The triggers are observed inside the existing selection pass
+	// (manifest.SelectTaskRouteWithMatches) — one matching rule, one winner —
+	// never a second matching rule, and they report the match, never re-route.
+	RoutesDeclared  int      `json:"routes_declared"`
+	MatchedTriggers []string `json:"matched_triggers"`
 	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
 	// deterministic identifier of the contract generation this binary serves,
 	// the same value `schema --json` carries in its data, riding as the last
@@ -755,10 +768,10 @@ func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.
 	slice := buildTaskSlice(m, filepath.Dir(res.ManifestPath), f.Task)
 	if f.JSON {
 		writeJSON(stdout, Envelope{
-			Schema:  "faust/v1",
-			Command: "show",
-			OK:      true,
-			Data:    slice,
+			Schema:   "faust/v1",
+			Command:  "show",
+			OK:       true,
+			Data:     slice,
 			Warnings: nonNil(res.Warnings),
 			Error:    nil,
 			Meta:     Meta{ExitCode: 0},
@@ -788,8 +801,13 @@ func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.
 // repoRoot). One implementation, both commands — plan never restates it.
 func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 	var route *manifest.ContextTask
+	var matched []string
+	routesDeclared := 0
 	if m.Context != nil {
-		route = manifest.SelectTaskRoute(m.Context.Tasks, task)
+		routesDeclared = len(m.Context.Tasks)
+		// One selection pass: the winner and its matched literal triggers are
+		// observed together (faust-intent-precision S2.2), never re-matched.
+		route, matched = manifest.SelectTaskRouteWithMatches(m.Context.Tasks, task)
 	}
 	routeID := "none"
 	sections := []string{}
@@ -826,7 +844,19 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 		ContractGeneration: schema.ContractGeneration(),
 		Content:            content,
 		Digest:             buildTaskDigest(m, repoRoot, routeID, sections),
+		RoutesDeclared:     routesDeclared,
+		MatchedTriggers:    nonNilStrings(matched),
 	}
+}
+
+// nonNilStrings returns items as an empty (never nil) slice, so an additive
+// JSON array key serializes as [] and never null (faust-intent-precision
+// S2.1: matched_triggers is [] on route: none).
+func nonNilStrings(items []string) []string {
+	if items == nil {
+		return []string{}
+	}
+	return items
 }
 
 // buildTaskDigest builds the compact task-scoped digest (S1.1): the routed

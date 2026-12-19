@@ -120,7 +120,7 @@ func capabilityHow(typ, name string) (string, bool) {
 // is the grant.
 func planNext(cap planCapability) NextEntry {
 	return NextEntry{
-		By:     "user",
+		By:      "user",
 		Command: nil,
 		Description: fmt.Sprintf(
 			"capability %s is %s: only the machine's owner grants capabilities; the agent asks with faust grant --propose %s and the owner decides",
@@ -172,26 +172,37 @@ type planData struct {
 	// the same context.docs paths and context.links show --json serves under
 	// data.context, empty arrays when the manifest declares none, never null.
 	// Faust assumes no path name: the declared pointers are the repo's own.
-	ContextDocs        []string          `json:"context_docs"`
-	ContextLinks       []showLink        `json:"context_links"`
+	ContextDocs  []string   `json:"context_docs"`
+	ContextLinks []showLink `json:"context_links"`
 	// ManifestVersion is the integer version: the manifest declares (S1).
-	ManifestVersion    int               `json:"manifest_version"`
-	Tooling            planTooling       `json:"tooling"`
+	ManifestVersion int         `json:"manifest_version"`
+	Tooling         planTooling `json:"tooling"`
 	// Orientation is the additive machine-facts envelope (faust-orientation
 	// S1): the prompt an agent runs before acting, the fixed exit-code
 	// vocabulary, the limiting invariants, and a fingerprint binding these
 	// facts to the manifest and grants state they were computed from. It is
 	// the last member of data, so every pre-existing key keeps its position,
 	// name, type and meaning (additive-only JSON).
-	Orientation        planOrientation   `json:"orientation"`
+	Orientation planOrientation `json:"orientation"`
 	// TaskSlice is the additive task-routed slice (S2 of
 	// faust-agent-accessibility): with `plan --task <s>`, data carries the
 	// same object `show --task --json` serves under this one new key, built
 	// by the same selector and slice builder (S2.2). It is a pointer with
 	// omitempty: without the flag the key is absent and the document stays
-	// byte-identical to before (additive-only JSON). It rides last, after
-	// Orientation, so no pre-existing key moves.
-	TaskSlice          *showTaskData     `json:"task_slice,omitempty"`
+	// byte-identical to before (additive-only JSON). It rides after
+	// Orientation, before the additive context_route_triggers, so no
+	// pre-existing key moves.
+	TaskSlice *showTaskData `json:"task_slice,omitempty"`
+	// ContextRouteTriggers is the additive intent-precision surface (SPEC
+	// §4.3, faust-intent-precision S3): the declared context.tasks routes
+	// mirrored as {id, triggers} objects in declaration order, empty array
+	// when the manifest declares none. It rides before contract_generation,
+	// so every pre-existing key — including contract_generation's documented
+	// last position — keeps its position, name, type and meaning
+	// (additive-only JSON); context_routes and orientation stay untouched.
+	// The array is a pure function of the manifest declaration —
+	// deterministic (invariant 5).
+	ContextRouteTriggers []planContextRouteTrigger `json:"context_route_triggers"`
 	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
 	// deterministic identifier of the contract generation this binary serves,
 	// the same value `schema --json` carries in its data. It is the last key
@@ -200,6 +211,13 @@ type planData struct {
 	// hand-maintained: the same binary on the same state emits the same
 	// bytes (invariant 5).
 	ContractGeneration string `json:"contract_generation"`
+}
+
+// planContextRouteTrigger mirrors one declared context.tasks route in the
+// plan: its id and its declared trigger strings, in declaration order.
+type planContextRouteTrigger struct {
+	ID       string   `json:"id"`
+	Triggers []string `json:"triggers"`
 }
 
 func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
@@ -227,15 +245,16 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 	}
 
 	data := planData{
-		ManifestPath:       res.ManifestPath,
-		GrantsPath:         grantsPath,
-		Capabilities:       []planCapability{},
-		Commands:           map[string]string{},
-		VerificationChecks: []string{},
-		ContextRoutes:      []string{},
-		ContextDocs:        []string{},
-		ContextLinks:       []showLink{},
-		ManifestVersion:    res.Manifest.Version,
+		ManifestPath:         res.ManifestPath,
+		GrantsPath:           grantsPath,
+		Capabilities:         []planCapability{},
+		Commands:             map[string]string{},
+		VerificationChecks:   []string{},
+		ContextRoutes:        []string{},
+		ContextRouteTriggers: []planContextRouteTrigger{},
+		ContextDocs:          []string{},
+		ContextLinks:         []showLink{},
+		ManifestVersion:      res.Manifest.Version,
 		Tooling: planTooling{
 			ToolsAllowed: []string{},
 			ToolsDenied:  []string{},
@@ -329,6 +348,13 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 	if m.Context != nil {
 		for _, task := range m.Context.Tasks {
 			data.ContextRoutes = append(data.ContextRoutes, task.ID)
+			// S3: the same declaration mirrored with its triggers, in
+			// declaration order — a copy, so the plan never aliases the
+			// manifest's own slices.
+			data.ContextRouteTriggers = append(data.ContextRouteTriggers, planContextRouteTrigger{
+				ID:       task.ID,
+				Triggers: append([]string{}, task.Triggers...),
+			})
 		}
 		// S1: the declared contract pointers travel as declared — repo-relative
 		// paths and {title, url} objects, in declaration order, exactly the
