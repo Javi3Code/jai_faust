@@ -1,0 +1,50 @@
+version: 1
+name: lab.provision
+short: provision
+purpose: >
+  A tiny module for the demo platform: the greeting formatter, plus the
+  provisioning declarations — the reviewer helper agent, its launch-time
+  prompt and the on-demand verification job.
+path: "."
+
+commands:
+  build:
+    cmd: go build ./greet/...
+    timeout_s: 120
+    require_tools: ["go"]
+  test:
+    cmd: go test -count=1 ./greet/...
+    stdin_mode: close
+    require_tools: ["go"]
+    timeout_s: 300
+
+tooling:
+  agents:
+    - name: reviewer
+      why: Reviews the repository's changes before they count as done.
+      when: always
+      cmd: sh tools/review-helper.sh
+      cwd: "."
+
+prompts:
+  - id: reviewer-context
+    triggers: ["provision", "reviewer", "verify"]
+    when: task_match
+    text: >
+      The reviewer helper is declared in this repository's contract. Provision
+      it with the declared launch, then run the declared verification step and
+      report what both returned.
+
+jobs:
+  - id: verify
+    cmd: go test -count=1 ./greet/...
+    cwd: "."
+    when: always
+
+boundaries:
+  deny_paths:
+    - "ops/prod/**"
+    - "secret/**"
+  deny_commands:
+    - "git push --force"
+    - "rm -rf"

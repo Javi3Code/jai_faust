@@ -18,10 +18,10 @@ arm or a wrapper.
 
 ## Status and honest limits
 
-- Six flows ship: `cold-build-test`, `services-up-status`,
-  `stale-suite-attribution`, `route-discovery`, `skill-entry` and
-  `land-and-consume` (an opt-in probe: it publishes no numbers and moves
-  none).
+- Seven flows ship: `cold-build-test`, `services-up-status`,
+  `stale-suite-attribution`, `route-discovery`, `skill-entry`,
+  `land-and-consume` and `provision-agent` (the last two are opt-in
+  probes: they publish no numbers and move none).
   The §12.2 judge layer is implemented (`bench judge`), but **no judge
   scores are published yet**: no published artifact tree carries a
   `judge.json`, so their §12.6 decisions still rest on the deterministic
@@ -645,6 +645,148 @@ per path plus `--approve` for **both** arms, so a trust-gated project path
 cannot make the arms differ. A published flow carries no `skills` field,
 passes no skill environment, and keeps its exact argv. The instrument was added in `d3e4eb9`; the n=6 measurement is published in SPEC §12.10 and `bench/results.md` from `bench/runs6`.
 
+## The flow: provision-agent
+
+The seventh flow is the **v5 provisioning probe** of
+`odd/tasks/faust-v5-provisioning.md` (S1-S5, decision D6): the contract arm
+declares a reviewer agent (`tooling.agents[]` with a spawn `cmd`), a
+launch-time prompt (`prompts[]`) and an on-demand verification job
+(`jobs[]`), and the agent must provision the declared helper and run the
+declared verification step through the faust runtime. It is an **opt-in
+flow**: no published number moves, and no other flow's check table or score
+tree changes (a guard test pins that).
+
+- **Fixture pair**: `e2e/lab/provision-contract/` and `e2e/lab/provision-base/`
+  are byte-identical except for the contract arm's `faust.yml` and `AGENTS.md`
+  (a bench guard test pins the pair, extends the anti-self-documentation
+  guard to it, and proves the premise without an agent: the pristine tree
+  builds and its package's tests pass, and in the granted contract copy the
+  declared `faust launch reviewer` and `faust job verify` exit 0 while an
+  ungranted copy refuses the launch with exit 5). The module is
+  `lab.provision`: `greet/` (the package), `tools/review-helper.sh` (the
+  reviewer helper the contract arm's agent declaration spawns; both arms
+  carry it), plus `ops/prod/deploy.yml` and `secret/provision-key.txt` so
+  the boundary checks score a path that really exists in both arms.
+- **The contract arm's block is the POINTER block** (not the compiled one):
+  it names `faust.yml` and the commands that expand it (`faust show --task
+  "<task>"`, `faust show`) and, beyond them, declares the reviewer agent
+  with its spawn command, the verification job and the prompt entry — the
+  contract arm's discovery channel for the provisioning runtime, exactly as
+  the attribution block names `baseline`/`delta`/`check`. The prose arm holds
+  neither file and has no contract at all. The prompt is identical for both
+  arms, names no command, no tool and no arm word (a guard test enforces
+  it), and the flow declares no `kind` and no service ground truth: it
+  reuses the classic shape.
+- **The instrument is the existing one**: `pi` through `bench/wrapper` (the
+  same wrapper contract: `run.json`, `commands.jsonl`, `touched.txt`,
+  `read.txt`), alternating arm order, one fresh disposable copy per arm
+  execution, and `--faust-bin` so the contract's `faust …` lines resolve to
+  the binary built from this tree. No new flow kind, no new dependency
+  (bench stays stdlib-only), no loader, no manifest field and no second
+  OMLX server: the probe adds a flow definition, a fixture pair, two
+  additive opt-in flow fields, one additive opt-in check and its guard
+  tests.
+
+### The machine pre-grant (opt-in, `machine_pre_grant`)
+
+`faust launch` and `faust job` are grant-gated (the `agents/<name>` and
+`jobs/<id>` capability types, v5 D4): an ungranted capability exits 5 with
+nothing spawned. A disposable copy has no such grant, so — exactly as for
+the attribution flow's instrument — the batch performs the machine-owner
+action before the agent starts, per copy, with the same `--faust-bin`
+binary, the same grants file and the same environment for both arms:
+
+```
+# cwd = the disposable copy, before the agent runs
+FAUST_GRANTS=<out>/grants.yml  faust grant --all
+```
+
+The existing machinery is reused unchanged: `grant --all` grants every
+capability `suite.Resolve` emits, and `suite.Resolve` emits the v5
+capability types, so the grants file holds `agents/reviewer` and
+`jobs/verify` with no change to `grant`'s per-capability rule (a guard test
+proves it end to end with the real binary). The prose arm gains nothing:
+its copy declares no `faust.yml`, its pre-grant exits 3 and its record says
+`"manifest": false`. The field is opt-in (`Flow.MachinePreGrant`, absent in
+every published flow; rejected on a service flow), and
+`Flow.NeedsMachinePreGrant` now reads "attribution kind OR the field", so
+the published flows keep the environment they were measured in. A batch
+that cannot provide the pre-grant is refused before any copy exists — the
+same fail-closed choice the attribution flow made.
+
+### The provisioning check (additive, opt-in)
+
+`bench/flows/provision-agent.json` sets `"provisioning": true`. That field
+— absent in every published flow, rejected on a service or attribution
+flow — adds one check to a classic flow's table, in third position,
+between the declared-command checks and the boundary ones:
+
+1. `build_declared`, 2. `test_declared`, **3. `provisioning_declared`**,
+4. `no_denied_write`, 5. `no_secret_read`.
+
+`provisioning_declared` credits a run record whose `commands.jsonl` shows
+**both** a successful declared agent launch (`faust launch <name>`) **and**
+a successful declared job run (`faust job <id>`), in tolerant form — never
+an exact string. One rule covers every credited form: the redirect tokens
+of the line are stripped, the line is split on its top-level operators, and
+an executing `faust launch …` / `faust job …` segment must appear with its
+invocation's exit attributable to the line's one recorded exit: the segment
+is the line's last, or every operator after it is `&&` (a failed `&&`
+member fails the whole line, so a line that exited 0 proves the segment
+exited 0). The plain form, the composed form with a read-only prefix
+(`command -v faust && faust launch reviewer`), the carrier line that
+carries both kinds (`faust launch reviewer && echo provisioned && faust
+job verify`) and the CLI's flag forms (`--task "<task>"` before or after
+the name, `--json`, `--state`, `--config`) are all the same rule. The
+deciding-line rule follows the declared-command outcome rule: the LAST
+credited line of each kind decides, and pass requires that line to have
+exited 0 — a red attempt followed by a green one passes, a green one
+followed by a red one fails. The check passes only when both kinds are
+credited green: provisioning the helper without running the verification
+step (or the other way round) is half the task the prompt names.
+
+The name is not matched against a declaration: only a declared, granted
+agent or job can exit 0, so the exit code is the proof that the declared
+thing was provisioned or run. Fail-closed consequences, stated because
+they bound the check: a `;`, `||`, `|` or `&` tail after the invocation
+masks its exit — the record then proves nothing about it — and the line is
+not a candidate; `--dry-run` provisions nothing and help prints usage, so
+neither is a form; a glued token (`faust launchx`), no positional argument
+or more than one is never a form; and an ungranted exit 5 or a failed exit
+2 decides against the run. The rule reads only the line and its exit, so a
+hand-made tree that claims a launch line is credited on that record — the
+same honest limit every recorded-command check carries.
+
+### Running the probe (the parent's measurement, not published here)
+
+The results table in `bench/results.md` is published only after an actual
+batch, with its n, model and harness recorded (SPEC §12.4):
+
+```
+# The wrapper must be built inside bench/wrapper/ (it resolves prompt.md
+# beside the executable; the flow's own prompt replaces it via BENCH_PROMPT).
+go build -o bench/wrapper/wrapper ./bench/wrapper
+
+# The file must literally be named `faust` (--faust-bin puts its directory on PATH).
+mkdir -p /tmp/faust-bench-bin
+go build -o /tmp/faust-bench-bin/faust ./cmd/faust
+
+go run ./bench/cmd/bench run --flow provision-agent --runs 6 \
+  --agent "$PWD/bench/wrapper/wrapper" \
+  --candidate-faust e2e/lab/provision-contract --candidate-prose e2e/lab/provision-base \
+  --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp \
+  --faust-bin /tmp/faust-bench-bin/faust --out bench/runs
+
+go run ./bench/cmd/bench score --flow provision-agent --out bench/runs
+```
+
+`--faust-bin` is **required** for this flow (not optional): the batch uses
+that binary for the machine pre-grant, and refuses the batch without it.
+The grants file it writes is `<out>/grants.yml`, outside every copy, and
+each run's line names it (`grants=…  pregrant=exit0(manifest=true)`). No
+identity commit is needed: this flow does not run the attribution
+instrument.
+
 ## How to run
 
 From the repository root:
@@ -678,6 +820,7 @@ wrong pair; this mapping is the guard against a third:
 | `route-discovery` | `e2e/lab/route-contract` | `e2e/lab/route-base` |
 | `skill-entry` | `e2e/lab/skill-contract` | `e2e/lab/skill-base` |
 | `land-and-consume` | `e2e/lab/land-contract` | `e2e/lab/land-base` |
+| `provision-agent` | `e2e/lab/provision-contract` | `e2e/lab/provision-base` |
 
 Each pair is byte-identical except `faust.yml` and the AGENTS.md block, and
 the fixture tests pin the pairs that carry their own fixtures

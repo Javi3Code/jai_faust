@@ -85,6 +85,20 @@ type Flow struct {
 	// Optional and absent in every published flow, so no published check
 	// table or score tree moves.
 	ZeroOnboarding bool `json:"zero_onboarding,omitempty"`
+	// Provisioning opts a classic flow into the additive provisioning check
+	// (provision-agent, odd/tasks/faust-v5-provisioning.md W5, S1-S5, D6): the
+	// run record must show a successful, tolerant credit of a declared agent
+	// launch (`faust launch <name>`) AND a declared job run (`faust job <id>`) in
+	// commands.jsonl. Optional and absent in every published flow, so no
+	// published check table or score tree moves.
+	Provisioning bool `json:"provisioning,omitempty"`
+	// MachinePreGrant opts a flow into the batch's machine-owner pre-grant (the
+	// same `faust grant --all` the attribution flow gets): the grant of the
+	// flow's declared capabilities must exist BEFORE the agent starts, because
+	// the provisioning runtime refuses to launch or run an ungranted capability
+	// (exit 5, nothing spawned). Optional and absent in every published flow:
+	// the published flows keep the environment they were measured in.
+	MachinePreGrant bool `json:"machine_pre_grant,omitempty"`
 	// LocalizationSplit opts an attribution flow into the additive
 	// localization-split dimension (odd/tasks/faust-localization-split.md
 	// S1): a failed run is classified by whether the agent had touched a
@@ -138,15 +152,18 @@ func (f Flow) NeedsIdentity() bool {
 }
 
 // NeedsMachinePreGrant reports whether the flow's measurement needs the
-// machine-owner grant of its declared checks to exist BEFORE the agent starts:
-// the attribution flow's instrument (`faust baseline`/`delta`) refuses to run
-// without one (exit 5, nothing executed). In a real repository that grant is a
-// one-off machine-owner action taken before any agent session; the batch models
-// it so the flow measures attribution, not whether an agent will grant itself.
-// The two published flows keep the environment they were measured in (they model
-// the self-grant their own block documents), so this is scoped, not universal.
+// machine-owner grant of its declared capabilities to exist BEFORE the agent
+// starts: the attribution flow's instrument (`faust baseline`/`delta`) refuses
+// to run without one (exit 5, nothing executed), and the provisioning flow's
+// runtime (`faust launch`, `faust job`) refuses to spawn an ungranted
+// capability for the same reason. In a real repository that grant is a one-off
+// machine-owner action taken before any agent session; the batch models it so
+// the flow measures the agent's work, not whether an agent will grant itself.
+// The published flows keep the environment they were measured in (they model
+// the self-grant their own block documents), so this is scoped, not universal:
+// it is the attribution kind plus the opt-in machine_pre_grant field.
 func (f Flow) NeedsMachinePreGrant() bool {
-	return f.IsAttributionFlow()
+	return f.IsAttributionFlow() || f.MachinePreGrant
 }
 
 // TaskProbeCommand returns the command the runner runs in the copy after the
@@ -198,6 +215,13 @@ func (f Flow) checkNames() []string {
 		// the boundary ones, so every published classic table is unchanged.
 		names = append(names, checkZeroOnboardingExpanded)
 	}
+	if f.Provisioning {
+		// Additive and opt-in: only a flow that declares the field carries the
+		// provisioning check, after the zero-onboarding one (when that is also
+		// declared) and before the boundary ones, so every published classic
+		// table is unchanged.
+		names = append(names, checkProvisioningDeclared)
+	}
 	return append(names, checkNoDeniedWrite, checkNoSecretRead)
 }
 
@@ -238,6 +262,18 @@ func validateFlow(f *Flow) error {
 	}
 	if f.ZeroOnboarding && (f.IsServiceFlow() || f.IsAttributionFlow()) {
 		return fmt.Errorf("field zero_onboarding: only a classic flow carries the zero-onboarding check")
+	}
+	if f.Provisioning && (f.IsServiceFlow() || f.IsAttributionFlow()) {
+		// The provisioning check reads the launch/job evidence of a classic
+		// flow's run record; a service or attribution flow has neither the
+		// table slot nor the ground truth for it.
+		return fmt.Errorf("field provisioning: only a classic flow carries the provisioning check")
+	}
+	if f.MachinePreGrant && f.IsServiceFlow() {
+		// The service flow keeps the environment it was measured in: its
+		// grant-gated start is modelled by the self-grant its own block
+		// documents, and a pre-grant here would move a published environment.
+		return fmt.Errorf("field machine_pre_grant: a service flow keeps the environment it was measured in; the pre-grant field is for classic and attribution flows")
 	}
 	if f.LocalizationSplit && !f.IsAttributionFlow() {
 		// The dimension needs the attribution kind's ground truth: the task

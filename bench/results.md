@@ -1142,3 +1142,25 @@ Source: `go test ./bench -run TestLocalizationSplitRescoreExistingTrees
 for every published check is unchanged since the freeze at `1379556` and the
 dimension is additive and opt-in on top of it. The artifact trees are
 gitignored and disposable; this table is the committed record.
+## Flow `provision-agent` (§12.13) — PENDING, no numbers yet
+
+Seventh flow, the v5 provisioning probe of `odd/tasks/faust-v5-provisioning.md`
+(S1-S5, decision D6). Opt-in classic flow: one additive check,
+`provisioning_declared`, plus the opt-in machine pre-grant of the declared
+capabilities (`grant --all` covers the `agents/<name>` and `jobs/<id>`
+capability types). Fixtures `e2e/lab/provision-contract` (faust) and
+`e2e/lab/provision-base` (prose) are byte-identical except `faust.yml` and
+`AGENTS.md`. **No batch has run yet: this section is a placeholder and
+carries no measured number.**
+
+- Model: pending — record the model id from every `run.json` of both arms
+  before publishing.
+- Harness: pending — record the harness identity from every `run.json`.
+- n: pending — planned n=6 per arm, alternating run order.
+- Batch output: pending — gitignored and disposable (e.g.
+  `bench/runs-provision-n6`); the tables below are the committed record.
+
+No numbers are invented here. Publish only after an actual batch, with its
+model, harness and n recorded (SPEC §12.4), and only from trees the scorer
+read back — a run that failed the wrapper contract is a failure, not a
+default value.
