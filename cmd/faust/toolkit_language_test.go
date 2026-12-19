@@ -14,6 +14,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -311,5 +312,51 @@ func TestToolkitMutualExclusionsAndOwnership(t *testing.T) {
 		if r.stderr == "" {
 			t.Fatalf("%v stderr must carry the refusal", args)
 		}
+	}
+}
+
+// TestToolkitCorruptedGrantsFailClosed pins the S1.2 fail-closed rule on a
+// grants file the read cannot trust: a corrupted grants file (present at the
+// store's 0600 mode but unparsable) leaves the store empty, so every
+// capability reports not_granted — never granted, never expired — while the
+// read itself stays exit 0 and stdout stays exactly the one block. The
+// independent verifier confirmed the behaviour; this test pins it.
+func TestToolkitCorruptedGrantsFailClosed(t *testing.T) {
+	bin := faustBin(t)
+	repo := toolkitRichRepo(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	// A corrupted grants file: mode 0600 (the store's hard requirement, so
+	// the mode check passes) but unparsable YAML, so the load fails and the
+	// store stays empty.
+	if err := os.WriteFile(grants, []byte("this is not a grants file: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "show", "--toolkit")
+	if r.exit != 0 {
+		t.Fatalf("show --toolkit exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if strings.Contains(r.stdout, "grant=granted") {
+		t.Fatalf("a corrupted grants file must fail closed, but stdout carries grant=granted:\n%s", r.stdout)
+	}
+	if strings.Contains(r.stdout, "grant=expired") {
+		t.Fatalf("a corrupted grants file must fail closed, but stdout carries grant=expired:\n%s", r.stdout)
+	}
+	// Every capability reports not_granted: the full block, identical to the
+	// never-granted rendering.
+	want := "toolkit: v1\n" +
+		"tool rg cost=cheap when=locating code why=search the tree\n" +
+		"tool docker cost=expensive when=- why=-\n" +
+		"denied rm -rf\n" +
+		"mcp pg transport=stdio tools=1 grant=not_granted\n" +
+		"skill skills/demo/SKILL.md grant=not_granted\n" +
+		"subagent reviewer grant=not_granted\n" +
+		"perm allow=1 deny=1\n" +
+		"model hint=local-only\n" +
+		"report changed_files\n" +
+		"report proof\n"
+	if r.stdout != want {
+		t.Fatalf("show --toolkit stdout =\n%s\nwant =\n%s", r.stdout, want)
 	}
 }
