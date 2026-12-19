@@ -38,6 +38,12 @@ type showData struct {
 	Tools   *showTools   `json:"tools,omitempty"`
 	Handoff *showHandoff `json:"handoff,omitempty"`
 	Context *showContext `json:"context"`
+	// Prompts and Jobs are the additive v5 provisioning sections (W3, R3):
+	// the prompts[] and jobs[] declarations as declarative knowledge — never
+	// executed, never resolved — omitted when the manifest declares neither,
+	// so an undeclared manifest's envelope is byte-identical.
+	Prompts []showPrompt `json:"prompts,omitempty"`
+	Jobs    []showJob    `json:"jobs,omitempty"`
 }
 
 type showCmd struct {
@@ -170,6 +176,29 @@ type showContext struct {
 type showLink struct {
 	Title string `json:"title"`
 	URL   string `json:"url"`
+}
+
+// showPrompt is the JSON face of one prompts[] entry (v5 provisioning, W3):
+// declarative knowledge. The injection surface is resolved at launch time
+// into the context of an agent faust itself launches (W4); faust never
+// writes another harness's configuration.
+type showPrompt struct {
+	ID       string   `json:"id"`
+	Triggers []string `json:"triggers"`
+	When     string   `json:"when"`
+	Text     string   `json:"text"`
+}
+
+// showJob is the JSON face of one jobs[] entry (v5 provisioning, W3): the
+// on-demand job declaration; each job is a jobs/<id> capability (W2). The
+// optional fields ride only when declared.
+type showJob struct {
+	ID        string            `json:"id"`
+	Cmd       string            `json:"cmd"`
+	Cwd       string            `json:"cwd,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	DependsOn []string          `json:"depends_on,omitempty"`
+	When      string            `json:"when,omitempty"`
 }
 
 func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
@@ -494,6 +523,15 @@ func buildShowData(res *validate.Result) showData {
 		}
 		d.Context.Docs = nonNil(ctx.Docs)
 	}
+	// v5 provisioning (W3, R3): the prompts[] and jobs[] declarations ride
+	// additively; the slices stay nil when the manifest declares neither, so
+	// the keys are omitted and an undeclared manifest's bytes do not move.
+	for _, p := range m.Prompts {
+		d.Prompts = append(d.Prompts, showPrompt{ID: p.ID, Triggers: nonNil(p.Triggers), When: p.When, Text: p.Text})
+	}
+	for _, j := range m.Jobs {
+		d.Jobs = append(d.Jobs, showJob{ID: j.ID, Cmd: j.Cmd, Cwd: j.Cwd, Env: j.Env, DependsOn: j.DependsOn, When: j.When})
+	}
 	return d
 }
 
@@ -638,16 +676,17 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 		}
 		// S1: the declarative agents render like the subagents, with their
 		// optional why/when documentation. Declarative knowledge only: never
-		// a grant, never an activation.
+		// a grant, never an activation. W3 (R3): every declared value is
+		// flattened by agentsLineSafe, so one declaration stays one line.
 		if len(t.Agents) > 0 {
 			toolingLines = append(toolingLines, "  agents:")
 			for _, a := range t.Agents {
-				toolingLines = append(toolingLines, fmt.Sprintf("    - name: %s", a.Name))
+				toolingLines = append(toolingLines, fmt.Sprintf("    - name: %s", agentsLineSafe(a.Name)))
 				if a.Why != "" {
-					toolingLines = append(toolingLines, fmt.Sprintf("      why: %s", a.Why))
+					toolingLines = append(toolingLines, fmt.Sprintf("      why: %s", agentsLineSafe(a.Why)))
 				}
 				if a.When != "" {
-					toolingLines = append(toolingLines, fmt.Sprintf("      when: %s", a.When))
+					toolingLines = append(toolingLines, fmt.Sprintf("      when: %s", agentsLineSafe(a.When)))
 				}
 			}
 		}
@@ -734,6 +773,22 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 			for _, d := range ctx.Docs {
 				fmt.Fprintf(w, "    - %s\n", d)
 			}
+		}
+	}
+	// v5 provisioning (W3, R3): the prompts[] and jobs[] declarations render
+	// as declarative knowledge — one line per entry, every declared value
+	// flattened by agentsLineSafe — after context, the manifest's own encode
+	// order. A manifest without them is byte-identical.
+	if len(m.Prompts) > 0 {
+		fmt.Fprintln(w, "\nprompts:")
+		for _, p := range m.Prompts {
+			fmt.Fprintf(w, "  %s\n", promptLine(p))
+		}
+	}
+	if len(m.Jobs) > 0 {
+		fmt.Fprintln(w, "\njobs:")
+		for _, j := range m.Jobs {
+			fmt.Fprintf(w, "  %s\n", jobLine(j))
 		}
 	}
 	if note != "" {
@@ -915,6 +970,15 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 		for _, line := range composeRuleLines(m, route.Rules) {
 			content += line + "\n"
 		}
+		// R5 (W3, v5 provisioning): compose the matching prompts[] text for
+		// the matched route — the prompts whose triggers match the task
+		// string, in declaration order, one flattened line each. Rendering
+		// only: no process spawn, no prompt to faust itself, no write into
+		// another harness's configuration; trigger and when resolution here
+		// is rendering, the launch-time assembly belongs to W4.
+		for _, line := range composePromptLines(m.Prompts, task) {
+			content += line + "\n"
+		}
 		// S2: the route's hints render after the composed rules and
 		// participate in the budget and truncation below like any other
 		// rendered text. They are text for the harness to read — never an
@@ -1038,6 +1102,80 @@ func nonNilStrings(items []string) []string {
 	return items
 }
 
+// promptLine renders one declared prompt as a single line: id, when,
+// triggers and text. Every declared value is flattened by agentsLineSafe, so
+// one entry stays one line and an embedded newline can never forge a
+// contract line (W3, R3).
+func promptLine(p manifest.Prompt) string {
+	return fmt.Sprintf("- %s (when: %s) triggers: %s: %s",
+		agentsLineSafe(p.ID), agentsLineSafe(p.When),
+		agentsLineSafe(strings.Join(p.Triggers, ", ")), agentsLineSafe(p.Text))
+}
+
+// jobLine renders one declared job as a single line: id, cmd, then the
+// optional cwd/env/depends_on/when in parentheses. Every declared value is
+// flattened by agentsLineSafe (W3, R3).
+func jobLine(j manifest.Job) string {
+	line := fmt.Sprintf("- %s: %s", agentsLineSafe(j.ID), agentsLineSafe(j.Cmd))
+	var extras []string
+	if j.Cwd != "" {
+		extras = append(extras, "cwd: "+agentsLineSafe(j.Cwd))
+	}
+	if len(j.Env) > 0 {
+		var envs []string
+		for _, k := range sortedKeys(j.Env) {
+			envs = append(envs, agentsLineSafe(k)+"="+agentsLineSafe(j.Env[k]))
+		}
+		extras = append(extras, "env: "+strings.Join(envs, ", "))
+	}
+	if len(j.DependsOn) > 0 {
+		var deps []string
+		for _, d := range j.DependsOn {
+			deps = append(deps, agentsLineSafe(d))
+		}
+		extras = append(extras, "depends_on: "+strings.Join(deps, ", "))
+	}
+	if j.When != "" {
+		extras = append(extras, "when: "+agentsLineSafe(j.When))
+	}
+	if len(extras) > 0 {
+		line += " (" + strings.Join(extras, ", ") + ")"
+	}
+	return line
+}
+
+// composePromptLines renders the v5 provisioning prompt composition of a
+// matched task route (W3, R5): for every declared prompt whose triggers
+// match the task string — the same lowercase-substring rule the
+// context.tasks triggers use — one line `prompt: <id> (when: <when>):
+// <text>` in declaration order, every declared value flattened by
+// agentsLineSafe so one entry stays one line. Rendering only: it composes
+// text for the reader, it never spawns a process, never prompts faust
+// itself and never writes another harness's configuration; the launch-time
+// assembly by when and triggers belongs to W4.
+func composePromptLines(prompts []manifest.Prompt, task string) []string {
+	if len(prompts) == 0 {
+		return nil
+	}
+	lower := strings.ToLower(task)
+	var out []string
+	for _, p := range prompts {
+		matched := false
+		for _, tr := range p.Triggers {
+			if strings.Contains(lower, strings.ToLower(tr)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		out = append(out, fmt.Sprintf("prompt: %s (when: %s): %s",
+			agentsLineSafe(p.ID), agentsLineSafe(p.When), agentsLineSafe(p.Text)))
+	}
+	return out
+}
+
 // buildTaskDigest builds the compact task-scoped digest (S1.1): the routed
 // section names, the declared command route (sorted keys), the declared
 // boundaries and the capability/grant status on this machine, measured with
@@ -1088,7 +1226,15 @@ func buildTaskDigest(m *manifest.Manifest, repoRoot, routeID string, sections []
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	fmt.Fprintf(&b, "capabilities: %s\n", joinOrNone(d.Capabilities))
+	// R4 (W3): the capabilities line flattens every capability id with
+	// agentsLineSafe, so a newline inside an agent or job name can never
+	// forge an additional contract line; the JSON face above keeps the
+	// verbatim ids (H1: the JSON faces are never flattened).
+	capLines := make([]string, 0, len(d.Capabilities))
+	for _, c := range d.Capabilities {
+		capLines = append(capLines, agentsLineSafe(c))
+	}
+	fmt.Fprintf(&b, "capabilities: %s\n", joinOrNone(capLines))
 	content := b.String()
 	if estimateTokens(content) > taskDigestBudget {
 		content = truncateToBudget(content, taskDigestBudget)
@@ -1465,6 +1611,39 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 		}
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant; without one `faust up` exits 5 (`capability_not_granted`).")
+	}
+	// v5 provisioning (W3, R3): the declared agents, prompts and jobs render
+	// as declarative knowledge — never a grant, never an activation — with
+	// their why documentation, one line per entry, every declared value
+	// flattened by agentsLineSafe. Each section renders only when declared: a
+	// manifest without them keeps the block it had before (byte-identical).
+	if t := m.Tooling; t != nil && len(t.Agents) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Agents:")
+		for _, a := range t.Agents {
+			line := fmt.Sprintf("- %s", agentsLineSafe(a.Name))
+			if a.Why != "" {
+				line += ": " + agentsLineSafe(a.Why)
+			}
+			if a.When != "" {
+				line += " when: " + agentsLineSafe(a.When)
+			}
+			fmt.Fprintln(w, line)
+		}
+	}
+	if len(m.Prompts) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Prompts:")
+		for _, p := range m.Prompts {
+			fmt.Fprintln(w, promptLine(p))
+		}
+	}
+	if len(m.Jobs) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Jobs:")
+		for _, j := range m.Jobs {
+			fmt.Fprintln(w, jobLine(j))
+		}
 	}
 	if m.Boundaries != nil && len(m.Boundaries.DenyPaths) > 0 {
 		fmt.Fprintln(w)
