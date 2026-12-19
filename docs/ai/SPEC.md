@@ -87,9 +87,16 @@ A feature that cannot be expressed in both renderings does not belong in the cor
 The repository is untrusted input. A `faust.yml` travels with `git clone`; it is
 written by whoever authored the branch. It may *state* that the project needs a
 certain MCP server with a certain command line, a skill, a subagent, and an
-allow-list of permissions. It may never *cause* any of those to become active.
-Activation is a separate artifact, owned by the machine, outside the repository,
-written only by an explicit human-run command.
+allow-list of permissions. The thesis sentence “It may never *cause* any of
+those to become active” is amended by the v5 provisioning revision, authorized
+by the human decision in `odd/tasks/faust-v5-provisioning.md` L3: faust may now
+*cause* exactly one class of those to become active — it may launch an agent it
+provisions (`launch`, 4.3) — but only under a machine-owned grant
+(`agents/<name>`, 5.1), with the same fingerprint, drift and expiry rules as
+every other capability. The repo still requests and the machine still grants:
+activation remains a separate artifact, owned by the machine, outside the
+repository, written only by an explicit human-run command. No other stated
+capability becomes active by declaration alone.
 
 ---
 
@@ -120,10 +127,12 @@ written only by an explicit human-run command.
 | `commands` | map | no | Build/test/lint/run drivers. Keys restricted to `build`, `test`, `lint`, `run`, plus `x-*`. Value: string (shorthand for `{cmd: <string>}`) or object (3.3). |
 | `services` | []object | no | Long-running processes the project depends on. See 3.3. |
 | `boundaries` | object | no | `deny_paths` (repo-relative globs), `deny_commands` (command-token prefixes), `deny_classes` (documented boundary class ids, T5) and `protected_paths` (protected/generated paths, T5). Each `deny_paths`/`deny_commands`/`protected_paths` entry is a bare string (the pattern) or an object `{pattern, why}`: `why` is optional pure documentation — rendered by `faust show` and carried in guard verdict reasons, never changing matching. Judged by `faust guard` (advisory; see below), including the `--stage pre-tool` lexical gate that judges both sides for one command line, and by `faust diff check`, which judges the working-tree diff against `deny_paths`, `deny_classes` and `protected_paths` plus lifecycle script keys (3.2). |
-| `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `permissions`, `model`. See 3.3. Each `tooling.mcp[]` entry may declare optional `tools` identity metadata (`{name, description?, input_schema?}`), hashed into per-tool digests inside the MCP capability fingerprint (S3). |
+| `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `agents`, `permissions`, `model`. See 3.3. Each `tooling.mcp[]` entry may declare optional `tools` identity metadata (`{name, description?, input_schema?}`), hashed into per-tool digests inside the MCP capability fingerprint (S3). |
 | `tools` | object | no | Declarative tools allowlist (T7): `allowed` ([]object `{name, why?, cost?, when?}`) and `denied` ([]string). Names the sanctioned tools for this repo so an agent does not guess from training data or carry a full tool manifest in its window. Never executed, never resolved to a binary path. See 3.3. |
 | `handoff` | object | no | Handoff obligations (T7): `must_report` ([]string over `changed_files`, `proof`, `assumptions`, `open_loops`) declaring what a work unit must report at its end. Rendered declaratively; see 3.3. |
 | `context` | object | no | `links` ([]object `{title, url}`) and `docs` ([]string, repo-relative paths) that an agent should read first, plus optional `tasks` route declarations (3.3) that `faust show --task` renders per task. |
+| `prompts` | []object | no | The v5 injection surface: optional prompt declarations `{id, triggers, when, text}` resolved at launch time into the context of an agent faust itself launches (3.3). Faust never writes another harness's configuration file. |
+| `jobs` | []object | no | The v5 job shape: optional on-demand job declarations `{id, cmd, cwd?, env?, depends_on?, when?}` with unique `id`, acyclic `depends_on` and no resident scheduler (3.3). Each job is a `jobs/<name>` capability (5.1). |
 | `setup` | object | no | Dependencies, environment expectations, and validation commands that `faust up` runs after services are ready only behind a grant of the resolved command set (`setup/validation`, 5.1; exit 5 without it, 3.3). A failing validation command exits 4 (`external_failure`); the declared commands are surfaced in the `up` envelope as `data.setup_commands`. |
 | `verification` | object | no | Lightweight state-check commands (3.3). Surfaced declaratively by `faust suite check` in `data.verification`; every read stays execution-free (invariant 9), and the only commands that execute them are `faust baseline` / `faust delta`, behind a grant of the resolved check set (5.1). |
 | `registry_signature` | string | no | Optional integrity attestation, `sha256:<64 lowercase hex>`, over the canonical form of this manifest (3.3). Verified fail-closed at parse time by every manifest reader. |
@@ -443,7 +452,7 @@ commands return status 0 without performing the requested action).
 | `mcp` | []object `{name, transport, command, args, url, env_allow, tools?}` | MCP servers this project wants. `transport`: `stdio` (requires `command`, optional `args`) or `http` (requires `url`). `env_allow` is an explicit list of variable names passed through; unlisted variables are not passed. Optional `tools` is the additive S3 declaration of tool identity metadata: objects `{name, description?, input_schema?}` with `name` required and unique within the server (`missing_field` / `mcp_tool_name_dup`, fail-closed at decode). Each declared tool gets the stable id `mcp/<server>/<tool>` and the canonical digest `sha256:` over the JSON object `{name, description, input_schema}` (absent and empty `input_schema` both normalize to `{}`); the canonical MCP capability fingerprint document always carries the sorted digest list `tools: [{id, digest}]` (empty when none are declared; the plan/check JSON display omits `tools[]` when zero tools are declared). It is committed metadata only: faust never contacts or launches the server to fetch tool identity, so runtime server-side tool drift is NOT detected (invariant 9). |
 | `skills` | []string | Repo-relative paths to skill documents. Must exist, must be regular files, must not resolve outside the repo. |
 | `subagents` | []object `{name, path, description}` | Repo-relative agent definitions. Same containment rules as `skills`. |
-| `agents` | []object `{name, why?, when?}` | Declarative agent declarations (S1 of faust-agent-contract-ergonomics): `name` required and unique within the section (`agent_name_dup`); `why`/`when` optional documentation. Declarative knowledge like `tools.allowed`: it never creates a grant, never activates an agent, never spawns a process and never writes another harness's configuration — `faust show` renders it (text, `--json`) and nothing more. |
+| `agents` | []object `{name, why?, when?}` | Declarative agent declarations (S1 of faust-agent-contract-ergonomics): `name` required and unique within the section (`agent_name_dup`); `why`/`when` optional documentation. The former claim “it never creates a grant, never activates an agent, never spawns a process” is amended by the v5 provisioning revision (authorized by the human decision in `odd/tasks/faust-v5-provisioning.md` L3): the declarations stay declarative knowledge rendered by `faust show` (text, `--json`), but a declared agent is now activatable through the new `agents/<name>` capability — `faust launch <name>` (4.3) spawns it only under a matching machine grant (5.1). Faust still never writes another harness's configuration. |
 | `permissions.allow` | []string | Declared tool/permission grants the project wants. |
 | `permissions.deny` | []string | Declared hard denies. A token in both lists is invalid config. |
 | `model.hint` | string | Free-form capability hint, e.g. `long-context`, `strong-code`. Advisory only. |
@@ -490,7 +499,7 @@ object `{id, triggers, sections, budget_tokens?}`:
 | `triggers` | []string | yes | — | Lowercase substrings matched against the task string (both sides lowercased at match time); at least one, none empty. |
 | `sections` | []string | yes | — | Contract sections the route renders, in order: `commands`, `commands.<key>` (a declared command key), `services`, `boundaries`, `tooling`, `tools`, `context`, `environment`. An unknown section is `unknown_section` (exit 2, fail-closed at decode). |
 | `budget_tokens` | integer | no | 2000 | Measured budget in approximate tokens; floor 100 (`invalid_budget_tokens` below it). |
-| `hints` | []string | no | `[]` | Optional task→hint routing (S2 of faust-agent-contract-ergonomics): text for the harness to read, rendered by `show --task` after the route's sections (one `hint: <text>` line per entry) and carried additively in its `--json` (`data.hints`) as only the hints actually emitted in the budgeted content — a hint cut by truncation does not ride. Never an injected prompt, never executed, never interactive. They participate in the route's `budget_tokens` and truncation like any other rendered text. |
+| `hints` | []string | no | `[]` | Optional task→hint routing (S2 of faust-agent-contract-ergonomics): text for the harness to read, rendered by `show --task` after the route's sections (one `hint: <text>` line per entry) and carried additively in its `--json` (`data.hints`) as only the hints actually emitted in the budgeted content — a hint cut by truncation does not ride. The former claim “Never an injected prompt, never executed, never interactive” is amended by the v5 provisioning revision (authorized by the human decision in `odd/tasks/faust-v5-provisioning.md` L3): hints stay text — rendered, read-only, never executed — and the injection surface is the separate `prompts[]` declaration (3.3), resolved only into the context of an agent faust itself launches. They participate in the route's `budget_tokens` and truncation like any other rendered text. |
 | `rules` | []string | no | `[]` | Optional rule composition (S3 of faust-agent-contract-ergonomics): each entry is an existing `deny_classes` id; `show --task` composes the matching declared `why` text of the boundary entries into the rendered slice (`rules.<id> <pattern>: <why>` lines, in declaration order). An id outside the documented set is `unknown_class` (exit 2, the existing validation error). Read-only: guard verdicts and the always-blocked tier are unchanged. |
 
 `show --task <s>` selects the route with the most trigger hits, ties broken by
@@ -530,6 +539,30 @@ documented default — the same content as plain `show`, clearly marked
 `route: none`, under the default budget — deterministically and
 non-interactively. A manifest without a `context.tasks` section behaves
 byte-identically everywhere, including plain `show`.
+
+**`prompts[]`** (v5 provisioning) — the injection surface. An optional top-level list of objects `{id, triggers, when, text}`:
+
+| Field | Type | Req | Default | Meaning |
+|---|---|---|---|---|
+| `id` | string | yes | — | Stable prompt id, unique within the section. |
+| `triggers` | []string | yes | — | Lowercase substrings matched against the task string, exactly like the `context.tasks` triggers (both sides lowercased at match time); at least one, none empty. |
+| `when` | enum | yes | — | `task_match` \| `check_failed` \| `always`. |
+| `text` | string | yes | — | The prompt text. Subject to the `${VAR}` whitelist (3.4) like every other manifest string. |
+
+Resolved into the context of an agent that faust itself launches (`faust launch`, 4.3): at launch time faust selects the declared prompts whose `when` and `triggers` match and assembles their `text` into the launched agent's context. Faust never writes another harness's configuration file — injection means assembling context for the process faust itself launches, nothing else. Decode-time violations (duplicate `id`, empty `triggers`, an unknown `when`) are `config_invalid` (exit 2), like every other manifest rule. A manifest without `prompts` behaves byte-identically everywhere.
+
+**`jobs[]`** (v5 provisioning) — the flexible, extensible job shape. An optional top-level list of objects `{id, cmd, cwd?, env?, depends_on?, when?}`:
+
+| Field | Type | Req | Default | Meaning |
+|---|---|---|---|---|
+| `id` | string | yes | — | Stable job id, unique within the section. |
+| `cmd` | string | yes | — | The job command: a single string run as `sh -lc <cmd>`, exactly like `commands.*.cmd` (3.3). |
+| `cwd` | string | no | `"."` | Repo-relative working directory. |
+| `env` | map[string]string | no | `{}` | Environment values, subject to the `${VAR}` whitelist (3.4). |
+| `depends_on` | []string | no | `[]` | Job ids this job depends on; the dependency graph must be acyclic. |
+| `when` | string | no | — | Optional free-form text naming the condition under which the job is relevant. |
+
+No resident scheduler: jobs run on demand, never on a timer and never as a background service. Each job is a capability (`jobs/<name>`, 5.1) and runs only under a matching grant. Decode-time violations (duplicate `id`, a `depends_on` naming an unknown job, a dependency cycle) are `config_invalid` (exit 2). A manifest without `jobs` behaves byte-identically everywhere.
 
 **`setup`** — dependencies, environment expectations, and deterministic
 validation commands.
@@ -957,6 +990,7 @@ progress bars, no color. An agent may `json.loads(stdout)` unconditionally.
 | `faust suite check` | read | `--json`, `--lock <path>`, `--require-grants` | Read-only; exit 2 on lock drift, 5 on a missing grant. Additive S3 surface: `data.capabilities[]` carries the same diff rows as `suite plan` (including per-tool `tools[]` digests when declared and `tool_changes[]`; the display omits `tools` when zero tools are declared, while the canonical fingerprint document always carries the list); a lock-drift violation message names the changed tool id (`tools[<tool id>]`); an exit-5 grant refusal names changed declared tool ids in `error.message`, `error.details.changed_tools[]` (or `error.details.ungranted[].changed_tools[]` for several missing capabilities) and the human ask `next[]`, matching grants by repository root so another repo's tool ids are never named. It never auto-grants, never widens a grant, never rewrites `grants.yml`, and never contacts or launches the MCP server. |
 | `faust suite lock` | write | `--update`, `--json`, `--dry-run` | Lockfile is sorted and timestamp-free: regenerating from unchanged inputs is byte-identical. |
 | `faust grant` | write (machine) | `--list`, `--add [--confirm]`, `--allow <cap> [--expires-in <dur>] [--from-proposal]`, `--revoke <cap>`, `--all`, `--propose <cap> [--requested-by <actor>] [--context <text>]`, `--pending`, `--granted-by <actor>`, `--json`, `--dry-run` | Granting an already-granted capability is a no-op; revoking an absent grant exits 3 with no write. `--propose` is the agent's ask: it writes a pending proposal in the state dir and grants nothing (5.5); `--pending` lists them (read); `--allow --from-proposal` is the owner's disposition: it consumes the proposal into `grants.yml`. `--expires-in` stamps `expires_at`; an expired grant exits 5 `grant_expired` at every consumption point (5.1, 5.5). A changed declared MCP tool digest changes the MCP capability fingerprint, so existing grants are stale by design and exit 5 until the owner re-grants; a refusal names the changed tool ids by id, never auto-grants and never widens a grant (S3). |
+| `faust launch <name>` | write (runtime) | `--json`, `--dry-run` | Reads the declared agent `tooling.agents[].name == <name>`, assembles its provisioning document — the declared tools allowlist, the resolved paths and the matching `prompts[]` text (3.3) — and spawns the agent process, gated by the `agents/<name>` capability grant (5.1): without a matching grant it exits 5 with nothing spawned, no pidfile and no command executed. A launch whose recorded pidfile and command fingerprint match the declaration is an idempotent no-op with exit 0, the `up` precedent (4.5). 2 for an invalid config (an invalid manifest or an agent name the manifest does not declare), 4 for a spawn failure. `--dry-run` renders the provisioning document with no spawn and no network call, exit 0. `--json` obeys the 4.2 envelope invariant: one document on stdout, `meta.exit_code` mirroring the exit code. |
 | `faust mcp` | read / serve | `--list`, `--serve`, `--json` | `--list` is read-only; `--serve` is a long-lived stdio server that writes nothing — no file, no state dir, no spawn — and re-reads the machine's grants file at every call; «serve mutates nothing» is a statement about writes, never about re-reading grants (no daemon, no watcher, no resident supervisor, no new process: invariant 11). When at least one `skills` capability is granted, the server declares the MCP Skills extension `io.modelcontextprotocol/skills`, serves `skills/list` (granted only: `uri` `skill://<repo-relative path>`, `name` from the document's YAML frontmatter with the path-derived name as fallback, additive `description` when the frontmatter carries one, malformed frontmatter an MCP error naming the skill, `size`, `sha256` = the capability's content digest) and `skills/get` (granted only; the content is read at get and verified against the granted digest — drift, revocation, expiry or an unknown `uri` is an MCP error naming the skill, withholding the content and reading nothing), and registers one MCP resource per granted skill (`skill://<repo-relative path>`, name, size, `text/markdown`; registration stats only, never reads) whose `resources/read` applies the same digest verification; with no granted skill no extension is declared, no skills method registered and no resource registered; `mcp/*` tool behaviour and every exit code are unchanged (see the skills paragraph below 4.3). **Live revocation (S4):** at the start of every tool call, `skills/list`, `skills/get` and `resources/read`, `--serve` re-stats `grants.yml` with a cheap mtime/size check and reloads it through the same fail-closed load path (mode `0600`, version `1`, RFC3339 `expires_at`) only when either changed — an unchanged file costs one `stat` and changes nothing. A grant revoked or expired by another process, a grants file that disappeared, or one that became unusable is refused on the next call naming the capability (`capability_not_granted`) or its expiry (`grant_expired`) as before, without restarting the server; no new exit code, no new dependency. **Honest limit:** no `notifications/tools/list_changed` (and no skills-list-changed) notification is emitted when the granted set changes. The pinned MCP SDK (`github.com/modelcontextprotocol/go-sdk v1.8.0`) exposes the tool-list-changed notification only through tool registration/removal (`Server.AddTool` / `Server.RemoveTools` -> `changeAndNotify(notificationToolListChanged, …)`, `mcp/server.go:362`, `:614`, `:747`; the notification constant is unexported at `mcp/protocol.go:2348`), has no API to emit it for a grant-state change, and has no skills-list-changed surface at all; removing a revoked tool to fire it would degrade the next call from the named-capability refusal to `method not found`, so the tool, the skills methods and the resource stay registered and refuse per call with the capability named. |
 
 Every command that reads has `--json`. Every command that writes accepts
@@ -1157,6 +1191,8 @@ run's exit code is documented in the table above. Two supporting rules:
   Same inputs → byte-identical output and exit 0; the second run changes no
   observable state, because there is none.
 
+- **`faust launch`** follows the `up` idempotency precedent: the spawned agent is tracked by pidfile plus command fingerprint, and a second launch whose recorded fingerprint matches the declaration is a no-op with exit 0 and spawns nothing. Changing the agent declaration changes the `agents/<name>` fingerprint, so the next launch is refused again (exit 5) until the human grants the new set — drift fails closed (5.3), exactly like `setup/validation`.
+
 The old tool violated both: it wrote the live file with `yq eval -i` and only
 validated a copy, so a failed validation still left the real file mutated.
 
@@ -1272,6 +1308,19 @@ commands never requires granting a service, an MCP server or a skill, and a
 clone that adds a byte to one command produces a different fingerprint and is
 refused until a human grants again (5.3).
 
+**The provisioning capabilities `agents/<name>` and `jobs/<name>` (v5).** The
+closed `capability_type` enum gains `agents` and `jobs`, with ids
+`agents/<name>` and `jobs/<name>` (3.2, 3.3). Their canonical capability
+documents are emitted only by `suite.Resolve` (6.1), like every other
+capability's. The input sets of all existing capability documents are
+unchanged, so existing grants do not go stale: no fingerprint input of `mcp`,
+`skills`, `subagents`, `permissions`, `model`, `checks` or `setup` moves with
+this revision. Drift stays fail-closed — a changed agent or job declaration
+changes its fingerprint and the old grant stops matching, exit 5 until the
+human re-grants (5.3) — and expiry stays a static consumption check with no
+daemon (5.1, 5.5). Authorized by the human decision in
+`odd/tasks/faust-v5-provisioning.md` L3 (decision D4).
+
 **Grant fields: expiry and provenance (additive, T8/S7).** A grant entry
 carries two optional fields on top of `granted_at`: `expires_at` (RFC 3339,
 UTC) and `granted_by` (a free string naming the human/actor that granted). An
@@ -1296,7 +1345,7 @@ faust's.
 
 **`faust grant --list --json`.** The `data.grants` array carries, per entry,
 these fields exactly: `short`, `repo_root`, `capability_type` (`mcp` | `skills` |
-`subagents` | `permissions` | `model` | `checks` | `setup`), `capability_name`, `fingerprint`
+`subagents` | `permissions` | `model` | `checks` | `setup` | `agents` | `jobs`), `capability_name`, `fingerprint`
 (`sha256:…`), `granted_at` (RFC 3339, UTC), `status` (`active` | `orphaned` |
 `stale` | `expired`), plus the additive `expires_at` (RFC 3339, present only
 when the grant carries one) and `granted_by` (present only when recorded).
@@ -1331,7 +1380,7 @@ The repo did not need a grant; it needed a `git clone`.
 
 - Reading, validating, listing, showing, scanning and planning never execute
   anything from the manifest.
-- `up`, `mcp --serve`, `baseline`/`delta` and any capability activation compare
+- `up`, `launch`, `mcp --serve`, `baseline`/`delta` and any capability activation compare
   the resolved fingerprint against `grants.yml`. No match: exit 5, nothing
   spawned or executed. `baseline`/`delta` gate the resolved check set, so a
   repository that declares checks and no other capability is not an exception.
@@ -1487,7 +1536,12 @@ layer stays testable without a filesystem graph. `internal/cli` and
 
 ### 6.2 Dependencies
 
-Exactly two direct dependencies:
+The ceiling was “Exactly two direct dependencies” (history, quoted as the claim
+this revision reverses). The v5 revision, authorized by the human decision in
+`odd/tasks/faust-v5-provisioning.md` L3 (decision D3), raises it to **at most
+three direct dependencies**: a third requires an explicit justification recorded
+in this SPEC, and none is added until a work unit justifies one. No third
+dependency is named here.
 
 1. `gopkg.in/yaml.v3` — decode/encode. Strict decoding via explicit
    `KnownFields(true)` and struct tags; both directions use the same structs so
@@ -1607,6 +1661,18 @@ Acceptance criteria:
    no others; a tool call for an ungranted capability returns an MCP error rather
    than spawning it.
 
+### v5 — Provisioning
+
+Scope: `launch`, the `prompts[]` and `jobs[]` declarations, the `agents/<name>` and `jobs/<name>` capabilities. Stage order remains v1→v5: v5 consumes the resolver of v3 and the grant boundary of v4, and ships nothing before them.
+
+Acceptance criteria:
+
+1. `launch` on a declared agent with no matching `agents/<name>` grant exits 5 and creates no child process, no pidfile and no command executed.
+2. A second `launch` whose recorded pidfile and command fingerprint match the declaration is a no-op with exit 0 and spawns nothing (the `up` precedent, 4.5).
+3. `prompts[]` declarations are resolved at launch time into the launched agent's context by `when` and `triggers`; faust writes no other harness's configuration file (3.3).
+4. `jobs[]` resolve as capabilities with acyclic `depends_on`; jobs run on demand and no resident scheduler exists (3.3).
+5. The section 12 measurement flow for the provisioning capability is run before shipping, per the 12.6 decision rule (decision D6 of `odd/tasks/faust-v5-provisioning.md`).
+
 ---
 
 ## 8. Migration from the old tool
@@ -1646,18 +1712,31 @@ failure mode, is in `MIGRATION.md`.
 
 - **No daemon.** No background service, no socket, no watcher, no scheduler.
   `up` spawns detached children addressed by pidfile; nothing must stay resident.
+  The v5 `launch` command (4.3) follows the same shape — it spawns one detached
+  agent child addressed by pidfile plus command fingerprint — and `jobs[]` run
+  on demand, never as a resident scheduler (3.3).
 - **No skill marketplace.** `faust.yml` may point at skills that exist in the repo.
   `faust` does not fetch, publish, index, rate or vendor third-party skills.
-- **No agent orchestrator.** `faust` never starts an agent, never picks a model,
-  never routes a task, never manages a session. It describes capabilities and
-  enforces boundaries; the harness decides.
+- **No agent orchestrator.** The former claim “`faust` never starts an agent” is
+  amended by the v5 provisioning revision (authorized by the human decision in
+  `odd/tasks/faust-v5-provisioning.md` L3): faust may launch an agent it
+  provisions under a machine-owned grant (`launch`, 4.3, `agents/<name>`, 5.1).
+  It still never picks a model, never routes a task autonomously and never
+  manages a session — a launch is a grant-gated spawn of one declared agent, not
+  orchestration. It describes capabilities and enforces boundaries; the harness
+  decides.
 - **No reimplementation of `¡cleandw`, `¡zZmv`, `¡batch_zZmv`, `¡open`** or the
   git utilities. They were personal shell conveniences; three of them could
   destroy files or configuration, and nothing in the workspace contract needs
   them.
 - **No `envsubst`.** No general environment expansion, ever (3.4).
 - **No interactive prompts in the core.** No TUI, no `fzf`, no clipboard access.
-  Prompts, if they exist at all, are an optional wrapper around `--json`.
+  Prompts exist only as configuration-driven `prompts[]` declarations (3.3),
+  resolved at launch time into the context of an agent faust itself launches;
+  faust never prompts interactively and never waits for an answer. The former
+  “Prompts, if they exist at all, are an optional wrapper around `--json`” is
+  amended accordingly: the wrapper shape stays optional, and the declarations
+  are data faust assembles, never a dialogue faust conducts.
 - **No central authored state.** The index is disposable; `faust.yml` in each repo
   is the only source of truth.
 - **No manifest execution during validation.** `validate`, `ls`, `show`, `scan`,
@@ -1780,7 +1859,13 @@ boundary classes) — it cannot see secrets kept outside the tree, does not read
 file contents, and proposes nothing for `deny_commands`; it never contacts or
 launches the manifest's services or commands (invariant 9).
 - Environment/toolchain provisioning — rejected: faust declares,
-  devcontainer/mise/Nix provision.
+  devcontainer/mise/Nix provision. **Reopened by explicit human decision**
+  (`odd/tasks/faust-v5-provisioning.md` L3): the v5 provisioning stage lets
+  faust provision the agents it launches — tools, paths and prompt context
+  assembled for the process faust itself launches under a machine-owned grant
+  (4.3, 5.1). The new boundary: faust provisions the agents it launches; it
+  does not install into another harness's configuration file. devcontainer,
+  mise and Nix still provision the environment and toolchain itself.
 - Generated prose docs — rejected: rot evidence (arXiv 2606.09090 — 23% of
   repos have stale AI-config references).
 
@@ -1816,7 +1901,7 @@ exists as `bench judge` and has now been run over flows #4 and #5 (12.11):
 `bench/runs6`, with the model and harness named there. The published 12.6
 decisions still rest on the deterministic leg plus cost, because the judge
 added no contributing pair. Nothing here is shipped behavior of the `faust`
-binary, and it adds no stage to the v1-v4 order: it is measurement of the
+binary, and it adds no stage to the v1-v5 order: it is measurement of the
 tool, not a feature of it. The flow #5 skill opt-in is runner-side only; it is
 not a shipped `faust` entry surface.
 
@@ -2098,6 +2183,8 @@ The judge leg (12.11) changed neither count: it wrote `judge.json` on all 12
 trees of each flow and left both decisions at 1/6 contributing on the cost leg
 alone. A better judge reading cannot buy back a deterministic regression, and
 none was better on all three judge numbers with a strict improvement here.
+
+**v5 measurement requirement (decision D6).** Per the decision rule above, the v5 provisioning capability needs a section 12 measurement flow before it ships: at least one flow must show the faust arm no worse on every deterministic check and better on cost or judge scores than the prose baseline, or the capability's rationale becomes a SPEC revision or the capability is removed. The flow is planned as W5 of `odd/tasks/faust-v5-provisioning.md`, after W4 (decision D6 of that task document).
 
 ### 12.7 Flow #3: stale-suite-attribution — the attribution the contract did not buy
 
