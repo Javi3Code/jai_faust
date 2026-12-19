@@ -1327,6 +1327,25 @@ human re-grants (5.3) — and expiry stays a static consumption check with no
 daemon (5.1, 5.5). Authorized by the human decision in
 `odd/tasks/faust-v5-provisioning.md` L3 (decision D4).
 
+**The canonical provisioning documents (v5, decision D4).** The
+`agents/<name>` document carries only declared forms, in canonical JSON order:
+`{type: "agents", name, why, when, tools, paths, prompts}`, where `tools` is
+the sorted list of the declared `tools.allowed` names, `paths` is the declared
+`context.docs` repo-relative paths in declaration order — the only agent-facing
+declared path list, so `tooling.skills[]` and `tooling.subagents[].path`, each
+already a capability of its own, are not double-fingerprinted — and `prompts`
+is the `{id, text}` of every declared prompt in declaration order (at W2 prompt
+matching is “all declared prompts”; trigger and `when` resolution belong to
+`launch`, 4.3). `why` and `when` are empty strings when the agent declares
+none, and `tools`, `paths` and `prompts` are empty lists when nothing is
+declared. The `jobs/<name>` document is the job's declared `{id, cmd, cwd,
+env, depends_on, when}`; `cwd` and `when` are empty strings, `env` an empty
+map and `depends_on` an empty list when undeclared, and `depends_on` keeps
+declaration order. In both documents `${VAR}` strings stay verbatim — a
+canonical document never resolves them — so a provisioning-input edit (a tool,
+a path or a prompt) changes the fingerprint and stales the grant, exactly like
+a change to the agent or job declaration itself.
+
 **Grant fields: expiry and provenance (additive, T8/S7).** A grant entry
 carries two optional fields on top of `granted_at`: `expires_at` (RFC 3339,
 UTC) and `granted_by` (a free string naming the human/actor that granted). An

@@ -126,6 +126,18 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 			})
 		}
 
+		// agents/<name> (v5 provisioning, D4): every declared agent is a
+		// capability. The canonical document carries only declared forms — the
+		// agent's name/why/when, the sorted tools.allowed names, the
+		// context.docs repo-relative paths in declaration order and every
+		// declared prompt's {id, text} in declaration order — so a
+		// provisioning-input edit stales the grant (fail-closed drift) and the
+		// fingerprint stays clone-invariant. Launch and prompt resolution are
+		// W3/W4; this only resolves the identity.
+		for _, ag := range t.Agents {
+			add("agents/"+ag.Name, "agents", ag.Name, agentDoc(m, ag))
+		}
+
 		// permissions/allow and permissions/deny (§5.4: "permissions.allow").
 		if p := t.Permissions; p != nil {
 			if len(p.Allow) > 0 {
@@ -146,6 +158,14 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 				"type": "model", "hint": mo.Hint, "reason": mo.Reason,
 			})
 		}
+	}
+
+	// jobs/<id> (v5 provisioning, D4): every declared job is a capability.
+	// The canonical document is the job's declared {id, cmd, cwd, env,
+	// depends_on, when}; jobs run on demand and never as a resident service.
+	// Running a job is W3/W4; this only resolves the identity.
+	for _, j := range m.Jobs {
+		add("jobs/"+j.ID, "jobs", j.ID, jobDoc(j))
 	}
 
 	// checks/declared (S24, §5.1): executing the checks a manifest declares is
@@ -278,6 +298,77 @@ func sortedCopy(s []string) []string {
 	out := append([]string(nil), s...)
 	sort.Strings(out)
 	return out
+}
+
+// agentDoc builds the canonical capability document for an agents/<name>
+// capability (v5 provisioning, decision D4). It carries only declared forms —
+// never resolved values — so the fingerprint is clone-invariant and ${VAR}
+// strings stay verbatim:
+//
+//   - type/name/why/when: the agent's own declaration (why/when empty when the
+//     agent declares none);
+//   - tools: the sorted names of the declared tools.allowed (empty list when
+//     the repo sanctions no tool);
+//   - paths: the declared context.docs repo-relative paths in declaration order
+//     (empty list when none are declared). context.docs is the only agent-facing
+//     declared path list, so tooling.skills/subagents paths — each already a
+//     capability of its own — are not double-fingerprinted here;
+//   - prompts: the {id, text} of every declared prompt in declaration order
+//     (empty list when none are declared). At W2 prompt matching is "all
+//     declared prompts"; trigger/when resolution belongs to W4 launch.
+//
+// A provisioning-input edit (tools, paths or prompts) changes the document and
+// therefore the fingerprint, staling the grant — fail-closed drift (D4).
+func agentDoc(m *manifest.Manifest, ag manifest.AgentDecl) map[string]any {
+	tools := []string{}
+	if m.Tools != nil {
+		tools = make([]string, 0, len(m.Tools.Allowed))
+		for _, e := range m.Tools.Allowed {
+			tools = append(tools, e.Name)
+		}
+		sort.Strings(tools)
+	}
+	paths := []string{}
+	if m.Context != nil {
+		paths = make([]string, len(m.Context.Docs))
+		copy(paths, m.Context.Docs)
+	}
+	prompts := make([]map[string]any, 0, len(m.Prompts))
+	for _, p := range m.Prompts {
+		prompts = append(prompts, map[string]any{"id": p.ID, "text": p.Text})
+	}
+	return map[string]any{
+		"type":    "agents",
+		"name":    ag.Name,
+		"why":     ag.Why,
+		"when":    ag.When,
+		"tools":   tools,
+		"paths":   paths,
+		"prompts": prompts,
+	}
+}
+
+// jobDoc builds the canonical capability document for a jobs/<id> capability
+// (v5 provisioning, decision D4). It carries the job's declared fields
+// {id, cmd, cwd, env, depends_on, when}; the optional fields normalize to
+// deterministic empty forms (cwd/when "", env {}, depends_on []) so the document
+// shape is stable and the fingerprint deterministic. depends_on keeps declaration
+// order. ${VAR} strings stay verbatim (the document never resolves them).
+func jobDoc(j manifest.Job) map[string]any {
+	env := j.Env
+	if env == nil {
+		env = map[string]string{}
+	}
+	dependsOn := make([]string, len(j.DependsOn))
+	copy(dependsOn, j.DependsOn)
+	return map[string]any{
+		"id":         j.ID,
+		"cmd":        j.Cmd,
+		"cwd":        j.Cwd,
+		"env":        env,
+		"depends_on": dependsOn,
+		"when":       j.When,
+	}
 }
 
 // ── lockfile ───────────────────────────────────────────────────────────────
