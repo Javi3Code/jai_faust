@@ -4,37 +4,231 @@
 
 A repository, when cloned, is untrusted input: it may *declare* that it needs
 an MCP server, a skill, a service, a boundary — and it may never cause any of
-those to become active. `jai_faust` is a single static Go binary that makes that
-declaration a committed, reviewable artifact (`jai_faust.yml`) and makes
+those to become active. `jai_faust` is a single static Go binary that makes
+that declaration a committed, reviewable artifact (`jai_faust.yml`) and makes
 activation a separate, explicit, machine-owned decision: the repo requests,
-the machine grants. One manifest answers, for both a human and an agent, what
-a repository is, what it needs, and what is off limits.
+the machine grants.
 
-## Build and test
+`jai_faust` is the machine-checkable contract layer between **any repo and any
+agent harness** — Pi, Claude Code, or anything else that can run a command and
+read stdout. One manifest, two consumers: a human reads the text render, an
+agent reads `--json` (a `faust/v1` envelope on every read command). Nothing is
+loaded into a session, nothing is injected into another tool's configuration:
+jai_faust states what exists, what it needs, and whether the machine has
+granted it. The harness decides what to load; the contract decides what is
+allowed to load.
+
+## Capability map
+
+Every surface below is in the shipped binary (`go run ./cmd/jai_faust`), served
+as a machine-readable tree by `jai_faust schema --json`.
 
 ```
-go build ./...
-go vet ./...
-go test ./... -count=1
-```
-
-## Command surface
-
-```
-contract      validate  schema  ls  show  init  add  edit  rm  scan
+contract      validate  schema  detect  ls  show  init  add  edit  rm  scan
 runtime       up  down  status  guard
-expander      suite plan | apply | check | lock
-grants        grant  mcp
+provisioning  launch  job  plan                      (v5)
+expander      suite plan | apply | check | lock      (v3)
+grants        grant  mcp                             (v4)
 attribution   baseline  check  delta
-toolbox       receipt verify  diff check  plan  detect
+toolbox       receipt verify  diff check
 ```
 
-`jai_faust schema --json` serves the full contract — the command tree, the exit-
-and error-code registries and the JSON Schema of `jai_faust.yml` — without
-reading any document. Nothing `detect` reads becomes policy without a human
-declaring it in the committed `jai_faust.yml`; grants carry expiry and
-provenance, and an agent may propose (`grant --propose`) while only the
-human disposes (`grant --allow`).
+- **Contract** — `validate`, `schema --json` (command tree, exit- and
+  error-code registries, manifest JSON Schema), `ls`/`show` (`show --toolkit`
+  renders the deterministic toolkit pseudo-language block), `init` (`--pack`
+  templates, `--agents-md`), `add`/`edit`/`rm` through the atomic writer,
+  `scan` (disposable machine-wide index), `detect --json` (inferred boundary
+  candidates with per-row evidence — a draft for a human, never authority).
+- **Runtime** — `up`/`down`/`status` for declared services (pidfile plus
+  command fingerprint, no daemon); `guard` (`--stage pre-tool` stdin verdict,
+  `--suite` committed policy suite, `--hook git|ci` integration scripts).
+- **Provisioning (v5)** — `launch <name>` spawns a declared agent
+  (`tooling.agents[]`) under its `agents/<name>` grant, assembling tools,
+  context docs and `prompts[]` (selected by `--task`); `job <id>` runs a
+  declared job (`jobs[]`: cmd, cwd, whitelisted env, `depends_on` closure)
+  under its `jobs/<id>` grant, no resident scheduler; `plan` is the resolved
+  landing plan: capabilities with grant state, commands, checks, boundaries,
+  context, and the owner-only grant path.
+- **Expander (v3)** — `suite plan|apply|check|lock` resolves declared
+  capabilities against the lockfile (`faust.lock`) and resolved identities.
+- **Grants (v4)** — `grant` (`--list`, `--add`, `--allow`, `--revoke`,
+  `--all`, `--propose`, `--pending`); `mcp --list`/`--serve`. Grants live in
+  `~/.config/jai_faust/grants.yml` — machine-owned, uncommitted, `0600`,
+  keyed by capability fingerprint (sha256 of the canonical capability doc).
+- **Attribution** — `baseline`, `check`, `delta` attribute a failure against
+  the checks the manifest *already* declares (see below).
+- **Toolbox** — `receipt verify` validates a committed work-unit receipt
+  (`faust-receipt.json`) against the manifest's commands; `diff check` judges
+  the working-tree diff against `deny_paths`, `deny_classes`,
+  `protected_paths` and lifecycle script keys, statically, shelling out to git
+  only.
+
+## Invariants that make it trustworthy
+
+These are enforced by tests, not by documentation:
+
+- **Stable exit codes 0–5**, meaning fixed inside a major version: `0` ok,
+  `1` usage, `2` invalid config, `3` not found, `4` external tool failure,
+  `5` capability not granted. No code is ever added inside 0–5.
+- **`--json` everywhere**: stdout is exactly one JSON document with the
+  `faust/v1` envelope — no banners, no color, no progress; logs go to stderr.
+  Tested on every read command, including failure paths.
+- **Atomic writes**: temp file, `fsync`, re-read, validate, `rename`. Failure
+  injection leaves the original byte-identical.
+- **No `envsubst`**: only `${NAME}` where `NAME` is in the machine whitelist
+  or is `${REPO_ROOT}`. The manifest is data, not an expression.
+- **No auto-enable from a cloned repo**: no trust-on-first-use, no grant write
+  triggered by reading a manifest, no write into another harness's
+  configuration. A capability activates only under a grant whose fingerprint
+  matches the resolved capability; mismatch is exit 5 and no spawn.
+- **The always-blocked tier is hardcoded**: force-push, `git reset --hard`,
+  forced clean, branch deletion, recursive rm on home/root, and anything under
+  the repo's `.git` are denied with rule `always_blocked` on every verdict
+  path, before manifest boundaries are consulted. No manifest, grant or flag
+  lifts it.
+- **The lexical gate fails closed**: command substitution, backticks, process
+  substitution, heredoc, `$VAR` in path position, `eval`, `sudo`, `xargs`,
+  `find -exec`, nested carriers — anything the gate cannot judge lexically is
+  DENIED with a named `unjudgeable_*` rule, never allowed, never prompted.
+- **A red-team corpus of 65 adversarial cases** (`testdata/guard-redteam.json`)
+  is enforced by `go test ./...`. Loosening a guard rule turns the build red;
+  the corpus has already caught two real tier bypasses.
+
+## The manifest
+
+A minimal `jai_faust.yml` (this exact shape validates, exit 0):
+
+```yaml
+version: 1
+name: myrepo
+short: myrepo
+purpose: >
+  What this repository is, in one paragraph.
+path: "."
+
+commands:
+  build: go build ./...
+  test: go test ./... -count=1
+
+boundaries:
+  deny_paths:
+    - pattern: "credentials/**"
+      why: "credential material never belongs in an agent working set."
+    - pattern: "keys/*.pem"
+      why: "private keys are never agent territory."
+```
+
+Every boundary entry carries a `why:` — documentation rendered in guard
+verdict reasons and `show`, the failure-as-instruction text that says what to
+do instead. Beyond commands and boundaries the manifest declares
+`deny_classes` (family ids like `git_hooks`, `ci_workflows`),
+`protected_paths`, a `tools` allowlist with cost budgets, `tooling.agents`,
+`handoff.must_report`, `context.tasks` routes, and the v5 `prompts[]` /
+`jobs[]` declarations. Unknown fields are errors: the schema is strict. This
+repository's own `jai_faust.yml` is a valid instance: `validate` exits 0 on it.
+
+## Judging a command: `guard --stage pre-tool`
+
+One command line from stdin, judged against both boundary sides in one
+deterministic verdict. Allow (exit 0):
+
+```console
+$ echo 'go test ./...' | jai_faust guard --stage pre-tool --json
+{"schema":"faust/v1","command":"guard","ok":true,"data":{"stage":"pre-tool",
+"decision":"allow","violations":[], ...},"meta":{"exit_code":0}}
+```
+
+Deny (exit 5) — every violation carries a rule and a reason, and the verdict
+carries additive `data.next` remediation strings:
+
+```console
+$ echo 'cat odd/tasks/feature.md' | jai_faust guard --stage pre-tool --json
+{"schema":"faust/v1","command":"guard","ok":false,"data":{"stage":"pre-tool",
+"decision":"deny",
+"violations":[{"code":"deny_path","pattern":"odd/**",
+  "input":"odd/tasks/feature.md","boundary":"boundaries.deny_paths[0]",
+  "rule":"deny_paths[0]",
+  "reason":"this path is denied by boundaries.deny_paths[0]: ODD task handoffs
+   and feature documents are local agent scaffolding; ...; ask the repo owner
+   or use an allowed path"}],
+"next":["this path is denied by boundaries.deny_paths[0]: ...; ask the repo
+  owner or use an allowed path"]},
+"error":{"code":"guard_violations", ...}}
+```
+
+The always-blocked tier fires the same way, with rule `always_blocked` and a
+reason that names the hardcoded tier. There is no flag escape: a boundary deny
+is revisable through the committed manifest; the tier is not revisable at all.
+
+## Reading the contract: `show --task`
+
+`context.tasks` routes a task phrase to the contract sections it needs, each
+with a measured token budget. `show --task` returns that slice, not the whole
+contract:
+
+```console
+$ jai_faust show --task "guard rule"
+route: guard-rules
+boundaries.deny_paths: odd/**, .agents/**, .git/**
+boundaries.deny_commands: git push --force, git reset --hard
+commands.build: go build ./...
+commands.test: go test ./... -count=1
+commands.x-vet: go vet ./...
+context.docs: README.md
+```
+
+With `--json` the same slice carries `tokens_estimate`, `budget_tokens`,
+`truncated` and a compact digest. Over budget truncates at the budget and says
+so, never silently; a task matching no route falls back to the full render
+marked `route: none`.
+
+## Asking for a capability: the grant flow
+
+An agent may ask; only the human owner disposes. The proposal is a write to
+the state dir that grants nothing:
+
+```console
+# the agent, needing to run the declared checks:
+$ jai_faust grant --propose checks/declared --requested-by "pi" --context "attribution run"
+# the owner, reviewing:
+$ jai_faust grant --pending
+$ jai_faust grant --allow checks/declared --from-proposal --granted-by "owner"
+```
+
+`--allow --from-proposal` consumes the pending proposal into `grants.yml`
+(optionally stamping `--expires-in`); a stale proposal (fingerprint drift) is
+rejected and must be re-proposed. An expired grant fails closed at the next
+touch with exit 5 `grant_expired` — a static check, no daemon, no watcher.
+Without a matching grant every consuming command exits 5 and nothing runs.
+
+## How an agent behaves when it loads this
+
+The trust flow, step by step:
+
+1. **Install the pointer.** `jai_faust show --agents-md --mode pointer`
+   renders a block that names the contract and the commands that expand it —
+   no compiled copy that can rot. `jai_faust init --agents-md --mode pointer`
+   installs it into `AGENTS.md` atomically and idempotently, so the harness
+   itself points at `jai_faust.yml`.
+2. **Read the contract.** The agent reads `jai_faust.yml` directly, or the
+   whole machine-readable contract via `jai_faust schema --json` — no document
+   paraphrase, no memory.
+3. **Route each task.** Before acting on a task, the agent asks
+   `jai_faust show --task "<task>"` for the measured slice it needs, under
+   the route's token budget.
+4. **Judge every command before running it.** Each command line goes through
+   `jai_faust guard --stage pre-tool` on stdin. An allow verdict (exit 0)
+   permits the run; a deny (exit 5) carries the rule, the reason and the
+   remediation `next` strings — the agent reads them and does not run the
+   command. The harness wires the gate; jai_faust serves the verdict only.
+5. **Never activate without a grant.** A capability — a service, an MCP
+   server, a declared agent launch, a job, the declared check set — activates
+   only under a matching machine grant. Without it the command exits 5
+   `capability_not_granted` and nothing spawns.
+6. **Propose, then wait.** When a capability is needed, the agent writes
+   `jai_faust grant --propose <cap>` and stops. Only the human owner runs
+   `grant --allow <cap> --from-proposal`. The agent never grants itself
+   anything, on any path.
 
 ## Is this failure mine?
 
@@ -57,10 +251,9 @@ and timeouts). Nothing new is authored for them:
 Two limits, stated rather than hidden:
 
 - **A grant is required before anything executes.** The declared check set is
-  a capability of its own, fingerprinted over the resolved commands: a cloned
-  `jai_faust.yml` cannot run arbitrary shell on the strength of having been
-  cloned. Without a matching grant all three commands exit 5 and nothing
-  runs; the fix is the narrow `jai_faust grant --allow checks/declared`.
+  a capability of its own, fingerprinted over the resolved commands. Without a
+  matching grant all three commands exit 5 and nothing runs; the fix is the
+  narrow `jai_faust grant --allow checks/declared`.
 - **A check that was never measured is never green.** A timeout, a spawn
   failure or a check `--only` left out is `not_measured` — exit 4, never 0.
 
@@ -71,6 +264,14 @@ The record lives in the state dir, never in the repository.
 [`bench/results.md`](bench/results.md) is the committed record of the
 agentic A/B flows: a real agent on a repo with the contract or on prose,
 identical model, harness and flags except `jai_faust.yml` and `AGENTS.md`.
+
+## Build and test
+
+```
+go build ./...
+go vet ./...
+go test ./... -count=1
+```
 
 ## License
 
