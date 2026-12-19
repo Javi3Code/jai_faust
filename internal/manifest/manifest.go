@@ -182,9 +182,15 @@ type Boundaries struct {
 }
 
 type Tooling struct {
-	MCP         []MCPServer  `yaml:"mcp,omitempty"`
-	Skills      []string     `yaml:"skills,omitempty"`
-	Subagents   []Subagent   `yaml:"subagents,omitempty"`
+	MCP       []MCPServer  `yaml:"mcp,omitempty"`
+	Skills    []string     `yaml:"skills,omitempty"`
+	Subagents []Subagent   `yaml:"subagents,omitempty"`
+	// Agents is the additive S1 surface (faust-agent-contract-ergonomics):
+	// declarative knowledge of the agents the project works with, like
+	// tools.allowed. It never creates a grant, never activates an agent,
+	// never spawns a process and never writes another harness's
+	// configuration — faust renders it and nothing more.
+	Agents      []AgentDecl  `yaml:"agents,omitempty"`
 	Permissions *Permissions `yaml:"permissions,omitempty"`
 	Model       *Model       `yaml:"model,omitempty"`
 }
@@ -218,6 +224,19 @@ type Subagent struct {
 	Description string `yaml:"description"`
 }
 
+// AgentDecl is one optional tooling.agents entry (S1 of
+// faust-agent-contract-ergonomics): declarative knowledge of an agent the
+// project works with — name required and unique within the section, why and
+// when optional documentation. It is not a capability: it never creates a
+// grant, never activates an agent, never spawns a process and never writes
+// another harness's configuration. faust renders it in `show` (text and
+// --json) and nothing more.
+type AgentDecl struct {
+	Name string `yaml:"name"`
+	Why  string `yaml:"why,omitempty"`
+	When string `yaml:"when,omitempty"`
+}
+
 type Permissions struct {
 	Allow []string `yaml:"allow"`
 	Deny  []string `yaml:"deny"`
@@ -247,9 +266,23 @@ type Context struct {
 // is the measured budget — nil means ContextTaskBudgetDefault, and any
 // declared value must respect ContextTaskBudgetFloor.
 type ContextTask struct {
-	ID           string   `yaml:"id"`
-	Triggers     []string `yaml:"triggers"`
-	Sections     []string `yaml:"sections"`
+	ID       string   `yaml:"id"`
+	Triggers []string `yaml:"triggers"`
+	Sections []string `yaml:"sections"`
+	// Hints is the additive S2 surface (faust-agent-contract-ergonomics):
+	// task→hint routing. The entries are text for the harness to read —
+	// never an injected prompt, never executed, never interactive. They
+	// render after the route's sections (and its composed rules) and
+	// participate in the route's budget_tokens and truncation like any
+	// other rendered text.
+	Hints []string `yaml:"hints,omitempty"`
+	// Rules is the additive S3 surface: each entry is an existing
+	// deny_classes id whose matching declared why text composes into the
+	// rendered slice. An id outside the documented set is unknown_class
+	// (the existing validation error, exit 2). Read-only: guard verdicts
+	// and the always-blocked tier are unchanged — composition renders text,
+	// it never enforces, overrides or lifts anything.
+	Rules        []string `yaml:"rules,omitempty"`
 	BudgetTokens *int     `yaml:"budget_tokens,omitempty"`
 }
 
@@ -436,6 +469,13 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	}
 	if m.Tooling != nil && len(m.Tooling.MCP) > 0 {
 		issues = append(issues, validateMCPTools(m.Tooling.MCP)...)
+	}
+	// S1 (agent contract ergonomics): the declarative agents section fails
+	// closed at decode time like the rest of the document — a duplicate
+	// agent name is agent_name_dup, reported as an Issue so every manifest
+	// reader (validate, show, guard, …) exits 2 on it.
+	if m.Tooling != nil && len(m.Tooling.Agents) > 0 {
+		issues = append(issues, validateAgents(m.Tooling.Agents)...)
 	}
 
 	// ── registry_signature verification (T43/S11) ────────────────────────

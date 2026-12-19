@@ -304,7 +304,7 @@ func violationCodes() map[string]string {
 		"mcp_tool_name_dup":        "Two declared tool identity entries under the same tooling.mcp[] server share a name (S3): a tool is identified by <capability id>/<name>, so the name is unique within its server. Reported at decode time, exit 2.",
 		"deny_path_absolute":       "A deny_paths entry is absolute; boundary globs are repo-relative by construction (§3.5).",
 		"deny_path_escape":         "A deny_paths entry contains .. or resolves outside the repo root (§3.5).",
-		"unknown_class":            "boundaries.deny_classes holds an id outside the documented boundary class set (git_hooks, ci_workflows, lifecycle_scripts, shell_startup, agent_config): the class table lives in code and a manifest can use a class, never invent one; reported at decode time, so validate exits 2 (T5).",
+		"unknown_class":            "boundaries.deny_classes holds an id outside the documented boundary class set (git_hooks, ci_workflows, lifecycle_scripts, shell_startup, agent_config): the class table lives in code and a manifest can use a class, never invent one; reported at decode time, so validate exits 2 (T5). context.tasks[].rules entries are judged against the same documented set with the same error (S3 of faust-agent-contract-ergonomics).",
 		"deny_overflow":            "A token appears in both permissions.allow and permissions.deny (§3.5).",
 		"containment_violation":    "A skills/subagents/context.docs path is absolute, escapes the repo, resolves outside via symlink, or does not exist (§3.5).",
 		"guard_violations":         "A command line or file path matched a boundary deny rule (deny_commands token-prefix, deny_paths glob) or the code-hardcoded always-blocked tier (rule `always_blocked`, which no manifest or grant lifts). Advisory only; the real boundary is the grant (L9, invariant 6). `guard --stage pre-tool` serves a structured pre-execution verdict for one command line (data.decision allow|deny, data.stage pre-tool, violations carrying the exact manifest boundary field, data.limits declaring the lexical limits); exit 5 deny, 0 allow, no flag-based escape.",
@@ -329,6 +329,7 @@ func violationCodes() map[string]string {
 		"invalid_budget_tokens": "A context.tasks budget_tokens is below the documented floor of 100 (T6): a budget so small every slice truncates to noise is refused.",
 		// T7 (agent-toolbox): declarative tools allowlist and handoff obligations.
 		"tool_name_dup":        "Two tools.allowed entries share a name (T7): a sanctioned tool is named once, so the allowlist stays a list of facts, not a merge of duplicates.",
+		"agent_name_dup":       "Two tooling.agents entries share a name (S1 of faust-agent-contract-ergonomics): an agent is declared once, so the section stays a list of facts, not a merge of duplicates. Reported at decode time, exit 2.",
 		"unknown_tool_cost":    "A tools.allowed cost is outside the documented enum cheap|moderate|expensive (T7): the enum lives in code and the served schema derives from it, so a manifest can use a cost, never invent one.",
 		"unknown_handoff_item": "A handoff.must_report item is outside the documented vocabulary changed_files|proof|assumptions|open_loops (T7): the vocabulary lives in code and a manifest can use an item, never invent one.",
 	}

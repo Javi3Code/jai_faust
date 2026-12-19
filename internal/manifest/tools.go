@@ -301,6 +301,42 @@ func isToolCost(s string) bool {
 	return false
 }
 
+// validateAgents reports every structural problem of the tooling.agents
+// section as an Issue, fail-closed at decode time (S1 of
+// faust-agent-contract-ergonomics):
+//
+//   - name: required, unique within tooling.agents (missing_field /
+//     agent_name_dup) — the existing duplicate-name validation pattern
+//   - why and when: free strings, judged by the strict decoder's types only
+//
+// The section is declarative knowledge: validation judges the declaration,
+// never an activation — nothing here creates a grant or spawns anything.
+func validateAgents(agents []AgentDecl) []Issue {
+	var issues []Issue
+	seen := map[string]bool{}
+	for i := range agents {
+		a := &agents[i]
+		itemField := fmt.Sprintf("tooling.agents[%d]", i)
+		if a.Name == "" {
+			issues = append(issues, Issue{
+				Code:    "missing_field",
+				Message: "tooling.agents[].name is required",
+				Field:   itemField + ".name",
+			})
+			continue
+		}
+		if seen[a.Name] {
+			issues = append(issues, Issue{
+				Code:    "agent_name_dup",
+				Message: fmt.Sprintf("agent %q is declared more than once in tooling.agents", a.Name),
+				Field:   itemField + ".name",
+			})
+		}
+		seen[a.Name] = true
+	}
+	return issues
+}
+
 func isHandoffItem(s string) bool {
 	for _, item := range HandoffItemOrder {
 		if item == s {

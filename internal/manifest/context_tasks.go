@@ -58,6 +58,8 @@ func knownContextSection(m *Manifest, s string) bool {
 //     (unknown_section)
 //   - budget_tokens: when declared, at least ContextTaskBudgetFloor
 //     (invalid_budget_tokens)
+//   - rules: when declared, every entry an existing deny_classes id
+//     (unknown_class — the existing validation error, S3)
 func validateContextTasks(m *Manifest) []Issue {
 	var issues []Issue
 	seen := map[string]bool{}
@@ -118,6 +120,20 @@ func validateContextTasks(m *Manifest) []Issue {
 				Message: fmt.Sprintf("budget_tokens must be at least %d", ContextTaskBudgetFloor),
 				Field:   fmt.Sprintf("context.tasks.%d.budget_tokens", i),
 			})
+		}
+		// S3 (agent contract ergonomics): a rules entry must be an existing
+		// deny_classes id — the same documented set and the same validation
+		// error (unknown_class, exit 2) boundaries.deny_classes uses. No new
+		// exit code, no new error-code name.
+		for j, rule := range t.Rules {
+			if !IsBoundaryClass(rule) {
+				issues = append(issues, Issue{
+					Code: "unknown_class",
+					Message: fmt.Sprintf("boundary class %q is not a documented class (known classes: %s)",
+						rule, strings.Join(BoundaryClassOrder, ", ")),
+					Field: fmt.Sprintf("context.tasks.%d.rules.%d", i, j),
+				})
+			}
 		}
 	}
 	return issues

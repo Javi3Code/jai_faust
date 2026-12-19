@@ -264,3 +264,78 @@ func TestCheckJSONCarriesContractGeneration(t *testing.T) {
 		t.Fatalf("registration error.code drifted: %v", env["error"])
 	}
 }
+
+// ---- S4 (agent contract ergonomics): remediation text in check --json ----
+//
+// When the run produces a finding, check --json carries an additive
+// data.next: []string derived from the finding's reason text (the row's
+// detail, falling back to the row's name and status). No verdict logic
+// change, no process spawn, no state change, no prompt.
+
+// checkFailManifest declares one check that fails when measured.
+const checkFailManifest = `version: 1
+name: demo
+short: demo
+purpose: Remediation-text test repository.
+path: "."
+commands:
+  build: exit 1
+`
+
+// TestCheckJSONNextCarriesFindings: a run that produces a finding (the
+// declared check measured and failed) carries data.next as an array of
+// strings derived from the finding's reason text. The exit code, the rows
+// and the verdict are unchanged; stderr stays empty.
+func TestCheckJSONNextCarriesFindings(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, checkFailManifest)
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	j := runBaselineCLI(t, bin, repo, state, "check", "--json")
+	if j.exit != 3 {
+		t.Fatalf("check --json registration exit = %d, want 3 (stdout: %q stderr: %q)", j.exit, j.stdout, j.stderr)
+	}
+	if j.stderr != "" {
+		t.Fatalf("stderr = %q, want empty", j.stderr)
+	}
+	env := oneEnvelope(t, j)
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data is null: %v", env)
+	}
+	next, ok := data["next"].([]any)
+	if !ok || len(next) != 1 {
+		t.Fatalf("data.next = %v, want one entry for the failed check", data["next"])
+	}
+	entry, isStr := next[0].(string)
+	if !isStr {
+		t.Fatalf("data.next[0] = %v, want a string", next[0])
+	}
+	if entry != "commands.build: failed" {
+		t.Fatalf("data.next[0] = %q, want the finding's reason text (name: status)", entry)
+	}
+}
+
+// TestCheckJSONNoFindingsHasNoNextKey: a clean registration produces no
+// finding, so the additive data.next key stays out — a clean run's bytes do
+// not move.
+func TestCheckJSONNoFindingsHasNoNextKey(t *testing.T) {
+	bin := faustBin(t)
+	repo := attributionRepo(t, attributionManifest)
+	state := t.TempDir()
+	grantAllCLI(t, bin, repo, state)
+
+	j := runBaselineCLI(t, bin, repo, state, "check", "--json")
+	if j.exit != 3 {
+		t.Fatalf("check --json registration exit = %d, want 3 (stdout: %q)", j.exit, j.stdout)
+	}
+	env := oneEnvelope(t, j)
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data is null: %v", env)
+	}
+	if _, present := data["next"]; present {
+		t.Fatalf("data.next present on a finding-free run: %v", data["next"])
+	}
+}

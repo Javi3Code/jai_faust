@@ -105,6 +105,14 @@ type checkData struct {
 	// base compared nothing, so its rows carry no attribution (S25.9).
 	Checks []deltaCheckData `json:"checks"`
 	Counts map[string]int   `json:"counts"`
+	// Next is the additive S4 surface (faust-agent-contract-ergonomics):
+	// remediation text as plain strings, one entry per finding row (a check
+	// measured and failed, a hole, an --only exclusion, an incomparable or
+	// unstable row), derived from the finding's reason text — the row's
+	// detail, falling back to the row's name and status. Omitted when the
+	// run produces no finding, so a clean run's bytes do not move. No verdict
+	// logic change, no process spawn, no state change, no prompt.
+	Next []string `json:"next,omitempty"`
 	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
 	// deterministic identifier of the contract generation this binary
 	// serves, the same value `schema --json` carries in its data, as the last
@@ -391,6 +399,11 @@ func checkRowLine(c deltaCheckData) string {
 // lines cannot say — that it registered the base, that it replayed one, or how
 // many declared checks stayed unclean.
 func writeCheckResult(f flags, data checkData, warnings []string, code int, msg string, stdout io.Writer) int {
+	// S4 (agent contract ergonomics): the additive data.next remediation
+	// text rides every check envelope that carries data, derived from the
+	// findings the run produced. Text only: the verdict, the exit code and
+	// the rows are unchanged.
+	data.Next = checkFindingsNext(data.Checks)
 	if f.JSON {
 		var envErr *EnvelopeError
 		switch code {
@@ -421,6 +434,51 @@ func writeCheckResult(f flags, data checkData, warnings []string, code int, msg 
 		fmt.Fprintln(stdout, "check: "+msg)
 	}
 	return code
+}
+
+// checkFindingsNext derives the additive data.next remediation text (S4 of
+// faust-agent-contract-ergonomics): one entry per finding row — a check
+// measured and failed, a hole (not measured), an --only exclusion, an
+// incomparable pair or two disagreeing observations (unstable). The entry
+// carries the finding's own reason text when the row has one — the verdict's
+// cause detail for not_measured/incomparable/unstable rows and for holes —
+// and falls back to the row's name and status for a measured failure (the
+// registration boilerplate is not the finding's reason). A finding-free run
+// yields nil, so the additive key stays out and a clean run's bytes do not
+// move.
+func checkFindingsNext(rows []deltaCheckData) []string {
+	var out []string
+	for _, r := range rows {
+		finding := r.HeadStatus == baseline.StatusFailed ||
+			r.HeadStatus == baseline.StatusNotMeasured ||
+			r.Attribution == baseline.NotMeasured ||
+			r.Attribution == baseline.Incomparable ||
+			r.Attribution == baseline.Unstable
+		if !finding {
+			continue
+		}
+		var text string
+		switch {
+		case r.Attribution == baseline.NotMeasured || r.Attribution == baseline.Incomparable || r.Attribution == baseline.Unstable:
+			// The verdict's own cause text explains the finding.
+			text = r.Detail
+		case r.HeadStatus == baseline.StatusNotMeasured:
+			// A hole carries its cause (a registration run overrides the
+			// boilerplate with it); fall back to name and status.
+			text = r.Detail
+			if text == "" {
+				text = r.Name + ": " + r.HeadStatus
+			}
+		default:
+			// A measured failure: name and status.
+			text = r.Name + ": " + r.HeadStatus
+		}
+		if text == "" {
+			text = r.Name
+		}
+		out = append(out, text)
+	}
+	return out
 }
 
 // checkNext is the remediation hint: after a registration name both honest

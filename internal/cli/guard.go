@@ -75,6 +75,12 @@ type preToolData struct {
 	Decision   string            `json:"decision"`
 	Violations []guard.Violation `json:"violations"`
 	Limits     []string          `json:"limits"`
+	// Next is the additive S4 surface (faust-agent-contract-ergonomics):
+	// remediation text as plain strings, derived from the violations' reason
+	// text (the manifest's why rides inside it) on a deny verdict. Omitted
+	// when there is nothing to say, so an allow's bytes do not move. No
+	// verdict logic change, no process spawn, no state change, no prompt.
+	Next []string `json:"next,omitempty"`
 	// Provenance is the additive S2 vocabulary (SPEC §4.6): the pre-tool
 	// verdict is a manifest-declared boundary verdict (or the gate's
 	// fail-closed refusal), so it is `declared`, appended as the last key.
@@ -377,6 +383,17 @@ func sameManifestFile(given, discovered string) bool {
 // and the failure-as-instruction reason (never a dump, S4).
 func writePreToolVerdict(f flags, data preToolData, stdout io.Writer) {
 	data.Provenance = provenanceDeclared
+	// S4 (agent contract ergonomics): the deny verdict carries the additive
+	// data.next remediation text, one entry per violation reason (the
+	// manifest's why rides inside it). Text only: the verdict, the exit code
+	// and the violations are unchanged, and nothing is spawned or written.
+	if data.Decision == "deny" {
+		for _, v := range data.Violations {
+			if v.Reason != "" {
+				data.Next = append(data.Next, v.Reason)
+			}
+		}
+	}
 	if f.JSON {
 		env := Envelope{
 			Schema:   "faust/v1",

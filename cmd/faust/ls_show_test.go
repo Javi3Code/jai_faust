@@ -813,3 +813,190 @@ func TestShowNotFoundJSONPipesToPythonJSONTool(t *testing.T) {
 		t.Fatalf("failure envelope did not survive json.tool: %q (stderr: %q)", pyOut, pyErr)
 	}
 }
+
+// ---- S1 (agent contract ergonomics): declarative tooling.agents ----------
+//
+// tooling.agents is declarative knowledge like tools.allowed: optional
+// []object {name, why?, when?}, names unique within the section, strict-
+// decoded and read-only. It never creates a grant, never activates an agent,
+// never spawns a process and never writes another harness's configuration.
+
+// agentsManifest declares the optional tooling.agents section.
+const agentsManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository used by faust tests.
+path: "."
+
+tooling:
+  agents:
+    - name: reviewer
+      why: reviews diffs before landing
+      when: before commit
+    - name: planner
+`
+
+// TestShowAgentsRendersTextAndJSON: `faust show` renders the declared agents
+// in the tooling section (text) and carries them additively in --json
+// (data.tooling.agents); why/when ride only when declared. Pure read: the
+// tree is untouched (invariant 9).
+func TestShowAgentsRendersTextAndJSON(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, agentsManifest)
+	before := snapshot(t, repo)
+
+	r := runFaust(t, bin, repo, "show")
+	if r.exit != 0 {
+		t.Fatalf("show exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	for _, want := range []string{
+		"tooling:",
+		"  agents:",
+		"    - name: reviewer",
+		"      why: reviews diffs before landing",
+		"      when: before commit",
+		"    - name: planner",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Fatalf("show text = %q, want it to contain %q", r.stdout, want)
+		}
+	}
+	if r.stderr != "" {
+		t.Fatalf("stderr = %q, want empty", r.stderr)
+	}
+
+	rj := runFaust(t, bin, repo, "show", "--json")
+	if rj.exit != 0 {
+		t.Fatalf("show --json exit = %d, want 0 (stdout: %q)", rj.exit, rj.stdout)
+	}
+	env := oneEnvelope(t, rj)
+	data, _ := env["data"].(map[string]any)
+	tooling, _ := data["tooling"].(map[string]any)
+	agents, ok := tooling["agents"].([]any)
+	if !ok || len(agents) != 2 {
+		t.Fatalf("data.tooling.agents = %v, want two entries", tooling["agents"])
+	}
+	first, _ := agents[0].(map[string]any)
+	if first["name"] != "reviewer" || first["why"] != "reviews diffs before landing" || first["when"] != "before commit" {
+		t.Fatalf("agents[0] = %v, want name/why/when as declared", first)
+	}
+	second, _ := agents[1].(map[string]any)
+	if second["name"] != "planner" {
+		t.Fatalf("agents[1] = %v, want name planner", second)
+	}
+	if _, hasWhy := second["why"]; hasWhy {
+		t.Fatalf("agents[1] carries why, want it omitted when undeclared: %v", second)
+	}
+	if _, hasWhen := second["when"]; hasWhen {
+		t.Fatalf("agents[1] carries when, want it omitted when undeclared: %v", second)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+}
+
+// TestShowAgentsUndeclaredOmitsKey: a manifest without tooling.agents keeps
+// the additive key out of --json and out of the text — an undeclared
+// manifest's bytes do not move (the preservation gate every additive surface
+// in this repository carries).
+func TestShowAgentsUndeclaredOmitsKey(t *testing.T) {
+	bin := faustBin(t)
+	repo := lsShowRepo(t)
+
+	rj := runFaust(t, bin, repo, "show", "--json")
+	if rj.exit != 0 {
+		t.Fatalf("show --json exit = %d, want 0 (stdout: %q)", rj.exit, rj.stdout)
+	}
+	env := oneEnvelope(t, rj)
+	data, _ := env["data"].(map[string]any)
+	tooling, _ := data["tooling"].(map[string]any)
+	if _, present := tooling["agents"]; present {
+		t.Fatalf("data.tooling carries agents for a manifest that declares none: %v", tooling)
+	}
+
+	rt := runFaust(t, bin, repo, "show")
+	if rt.exit != 0 {
+		t.Fatalf("show exit = %d, want 0 (stderr: %q)", rt.exit, rt.stderr)
+	}
+	if strings.Contains(rt.stdout, "\n  agents:") {
+		t.Fatalf("show text renders agents for a manifest that declares none: %q", rt.stdout)
+	}
+}
+
+// TestShowAgentsDuplicateNameExit2: names are unique within tooling.agents
+// (the existing duplicate-name validation pattern): a duplicate is
+// agent_name_dup, exit 2, fail-closed at decode — and the rejected manifest
+// stays byte-identical.
+func TestShowAgentsDuplicateNameExit2(t *testing.T) {
+	bin := faustBin(t)
+	dupManifest := `version: 1
+name: demo
+short: demo
+purpose: A demo repository used by faust tests.
+path: "."
+
+tooling:
+  agents:
+    - name: reviewer
+    - name: reviewer
+`
+	repo := fixtureRepo(t, dupManifest)
+	before := snapshot(t, repo)
+
+	r := runFaust(t, bin, repo, "validate")
+	if r.exit != 2 {
+		t.Fatalf("validate exit = %d, want 2 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "agent_name_dup") {
+		t.Fatalf("stdout = %q, want it to name agent_name_dup", r.stdout)
+	}
+	if r.stderr != "" {
+		t.Fatalf("stderr = %q, want empty", r.stderr)
+	}
+
+	rj := runFaust(t, bin, repo, "validate", "--json")
+	if rj.exit != 2 {
+		t.Fatalf("validate --json exit = %d, want 2 (stdout: %q)", rj.exit, rj.stdout)
+	}
+	env := oneEnvelope(t, rj)
+	if env["data"] != nil {
+		t.Fatalf("data must be null on failure: %v", env["data"])
+	}
+	errObj, _ := env["error"].(map[string]any)
+	violations, _ := errObj["violations"].([]any)
+	if len(violations) == 0 {
+		t.Fatalf("failure carries no violations: %v", env["error"])
+	}
+	first, _ := violations[0].(map[string]any)
+	if first["code"] != "agent_name_dup" {
+		t.Fatalf("violations[0].code = %v, want agent_name_dup", first["code"])
+	}
+	assertSnapshotUnchanged(t, repo, before)
+}
+
+// TestShowAgentsStrictDecode: the section is strict-decoded like the rest of
+// the document — an unknown key inside an agents entry is unknown_field,
+// exit 2, and the rejected manifest stays byte-identical.
+func TestShowAgentsStrictDecode(t *testing.T) {
+	bin := faustBin(t)
+	manifest := `version: 1
+name: demo
+short: demo
+purpose: A demo repository used by faust tests.
+path: "."
+
+tooling:
+  agents:
+    - name: reviewer
+      cost: cheap
+`
+	repo := fixtureRepo(t, manifest)
+	before := snapshot(t, repo)
+
+	r := runFaust(t, bin, repo, "validate")
+	if r.exit != 2 {
+		t.Fatalf("validate exit = %d, want 2 (stdout: %q)", r.exit, r.stdout)
+	}
+	if !strings.Contains(r.stdout, "unknown_field") {
+		t.Fatalf("stdout = %q, want unknown_field", r.stdout)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+}

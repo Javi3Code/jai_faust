@@ -96,11 +96,15 @@ type showBoundaries struct {
 }
 
 type showTooling struct {
-	MCP         []showMCP      `json:"mcp"`
-	Skills      []string       `json:"skills"`
-	Subagents   []showSubagent `json:"subagents"`
-	Permissions showPerms      `json:"permissions"`
-	Model       *showModel     `json:"model"`
+	MCP       []showMCP      `json:"mcp"`
+	Skills    []string       `json:"skills"`
+	Subagents []showSubagent `json:"subagents"`
+	// Agents is the additive S1 surface (faust-agent-contract-ergonomics):
+	// the declarative agent declarations, omitted when the manifest declares
+	// none so an undeclared manifest's envelope is byte-identical.
+	Agents      []showAgent `json:"agents,omitempty"`
+	Permissions showPerms   `json:"permissions"`
+	Model       *showModel  `json:"model"`
 }
 
 type showMCP struct {
@@ -116,6 +120,15 @@ type showSubagent struct {
 	Name        string `json:"name"`
 	Path        string `json:"path"`
 	Description string `json:"description,omitempty"`
+}
+
+// showAgent is the JSON face of one tooling.agents entry (S1): declarative
+// knowledge, never a grant and never an activation. why/when ride only when
+// declared.
+type showAgent struct {
+	Name string `json:"name"`
+	Why  string `json:"why,omitempty"`
+	When string `json:"when,omitempty"`
 }
 
 type showPerms struct {
@@ -446,6 +459,11 @@ func buildShowData(res *validate.Result) showData {
 				Description: sa.Description,
 			})
 		}
+		// S1: the declarative agents ride additively; the slice stays nil
+		// when the manifest declares none, so the key is omitted.
+		for _, a := range t.Agents {
+			d.Tooling.Agents = append(d.Tooling.Agents, showAgent{Name: a.Name, Why: a.Why, When: a.When})
+		}
 		if t.Permissions != nil {
 			d.Tooling.Permissions = showPerms{
 				Allow: nonNil(t.Permissions.Allow),
@@ -618,6 +636,21 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 				}
 			}
 		}
+		// S1: the declarative agents render like the subagents, with their
+		// optional why/when documentation. Declarative knowledge only: never
+		// a grant, never an activation.
+		if len(t.Agents) > 0 {
+			toolingLines = append(toolingLines, "  agents:")
+			for _, a := range t.Agents {
+				toolingLines = append(toolingLines, fmt.Sprintf("    - name: %s", a.Name))
+				if a.Why != "" {
+					toolingLines = append(toolingLines, fmt.Sprintf("      why: %s", a.Why))
+				}
+				if a.When != "" {
+					toolingLines = append(toolingLines, fmt.Sprintf("      when: %s", a.When))
+				}
+			}
+		}
 		if t.Permissions != nil && (len(t.Permissions.Allow) > 0 || len(t.Permissions.Deny) > 0) {
 			toolingLines = append(toolingLines, "  permissions:")
 			if len(t.Permissions.Allow) > 0 {
@@ -771,6 +804,15 @@ type showTaskData struct {
 	// never a second matching rule, and they report the match, never re-route.
 	RoutesDeclared  int      `json:"routes_declared"`
 	MatchedTriggers []string `json:"matched_triggers"`
+	// Hints is the additive S2 surface (faust-agent-contract-ergonomics):
+	// the winning route's declared hints, in declaration order ([] on
+	// route: none and on a route that declares none, so the key is omitted
+	// and every pre-existing key — including contract_generation's
+	// documented last position — keeps its position, name, type and meaning
+	// (additive-only JSON). The hints also render inside content, after the
+	// route's sections and its composed rules, and participate in the
+	// budget and truncation like any other rendered text.
+	Hints []string `json:"hints,omitempty"`
 	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
 	// deterministic identifier of the contract generation this binary serves,
 	// the same value `schema --json` carries in its data, riding as the last
@@ -855,6 +897,7 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 	sections := []string{}
 	budget := manifest.ContextTaskBudgetDefault
 	var content string
+	var hints []string
 	if route != nil {
 		routeID = route.ID
 		sections = append(sections, route.Sections...)
@@ -862,6 +905,20 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 			budget = *route.BudgetTokens
 		}
 		content = renderTaskSections(m, route.Sections)
+		// S3: compose the matching declared why text of the route's rules
+		// (each an existing deny_classes id). Read-only: it renders text,
+		// it never changes a verdict.
+		for _, line := range composeRuleLines(m, route.Rules) {
+			content += line + "\n"
+		}
+		// S2: the route's hints render after the composed rules and
+		// participate in the budget and truncation below like any other
+		// rendered text. They are text for the harness to read — never an
+		// injected prompt, never executed, never interactive.
+		hints = route.Hints
+		for _, h := range hints {
+			content += "hint: " + h + "\n"
+		}
 	} else {
 		// No match: the documented default — the same content as plain show.
 		content = plainShowBody(m)
@@ -888,7 +945,51 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 		Digest:             buildTaskDigest(m, repoRoot, routeID, sections),
 		RoutesDeclared:     routesDeclared,
 		MatchedTriggers:    nonNilStrings(matched),
+		Hints:              nonNilStrings(hints),
 	}
+}
+
+// composeRuleLines renders the S3 rule composition of a route (faust-agent-
+// contract-ergonomics): for each declared rule — an existing deny_classes id,
+// validated at decode — the declared why text of every boundary entry that
+// matches the class's documented expansion, in declaration order (deny_paths,
+// then deny_commands, then protected_paths). An entry matches when its
+// pattern covers one of the class's globs under the deny_paths glob semantics
+// (manifest.MatchPathGlob, the class glob read as the path being matched). An
+// entry without a why contributes no line. Read-only: it composes text into
+// the rendered slice; guard verdicts and the always-blocked tier are
+// unchanged.
+func composeRuleLines(m *manifest.Manifest, rules []string) []string {
+	if m.Boundaries == nil || len(rules) == 0 {
+		return nil
+	}
+	type boundaryEntry struct{ pattern, why string }
+	var declared []boundaryEntry
+	for _, p := range m.Boundaries.DenyPaths {
+		declared = append(declared, boundaryEntry{p, m.Boundaries.DenyPathWhys[p]})
+	}
+	for _, c := range m.Boundaries.DenyCommands {
+		declared = append(declared, boundaryEntry{c, m.Boundaries.DenyCommandWhys[c]})
+	}
+	for _, p := range m.Boundaries.ProtectedPaths {
+		declared = append(declared, boundaryEntry{p, m.Boundaries.ProtectedPathWhys[p]})
+	}
+	var out []string
+	for _, id := range rules {
+		globs := manifest.BoundaryClassGlobs(id)
+		for _, e := range declared {
+			if e.why == "" {
+				continue
+			}
+			for _, g := range globs {
+				if manifest.MatchPathGlob(e.pattern, g) {
+					out = append(out, fmt.Sprintf("rules.%s %s: %s", id, e.pattern, e.why))
+					break
+				}
+			}
+		}
+	}
+	return out
 }
 
 // nonNilStrings returns items as an empty (never nil) slice, so an additive
@@ -1025,6 +1126,16 @@ func renderTaskSection(b *strings.Builder, m *manifest.Manifest, sec string) {
 			}
 			for _, sa := range t.Subagents {
 				fmt.Fprintf(b, "tooling.subagents: %s (%s)\n", sa.Name, sa.Path)
+			}
+			// S1: the declarative agents travel inside a task slice's budget
+			// as one compact line per entry — name with its why, no other
+			// prose.
+			for _, a := range t.Agents {
+				line := fmt.Sprintf("tooling.agents: %s", a.Name)
+				if a.Why != "" {
+					line += " (" + a.Why + ")"
+				}
+				fmt.Fprintln(b, line)
 			}
 			if t.Permissions != nil {
 				renderListLine(b, "tooling.permissions.allow", t.Permissions.Allow)

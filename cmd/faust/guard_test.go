@@ -690,3 +690,111 @@ func runGuardStdin(t *testing.T, bin, dir string, env []string, args ...string) 
 	}
 	return runGuard(t, bin, dir, env, cmdArgs, strings.Join(stdinLines, "\n"))
 }
+
+// ---- S4 (agent contract ergonomics): remediation text in guard --json ----
+//
+// The pre-tool verdict carries an additive data.next: []string derived from
+// the violations' reason text (the manifest's why rides inside it). No
+// verdict logic change, no process spawn, no state change, no prompt: the
+// advisory deny path keeps data: null and its remediation stays in the
+// existing reason text.
+
+// guardWhyManifest declares a deny_commands entry with a why. The pattern is
+// deliberately outside the always-blocked tier (which fires before the
+// boundaries), so the violation carries the manifest boundary reason.
+const guardWhyManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository used by faust guard tests.
+path: "."
+boundaries:
+  deny_commands:
+    - pattern: "make deploy"
+      why: deploys are owned by the release pipeline
+`
+
+// TestGuardPreToolDenyNextCarriesReasons: the pre-tool deny verdict carries
+// data.next as an array of strings, each derived from a violation's reason
+// text — the declared why rides inside it. Exit 5, decision deny and the
+// violations are unchanged; stderr stays empty.
+func TestGuardPreToolDenyNextCarriesReasons(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardWhyManifest)
+	env := runtimeEnv(t)
+
+	r := runGuard(t, bin, repo, env, []string{"guard", "--stage", "pre-tool", "--json"}, "make deploy production")
+	if r.exit != 5 {
+		t.Fatalf("guard pre-tool deny exit = %d, want 5 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if r.stderr != "" {
+		t.Fatalf("stderr = %q, want empty", r.stderr)
+	}
+	envDoc := oneEnvelope(t, r)
+	data, _ := envDoc["data"].(map[string]any)
+	if data["decision"] != "deny" {
+		t.Fatalf("data.decision = %v, want deny", data["decision"])
+	}
+	next, ok := data["next"].([]any)
+	if !ok || len(next) != 1 {
+		t.Fatalf("data.next = %v, want one entry derived from the violation reason", data["next"])
+	}
+	entry, isStr := next[0].(string)
+	if !isStr {
+		t.Fatalf("data.next[0] = %v, want a string", next[0])
+	}
+	if !strings.Contains(entry, "deploys are owned by the release pipeline") {
+		t.Fatalf("data.next[0] = %q, want it to carry the declared why", entry)
+	}
+}
+
+// TestGuardPreToolAllowHasNoNextKey: an allow verdict produces no finding,
+// so the additive data.next key stays out — an allow's bytes do not move.
+func TestGuardPreToolAllowHasNoNextKey(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardWhyManifest)
+	env := runtimeEnv(t)
+
+	r := runGuard(t, bin, repo, env, []string{"guard", "--stage", "pre-tool", "--json"}, "go build ./...")
+	if r.exit != 0 {
+		t.Fatalf("guard pre-tool allow exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	envDoc := oneEnvelope(t, r)
+	data, _ := envDoc["data"].(map[string]any)
+	if data["decision"] != "allow" {
+		t.Fatalf("data.decision = %v, want allow", data["decision"])
+	}
+	if _, present := data["next"]; present {
+		t.Fatalf("data.next present on an allow verdict: %v", data["next"])
+	}
+}
+
+// TestGuardAdvisoryDenyDataStaysNull: the advisory deny path keeps data: null
+// (SPEC §4.3 fixes that shape); remediation stays in the existing reason
+// text on the violation rows. The additive data.next never moves this shape.
+func TestGuardAdvisoryDenyDataStaysNull(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	// kubectl apply is a deny_commands entry of guardManifest that the
+	// always-blocked tier does not name, so the violation carries the
+	// manifest boundary reason rather than the tier reason.
+	r := runGuardStdin(t, bin, repo, env, "guard", "--stdin", "--json", "kubectl apply -f deploy.yaml")
+	if r.exit != 5 {
+		t.Fatalf("guard advisory deny exit = %d, want 5 (stdout: %q)", r.exit, r.stdout)
+	}
+	envDoc := oneEnvelope(t, r)
+	if envDoc["data"] != nil {
+		t.Fatalf("advisory deny data must stay null: %v", envDoc["data"])
+	}
+	errObj, _ := envDoc["error"].(map[string]any)
+	violations, _ := errObj["violations"].([]any)
+	if len(violations) == 0 {
+		t.Fatalf("advisory deny carries no violations: %v", envDoc["error"])
+	}
+	first, _ := violations[0].(map[string]any)
+	reason, _ := first["reason"].(string)
+	if !strings.Contains(reason, "denied by boundaries.deny_commands") {
+		t.Fatalf("violation reason = %q, want the existing reason text", reason)
+	}
+}

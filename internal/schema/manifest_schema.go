@@ -289,6 +289,20 @@ func manifestSchema() map[string]any {
 					},
 				},
 			},
+			"agents": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"name"},
+					"properties": map[string]any{
+						"name": map[string]any{"type": "string", "description": "The agent's name; required and unique within tooling.agents (agent_name_dup)."},
+						"why":  map[string]any{"type": "string", "description": "Optional documentation of what the agent is for. Pure text, rendered by `faust show`."},
+						"when": map[string]any{"type": "string", "description": "Optional free string naming the condition under which the agent is used."},
+					},
+				},
+				"description": "Optional declarative agent declarations (S1 of faust-agent-contract-ergonomics): declarative knowledge like tools.allowed — never a grant, never an activation, never a spawn, never another harness's configuration. Rendered by `faust show` (text, --json).",
+			},
 			"permissions": map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -361,6 +375,21 @@ func manifestSchema() map[string]any {
 							"type":        "integer",
 							"minimum":     float64(manifest.ContextTaskBudgetFloor),
 							"description": fmt.Sprintf("Measured budget in approximate tokens (one token per four characters); defaults to %d, floor %d (invalid_budget_tokens below it). A slice over the budget is truncated and reported (truncated:true), never silent.", manifest.ContextTaskBudgetDefault, manifest.ContextTaskBudgetFloor),
+						},
+						"hints": map[string]any{
+							"type":        "array",
+							"items":       map[string]any{"type": "string"},
+							"description": "Optional task→hint routing (S2 of faust-agent-contract-ergonomics): text for the harness to read, rendered by `show --task` after the route's sections and carried additively in its --json envelope (data.hints). Never an injected prompt, never executed, never interactive. They participate in the route's budget_tokens and truncation.",
+						},
+						"rules": map[string]any{
+							"type": "array",
+							"items": map[string]any{
+								"type": "string",
+								// The enum is derived from the code table (internal/manifest)
+								// so the served schema cannot drift from the decoder.
+								"enum": manifest.BoundaryClassOrder,
+							},
+							"description": "Optional rule composition (S3 of faust-agent-contract-ergonomics): each entry is an existing boundaries.deny_classes id; `show --task` composes the matching declared why text of the boundary entries into the rendered slice. An id outside the documented set is unknown_class (exit 2). Read-only: guard verdicts and the always-blocked tier are unchanged.",
 						},
 					},
 				},
