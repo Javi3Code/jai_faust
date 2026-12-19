@@ -17,7 +17,7 @@ import (
 const sigDoc = `version: 1
 name: signed
 short: signed
-purpose: A demo repository for faust registry_signature tests.
+purpose: A demo repository for jai_faust registry_signature tests.
 path: .
 `
 
@@ -28,7 +28,7 @@ path: .
 const sigDocQuoted = `version: 1
 name: signed
 short: signed
-purpose: A demo repository for faust registry_signature tests.
+purpose: A demo repository for jai_faust registry_signature tests.
 path: "."
 `
 
@@ -70,7 +70,7 @@ func TestRegistrySignatureAbsentNoIssues(t *testing.T) {
 func TestRegistrySignatureTamperedFailsClosed(t *testing.T) {
 	// Sign sigDoc, then tamper with the content: mismatch.
 	doc := sigDoc + "registry_signature: " + testSig(sigDoc) + "\n"
-	tampered := strings.Replace(doc, "purpose: A demo repository for faust registry_signature tests.",
+	tampered := strings.Replace(doc, "purpose: A demo repository for jai_faust registry_signature tests.",
 		"purpose: Tampered.", 1)
 	m, issues := Parse([]byte(tampered))
 	if m == nil {
@@ -140,7 +140,7 @@ func TestRegistrySignatureCanonicalization(t *testing.T) {
 }
 
 func TestRegistrySignatureRoundTripEncode(t *testing.T) {
-	// Canonical-form manifest (the form faust itself writes): Encode is
+	// Canonical-form manifest (the form jai_faust itself writes): Encode is
 	// idempotent, so a signature made over the file survives tool rewrites.
 	doc := sigDoc + "registry_signature: " + testSig(sigDoc) + "\n"
 	m, issues := Parse([]byte(doc))

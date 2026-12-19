@@ -13,7 +13,7 @@ package cli
 //
 // Contract 2 (TestSkewHintGenerationMatchesServedSchema): end to end through
 // the CLI, the hint on a skew fixture names the exact `contract_generation`
-// value that the same binary serves via `faust schema --json` — the two
+// value that the same binary serves via `jai_faust schema --json` — the two
 // surfaces read the one computed identifier, so they can never disagree.
 
 import (

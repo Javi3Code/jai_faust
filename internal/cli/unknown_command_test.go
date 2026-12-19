@@ -21,7 +21,7 @@ import (
 const correctiveManifest = `version: 1
 name: demo
 short: demo
-purpose: A demo repository used by faust tests.
+purpose: A demo repository used by jai_faust tests.
 path: "."
 stack:
   - go
@@ -31,9 +31,9 @@ commands:
 `
 
 // correctiveSuffix is the message body after the `unknown command "test": `
-// prefix; text mode prepends `faust: `, JSON mode carries it bare.
-const correctiveSuffix = `faust.yml declares commands.test; faust expands contracts ` +
-	`(faust show, faust plan, faust check) rather than exposing manifest commands as subcommands`
+// prefix; text mode prepends `jai_faust: `, JSON mode carries it bare.
+const correctiveSuffix = `jai_faust.yml declares commands.test; jai_faust expands contracts ` +
+	`(jai_faust show, jai_faust plan, jai_faust check) rather than exposing manifest commands as subcommands`
 
 // correctiveRepo chdirs into a temp dir holding the given manifest and
 // restores the previous cwd on cleanup.
@@ -41,7 +41,7 @@ func correctiveRepo(t *testing.T, manifestYaml string) string {
 	t.Helper()
 	dir := t.TempDir()
 	if manifestYaml != "" {
-		if err := os.WriteFile(filepath.Join(dir, "faust.yml"), []byte(manifestYaml), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "jai_faust.yml"), []byte(manifestYaml), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -53,14 +53,14 @@ func correctiveRepo(t *testing.T, manifestYaml string) string {
 func TestUnknownCommandDeclaredKeyCorrective(t *testing.T) {
 	correctiveRepo(t, correctiveManifest)
 	var stdout, stderr strings.Builder
-	code := Main([]string{"test"}, "faust", &stdout, &stderr, "test")
+	code := Main([]string{"test"}, "jai_faust", &stdout, &stderr, "test")
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1", code)
 	}
 	if stdout.String() != "" {
 		t.Fatalf("stdout must be empty on usage error, got %q", stdout.String())
 	}
-	want := "faust: unknown command \"test\": " + correctiveSuffix + "\n"
+	want := "jai_faust: unknown command \"test\": " + correctiveSuffix + "\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -71,7 +71,7 @@ func TestUnknownCommandDeclaredKeyCorrective(t *testing.T) {
 func TestUnknownCommandDeclaredKeyCorrectiveJSON(t *testing.T) {
 	correctiveRepo(t, correctiveManifest)
 	var stdout, stderr strings.Builder
-	code := Main([]string{"--json", "test"}, "faust", &stdout, &stderr, "test")
+	code := Main([]string{"--json", "test"}, "jai_faust", &stdout, &stderr, "test")
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1", code)
 	}
@@ -109,12 +109,12 @@ func TestUnknownCommandDeclaredKeyViaManifestFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr strings.Builder
-	code := Main([]string{"--manifest", "other.yml", "test"}, "faust", &stdout, &stderr, "test")
+	code := Main([]string{"--manifest", "other.yml", "test"}, "jai_faust", &stdout, &stderr, "test")
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1", code)
 	}
-	want := "faust: unknown command \"test\": other.yml declares commands.test; faust expands " +
-		"contracts (faust show, faust plan, faust check) rather than exposing manifest commands as subcommands\n"
+	want := "jai_faust: unknown command \"test\": other.yml declares commands.test; jai_faust expands " +
+		"contracts (jai_faust show, jai_faust plan, jai_faust check) rather than exposing manifest commands as subcommands\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -125,14 +125,14 @@ func TestUnknownCommandDeclaredKeyViaManifestFlag(t *testing.T) {
 func TestUnknownCommandUnrelatedNameUnchanged(t *testing.T) {
 	correctiveRepo(t, correctiveManifest)
 	var stdout, stderr strings.Builder
-	code := Main([]string{"bogus-command"}, "faust", &stdout, &stderr, "test")
+	code := Main([]string{"bogus-command"}, "jai_faust", &stdout, &stderr, "test")
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1", code)
 	}
 	if stdout.String() != "" {
 		t.Fatalf("stdout must be empty on usage error, got %q", stdout.String())
 	}
-	want := "faust: unknown command \"bogus-command\"\n"
+	want := "jai_faust: unknown command \"bogus-command\"\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -143,14 +143,14 @@ func TestUnknownCommandUnrelatedNameUnchanged(t *testing.T) {
 func TestUnknownCommandMissingManifestUnchanged(t *testing.T) {
 	correctiveRepo(t, "")
 	var stdout, stderr strings.Builder
-	code := Main([]string{"test"}, "faust", &stdout, &stderr, "test")
+	code := Main([]string{"test"}, "jai_faust", &stdout, &stderr, "test")
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1", code)
 	}
 	if stdout.String() != "" {
 		t.Fatalf("stdout must be empty on usage error, got %q", stdout.String())
 	}
-	want := "faust: unknown command \"test\"\n"
+	want := "jai_faust: unknown command \"test\"\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -161,14 +161,14 @@ func TestUnknownCommandMissingManifestUnchanged(t *testing.T) {
 func TestUnknownCommandInvalidManifestUnchanged(t *testing.T) {
 	correctiveRepo(t, correctiveManifest+"\nbogus_section:\n  key: value\n")
 	var stdout, stderr strings.Builder
-	code := Main([]string{"test"}, "faust", &stdout, &stderr, "test")
+	code := Main([]string{"test"}, "jai_faust", &stdout, &stderr, "test")
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1", code)
 	}
 	if stdout.String() != "" {
 		t.Fatalf("stdout must be empty on usage error, got %q", stdout.String())
 	}
-	want := "faust: unknown command \"test\"\n"
+	want := "jai_faust: unknown command \"test\"\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -182,7 +182,7 @@ func TestUnknownCommandManifestFailsValidationUnchanged(t *testing.T) {
 	manifest := `version: 1
 name: Demo
 short: demo
-purpose: A demo repository used by faust tests.
+purpose: A demo repository used by jai_faust tests.
 path: "."
 stack:
   - go
@@ -191,14 +191,14 @@ commands:
 `
 	correctiveRepo(t, manifest)
 	var stdout, stderr strings.Builder
-	code := Main([]string{"test"}, "faust", &stdout, &stderr, "test")
+	code := Main([]string{"test"}, "jai_faust", &stdout, &stderr, "test")
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1", code)
 	}
 	if stdout.String() != "" {
 		t.Fatalf("stdout must be empty on usage error, got %q", stdout.String())
 	}
-	want := "faust: unknown command \"test\"\n"
+	want := "jai_faust: unknown command \"test\"\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want the plain message, got %q (the corrective branch must not fire for a manifest that fails validation)", stderr.String(), want)
 	}

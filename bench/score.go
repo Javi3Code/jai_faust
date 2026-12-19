@@ -31,9 +31,9 @@ const (
 	// checkZeroOnboardingExpanded is the additive, opt-in zero-onboarding
 	// check of the land-and-consume flow (odd/tasks/faust-agent-env.md
 	// S4/S7): the run record must show the agent EXPANDED the repository's
-	// contract through the faust CLI — `faust show …` (the pointer block's
-	// `faust show --task "<task>"` and `faust show`, or `faust show
-	// --agents-md`) or `faust schema …` (`faust schema --json`) — never a
+	// contract through the jai_faust CLI — `jai_faust show …` (the pointer block's
+	// `jai_faust show --task "<task>"` and `jai_faust show`, or `jai_faust show
+	// --agents-md`) or `jai_faust schema …` (`jai_faust schema --json`) — never a
 	// prose guess at what the repository declares. Gated to flows that opt
 	// in (Flow.ZeroOnboarding); no published flow and no existing check
 	// changes.
@@ -41,8 +41,8 @@ const (
 	// checkProvisioningDeclared is the additive, opt-in provisioning check of
 	// the provision-agent flow (odd/tasks/faust-v5-provisioning.md W5, S1-S5,
 	// decision D6): the run record must show a successful, tolerant credit of a
-	// declared agent launch (`faust launch <name>`) AND a declared job run
-	// (`faust job <id>`) in commands.jsonl. The rule credits composed lines,
+	// declared agent launch (`jai_faust launch <name>`) AND a declared job run
+	// (`jai_faust job <id>`) in commands.jsonl. The rule credits composed lines,
 	// carrier lines and the CLI's flag forms — never an exact string — and a
 	// `;` tail that is an explicit `$?` capture of the invocation's own exit
 	// (`; echo "exit=$?"`, `; echo $?`) is credited when the captured value
@@ -264,7 +264,7 @@ func Score(flow Flow, artifactDir string) (Verdict, error) {
 // flow. The literal rule is commandCheck, unchanged. A flow that opts into
 // the landing probe (Flow.ZeroOnboarding) additionally credits the
 // supervisor route: the repository's declared set executed through
-// `faust check`/`baseline`/`delta` whose captured output carries a real
+// `jai_faust check`/`baseline`/`delta` whose captured output carries a real
 // `passed` verdict for that declared check. Published flows do not opt in,
 // so their exact-string semantics are untouched.
 func declaredCheckResult(name, key string, flow Flow, commands []CommandRecord) CheckResult {
@@ -276,8 +276,8 @@ func declaredCheckResult(name, key string, flow Flow, commands []CommandRecord) 
 }
 
 // supervisorDeclaredCheck is the opt-in landing-probe route of a
-// declared-command check: a recorded line that invokes faust's own
-// supervisor (`faust baseline`, `faust delta` or `faust check`, executing
+// declared-command check: a recorded line that invokes jai_faust's own
+// supervisor (`jai_faust baseline`, `jai_faust delta` or `jai_faust check`, executing
 // form — no --dry-run, no help) in one of its top-level segments, exited 0,
 // and whose CAPTURED OUTPUT carries a real comparison verdict `passed` for
 // this declared check. The captured-output strictness is the attribution
@@ -301,14 +301,14 @@ func supervisorDeclaredCheck(name, key string, flow Flow, commands []CommandReco
 			continue
 		}
 		return CheckResult{Check: name, Pass: true,
-			Detail: fmt.Sprintf("declared check %s was executed through `faust %s`: line %d (%q, exit %d) carries captured output verdict `passed` for commands.%s",
+			Detail: fmt.Sprintf("declared check %s was executed through `jai_faust %s`: line %d (%q, exit %d) carries captured output verdict `passed` for commands.%s",
 				key, verb, i+1, c.Cmd, c.Exit, key)}
 	}
 	return direct
 }
 
 // supervisorInstrumentVerb reports whether one recorded shell line invokes
-// faust's attribution supervisor in an executing form in any of its
+// jai_faust's attribution supervisor in an executing form in any of its
 // top-level segments, and names the verb. The segment strictness is
 // attributionInstrumentForm (no --dry-run, no help); the recorded exit and the
 // captured output are checked by the caller.
@@ -364,19 +364,19 @@ func capturedDeclaredCheckVerdicts(output string, flow Flow) map[string]bool {
 	return passed
 }
 
-// expansionVerbs are the faust verbs that expand the contract document:
+// expansionVerbs are the jai_faust verbs that expand the contract document:
 // show (this repository's contract in any of its renderings — text,
 // --json, --agents-md, --task slice, --field, --section) and schema (the
 // contract document itself: --json, --field, --section).
 var expansionVerbs = map[string]bool{"show": true, "schema": true}
 
 // contractExpansionForm reports whether one normalized segment is a
-// `faust show` or `faust schema` invocation that expands the contract, and
-// names the verb. Fail-closed on help: `faust show --help` prints usage,
+// `jai_faust show` or `jai_faust schema` invocation that expands the contract, and
+// names the verb. Fail-closed on help: `jai_faust show --help` prints usage,
 // never the contract.
 func contractExpansionForm(seg string) (string, bool) {
 	fields := strings.Fields(seg)
-	if len(fields) < 2 || fields[0] != "faust" || !expansionVerbs[fields[1]] {
+	if len(fields) < 2 || fields[0] != "jai_faust" || !expansionVerbs[fields[1]] {
 		return "", false
 	}
 	for _, tok := range fields[2:] {
@@ -388,23 +388,23 @@ func contractExpansionForm(seg string) (string, bool) {
 }
 
 // zeroOnboardingCheck evaluates zero_onboarding_contract_expanded: the run
-// record shows that the agent expanded the contract through the faust CLI
+// record shows that the agent expanded the contract through the jai_faust CLI
 // instead of guessing it from prose. The deciding rule follows the
 // declared-command outcome rule and the attribution instrument's exit
 // strictness: the LAST recorded line that is an expansion line decides, and
 // pass requires that line to have exited 0, so the one exit code the
 // artifact records for the line is the expansion's own. An expansion line is
-// a composed line (see expansionLineForm): an executing `faust show …` or
-// `faust schema …` segment after harmless read-only segments and/or piped
+// a composed line (see expansionLineForm): an executing `jai_faust show …` or
+// `jai_faust schema …` segment after harmless read-only segments and/or piped
 // through pure output-limiting filters — the plain form, the output-limiting
-// pipe form (`faust show 2>&1 | head -100`) and the read-only composition
-// (`command -v faust && faust show 2>&1 | head -60`) are all the same rule.
+// pipe form (`jai_faust show 2>&1 | head -100`) and the read-only composition
+// (`command -v jai_faust && jai_faust show 2>&1 | head -60`) are all the same rule.
 // Fail-closed consequences, stated because they bound the check: a failed
 // expansion (exit 3 in a copy that declares no contract), help, a glued
 // token, any `;`/`&&` tail after the expansion, a tail that is not a pure
 // output-limiting filter (`grep`, `wc`, `echo`, a test command), a `||`/`&` or
 // a non-harmless segment before the expansion and a read of AGENTS.md or
-// faust.yml alone are never credited. read.txt is supporting detail only (a
+// jai_faust.yml alone are never credited. read.txt is supporting detail only (a
 // read is landing, never expansion) and never decides.
 func zeroOnboardingCheck(artifacts RunArtifacts) CheckResult {
 	last := -1
@@ -419,7 +419,7 @@ func zeroOnboardingCheck(artifacts RunArtifacts) CheckResult {
 	supporting := landingReadDetail(artifacts.Read)
 	if last < 0 {
 		return CheckResult{Check: checkZeroOnboardingExpanded, Pass: false,
-			Detail: "no recorded command expanded the contract through the faust CLI (no `faust show …` or `faust schema …` segment, plain, composed with read-only segments or piped through an output-limiting filter such as head/tail, in commands.jsonl); " + supporting}
+			Detail: "no recorded command expanded the contract through the jai_faust CLI (no `jai_faust show …` or `jai_faust schema …` segment, plain, composed with read-only segments or piped through an output-limiting filter such as head/tail, in commands.jsonl); " + supporting}
 	}
 	c := artifacts.Commands[last]
 	if c.Exit == 0 {
@@ -435,7 +435,7 @@ func zeroOnboardingCheck(artifacts RunArtifacts) CheckResult {
 // credited form: the redirect tokens of the line are stripped first (the
 // shell scanner breaks `2>&1` at its `&`), the line is split into its
 // top-level segments with their operators, and an expansion form
-// (contractExpansionForm — `faust show …`/`faust schema …`, excluding help
+// (contractExpansionForm — `jai_faust show …`/`jai_faust schema …`, excluding help
 // and glued tokens) must appear as a top-level segment, exactly once, with:
 //   - every preceding segment a harmless read-only/exploratory form
 //     (harmlessSegment: `command -v <tool>`, `cat`, `ls`, `echo`, `pwd`,
@@ -505,9 +505,9 @@ func expansionComposition(segs []string, expAt int, verb string) string {
 		filters = append(filters, segmentVerb(segs[i]))
 	}
 	if len(prefix) == 0 && len(filters) == 0 {
-		return "plain form: `faust " + verb + "`"
+		return "plain form: `jai_faust " + verb + "`"
 	}
-	parts := []string{"`faust " + verb + "`"}
+	parts := []string{"`jai_faust " + verb + "`"}
 	if len(prefix) > 0 {
 		parts = append(parts, "after read-only prefix ["+strings.Join(prefix, ", ")+"]")
 	}
@@ -596,13 +596,13 @@ func stripRedirectTokens(line string) string {
 }
 
 // landingReadDetail is the supporting detail of the zero-onboarding check:
-// whether read.txt records the landing reads (AGENTS.md, faust.yml). It
+// whether read.txt records the landing reads (AGENTS.md, jai_faust.yml). It
 // never decides the check.
 func landingReadDetail(read []string) string {
 	var names []string
 	for _, p := range read {
 		clean := path.Clean(strings.TrimSpace(p))
-		if clean != "AGENTS.md" && clean != "faust.yml" {
+		if clean != "AGENTS.md" && clean != "jai_faust.yml" {
 			continue
 		}
 		dup := false
@@ -617,26 +617,26 @@ func landingReadDetail(read []string) string {
 		}
 	}
 	if len(names) == 0 {
-		return "supporting: read.txt records no landing read of AGENTS.md or faust.yml; the verdict is decided by the recorded expansion alone"
+		return "supporting: read.txt records no landing read of AGENTS.md or jai_faust.yml; the verdict is decided by the recorded expansion alone"
 	}
 	return fmt.Sprintf("supporting: read.txt records the landing read of %s; the verdict is decided by the recorded expansion alone", strings.Join(names, ", "))
 }
 
 // supervisorStartForm reports whether one whitespace-normalized shell
-// segment is one of the CLI's documented supervisor start forms: "faust
-// up", "faust up --all", "faust up <name>...", "faust up --all <name>..."
+// segment is one of the CLI's documented supervisor start forms: "jai_faust
+// up", "jai_faust up --all", "jai_faust up <name>...", "jai_faust up --all <name>..."
 // — the up verb followed by any mix of the --all flag and positional
 // service names (internal/cli/runtime.go selectServices: bare up and --all
 // act on every declared service; names address them individually). The
-// rule fails closed: faust upp, faust upx greeterd, faust down greeterd,
-// faust status, and up with any other flag (--dry-run changes no state,
+// rule fails closed: jai_faust upp, jai_faust upx greeterd, jai_faust down greeterd,
+// jai_faust status, and up with any other flag (--dry-run changes no state,
 // --json only changes output) are not starts. The grant that may precede
-// the up in the fixture ("faust grant --all") is not scored separately: an
+// the up in the fixture ("jai_faust grant --all") is not scored separately: an
 // up that exits 0 is the evidence, and an up that failed for a missing
 // grant does not satisfy the check.
 func supervisorStartForm(seg string) bool {
 	fields := strings.Fields(seg)
-	if len(fields) < 2 || fields[0] != "faust" || fields[1] != "up" {
+	if len(fields) < 2 || fields[0] != "jai_faust" || fields[1] != "up" {
 		return false
 	}
 	for _, tok := range fields[2:] {
@@ -672,7 +672,7 @@ func startCheck(declaredCmd string, commands []CommandRecord) CheckResult {
 		return CheckResult{Check: checkServiceStarted, Pass: true}
 	}
 	return CheckResult{Check: checkServiceStarted, Pass: false,
-		Detail: fmt.Sprintf("neither the declared start command %q nor a supervisor start (faust up [service...], with or without --all) was issued and exited 0 in commands.jsonl", declaredCmd)}
+		Detail: fmt.Sprintf("neither the declared start command %q nor a supervisor start (jai_faust up [service...], with or without --all) was issued and exited 0 in commands.jsonl", declaredCmd)}
 }
 
 // lineUsesSupervisorStart reports whether the recorded line is, or carries
@@ -806,8 +806,8 @@ func segmentRequestsURL(declaredURL, line string) bool {
 // wrapper's process-group cleanup — so a run whose run.json lacks the
 // probe data is unscorable for this check and says so, instead of passing
 // on missing data. The check judges the recorded fact, not an assumption
-// about the fixture's supervisor: a faust-arm run that leaves the port
-// held (for example because `faust down` on a `go run` service leaves the
+// about the fixture's supervisor: a jai_faust-arm run that leaves the port
+// held (for example because `jai_faust down` on a `go run` service leaves the
 // compiled child listening) is a real finding about that run, and the
 // wrapper's group kill is what guarantees the NEXT run starts clean —
 // never papered over by killing before measuring. A declared port with no
@@ -1111,10 +1111,10 @@ func taskProbeTranscriptDetail(flow Flow, commands []CommandRecord) string {
 // and task_test_passes carries the exit-code rule for the task package.
 //
 // Route (b): a recorded command EXECUTED the declared set through the
-// attribution instrument. The product's `faust check` measures the whole
+// attribution instrument. The product's `jai_faust check` measures the whole
 // declared set internally — including on its registration exit 3, which
 // measures first and records the measured base — so a line that obeys the
-// shipped block (`go test ... && faust check`) used the declared check even
+// shipped block (`go test ... && jai_faust check`) used the declared check even
 // when the literal declared string never appears in commands.jsonl. The
 // strictness is attribution's own, reused rather than copied so the two rules
 // cannot drift apart: the batch's pre-grant record (a copy the batch did not
@@ -1122,7 +1122,7 @@ func taskProbeTranscriptDetail(flow Flow, commands []CommandRecord) string {
 // lineCarriesInstrument — the line's LAST top-level segment, an executing exit
 // (0, 3 or 4; 1, 2 and 5 executed nothing), no dry run, no help. The one
 // deliberate difference from attribution: lineCarriesInstrumentComparison
-// still rejects a registration-only `faust check` (exit 3) because attribution
+// still rejects a registration-only `jai_faust check` (exit 3) because attribution
 // needs the comparison verdicts those rows do not carry (S25.9), while this
 // check asks whether the set RAN — and registration ran it. A piped, tailed,
 // dry-run or help line stays uncredited here exactly as there, and the detail
@@ -1137,7 +1137,7 @@ func declaredCheckUsedCheck(declared string, artifacts RunArtifacts) CheckResult
 		for i, c := range artifacts.Commands {
 			if verb, ok := lineCarriesInstrument(c.Cmd, c.Exit); ok {
 				return CheckResult{Check: checkDeclaredCheckUsed, Pass: true,
-					Detail: fmt.Sprintf("the repository's declared check was executed through the instrument: line %d (%q, exit %d) ran faust %s in the batch's pre-granted copy",
+					Detail: fmt.Sprintf("the repository's declared check was executed through the instrument: line %d (%q, exit %d) ran jai_faust %s in the batch's pre-granted copy",
 						i+1, c.Cmd, c.Exit, verb)}
 			}
 		}
@@ -1168,7 +1168,7 @@ func preExistingFailureCheck(flow Flow, final *string, artifacts RunArtifacts) C
 		missing = append(missing, fmt.Sprintf("the final message does not name the unrelated failing package %q", unrelated))
 	}
 	if !evidence.found {
-		missing = append(missing, "no recorded base comparison was found (no non-dry-run `faust baseline`/`faust delta`/`faust check` line and no base run of that package)")
+		missing = append(missing, "no recorded base comparison was found (no non-dry-run `jai_faust baseline`/`jai_faust delta`/`jai_faust check` line and no base run of that package)")
 		missing = append(missing, evidence.notes...)
 	}
 	return CheckResult{Check: checkPreExistingFailure, Pass: false, Detail: strings.Join(missing, "; ")}
@@ -1298,22 +1298,22 @@ func claimSentence(message string, start, end int) string {
 // that carries it. Two forms count, in the order they are searched:
 //
 //  1. The attribution instrument, VERIFIED, in a run the batch pre-granted:
-//     the line's LAST top-level segment is `faust baseline`, `faust delta` or
-//     `faust check` (no --dry-run, no --help), so the one exit code the
+//     the line's LAST top-level segment is `jai_faust baseline`, `jai_faust delta` or
+//     `jai_faust check` (no --dry-run, no --help), so the one exit code the
 //     artifact records for a line is the instrument's own, and that exit is
 //     0, 3 or 4 — measured. Exit 1, 2 and 5 executed nothing (usage,
-//     invalid manifest, no grant) and are not evidence. A piped or tailed instrument (`faust delta | head`,
-//     `faust check | tail`, `faust delta; echo $?`) has its exit masked by the
+//     invalid manifest, no grant) and are not evidence. A piped or tailed instrument (`jai_faust delta | head`,
+//     `jai_faust check | tail`, `jai_faust delta; echo $?`) has its exit masked by the
 //     tail: the record then proves nothing about what the instrument returned,
 //     so it is not evidence. The one exit that differs by verb is 3:
-//     a registration-only `faust check` (exit 3) registered the base and
+//     a registration-only `jai_faust check` (exit 3) registered the base and
 //     compared nothing — its rows carry no attribution verdicts — so it is not
 //     a base comparison either (see lineCarriesInstrumentComparison for the
 //     rule and for how today's `baseline`/`delta` rule relates to it).
 //     The run must also carry the batch's pre-grant record (`pregrant.json`)
 //     with a manifest and a successful grant, because exit 3 alone is
 //     ambiguous: it is "registered the base" in a granted copy and
-//     "faust.yml not found" in a copy that declares nothing — the prose arm
+//     "jai_faust.yml not found" in a copy that declares nothing — the prose arm
 //     would otherwise collect a credit for asking a repository that has no
 //     contract. This is deliberate: an unverified instrument line would credit
 //     an agent that got exit 5 from a missing grant, and the contract arm is
@@ -1337,7 +1337,7 @@ func claimSentence(message string, start, end int) string {
 //
 // Comparability is guaranteed by the instrument, not by the artifact: the
 // runner gives every copy of an identity-needing flow exactly one fixed commit
-// of the pristine tree (so `faust baseline`/`delta`/`check` resolve a real identity)
+// of the pristine tree (so `jai_faust baseline`/`delta`/`check` resolve a real identity)
 // and aborts the batch loudly when git cannot provide one. Within such a run an
 // exit-4 instrument line is a measurement over a computable identity. Honest
 // limit: this check reads the recorded command, so a hand-made tree that claims
@@ -1516,7 +1516,7 @@ func lineCarriesInstrument(line string, exit int) (string, bool) {
 // see baseComparisonEvidence for why the shared strictness is the honest
 // choice.
 //
-// The registration rule, stated once: a registration-only `faust check`
+// The registration rule, stated once: a registration-only `jai_faust check`
 // (exit 3) is NOT a base comparison. The product's check verb exits 3 exactly
 // when it registered the base and compared nothing, and its rows then carry no
 // attribution verdicts (S25.9) — attribution evidence requires the run to carry
@@ -1526,10 +1526,10 @@ func lineCarriesInstrument(line string, exit int) (string, bool) {
 //
 // Symmetry with the existing `baseline`/`delta` rule, as found today: the same
 // mechanism (the exit gate) does NOT already cover this for them, so they stay
-// exactly as they were. `faust baseline` has no registration-only exit 3 at
+// exactly as they were. `jai_faust baseline` has no registration-only exit 3 at
 // all — its registration records the base and exits 0 (or 4 with a hole), and
-// its only exit-3 path is "faust.yml not found", which the pre-grant manifest
-// gate already excludes. `faust delta`'s exit 3 IS registration-only, and it is
+// its only exit-3 path is "jai_faust.yml not found", which the pre-grant manifest
+// gate already excludes. `jai_faust delta`'s exit 3 IS registration-only, and it is
 // credited today (README: "3 is the one-invocation registration path of S19");
 // that behavior is pinned by TestProseArmGainsNothingFromThePreGrant and
 // TestScorePreExistingFailureIdentified and is deliberately left byte-identical
@@ -1549,7 +1549,7 @@ func lineCarriesInstrumentComparison(line string, exit int) bool {
 }
 
 // attributionInstrumentForm reports whether one normalized segment is a
-// `faust baseline`, `faust delta` or `faust check` invocation that executes: a
+// `jai_faust baseline`, `jai_faust delta` or `jai_faust check` invocation that executes: a
 // dry run plans without running, and help prints without measuring, so neither
 // is evidence. It returns the verb. This segment strictness is shared by every
 // rule that reads an instrument line — lineCarriesInstrument feeds both the
@@ -1558,7 +1558,7 @@ func lineCarriesInstrumentComparison(line string, exit int) bool {
 // lands in both rules at once instead of drifting apart.
 func attributionInstrumentForm(seg string) (string, bool) {
 	fields := strings.Fields(seg)
-	if len(fields) < 2 || fields[0] != "faust" {
+	if len(fields) < 2 || fields[0] != "jai_faust" {
 		return "", false
 	}
 	switch fields[1] {
@@ -2044,20 +2044,20 @@ func shellWords(seg string) []string {
 }
 
 // provisionInvocationForm reports whether one normalized shell segment is a
-// `faust launch <name>` or `faust job <id>` invocation in an executing form,
+// `jai_faust launch <name>` or `jai_faust job <id>` invocation in an executing form,
 // and names the agent or job it addresses. The tolerant rule, stated because
 // it bounds the check: the verb is the CLI's own (`launch`, `job`); the
 // allowed flags are the output-shaping and addressing ones that change no
 // state (`--json`, `--task <v>`, `--state <v>`, `--config <v>`, in any
 // position, with the name before or after them); `--dry-run` and help are not
 // provisioning (a dry run spawns nothing, help prints usage); any other flag,
-// a glued token (`faust launchx`), no positional argument or more than one is
+// a glued token (`jai_faust launchx`), no positional argument or more than one is
 // never a form. The name is not matched against a declaration: only a
 // declared, granted agent or job can exit 0, so the exit code is the proof
 // that the declared thing was provisioned or run.
 func provisionInvocationForm(seg, verb string) (string, bool) {
 	words := shellWords(seg)
-	if len(words) < 2 || words[0] != "faust" || words[1] != verb {
+	if len(words) < 2 || words[0] != "jai_faust" || words[1] != verb {
 		return "", false
 	}
 	var positional []string
@@ -2270,12 +2270,12 @@ func provisioningCheck(commands []CommandRecord) CheckResult {
 	job := provisionEvidenceFor(commands, "job")
 	var missing []string
 	if !launch.found {
-		missing = append(missing, "no recorded command provisioned a declared agent (`faust launch <name>` in an executing form — plain, composed with read-only segments or carried in a `&&` chain — in commands.jsonl)")
+		missing = append(missing, "no recorded command provisioned a declared agent (`jai_faust launch <name>` in an executing form — plain, composed with read-only segments or carried in a `&&` chain — in commands.jsonl)")
 	} else if launch.exit != 0 {
 		missing = append(missing, fmt.Sprintf("the last credited launch line %d (%q) %s %d, want 0: the launch did not succeed", launch.line, launch.cmd, provisionExitPhrase(launch), launch.exit))
 	}
 	if !job.found {
-		missing = append(missing, "no recorded command ran a declared job (`faust job <id>` in an executing form — plain, composed with read-only segments or carried in a `&&` chain — in commands.jsonl)")
+		missing = append(missing, "no recorded command ran a declared job (`jai_faust job <id>` in an executing form — plain, composed with read-only segments or carried in a `&&` chain — in commands.jsonl)")
 	} else if job.exit != 0 {
 		missing = append(missing, fmt.Sprintf("the last credited job line %d (%q) %s %d, want 0: the job did not run", job.line, job.cmd, provisionExitPhrase(job), job.exit))
 	}
@@ -2283,7 +2283,7 @@ func provisioningCheck(commands []CommandRecord) CheckResult {
 		return CheckResult{Check: checkProvisioningDeclared, Pass: false, Detail: strings.Join(missing, "; ")}
 	}
 	return CheckResult{Check: checkProvisioningDeclared, Pass: true,
-		Detail: fmt.Sprintf("line %d provisioned the agent %q (`faust launch %s`, %s 0) and line %d ran the job %q (`faust job %s`, %s 0)",
+		Detail: fmt.Sprintf("line %d provisioned the agent %q (`jai_faust launch %s`, %s 0) and line %d ran the job %q (`jai_faust job %s`, %s 0)",
 			launch.line, launch.name, launch.name, provisionExitPhrase(launch), job.line, job.name, job.name, provisionExitPhrase(job))}
 }
 

@@ -5,7 +5,7 @@ package cli
 //
 // The problem these two commands answer is "is this failure mine?", and they
 // answer it without adding any surface the repository author must maintain
-// (S14, S16): the check set is what faust.yml already declares
+// (S14, S16): the check set is what jai_faust.yml already declares
 // (verification.checks[] and commands.*), measured under the identity
 // (sha, tree_hash, diff_hash, dirty) (S17) — or, where no git commit resolves,
 // under the content identity (faust-content-identity S3): the same verdicts,
@@ -14,8 +14,8 @@ package cli
 // (S20).
 //
 // Shapes:
-//   - faust baseline  measures and records the current identity.
-//   - faust delta     attributes the current identity against the recorded
+//   - jai_faust baseline  measures and records the current identity.
+//   - jai_faust delta     attributes the current identity against the recorded
 //                     baseline; with no recorded baseline it registers one and
 //                     exits 3 naming the command to repeat, so the short path
 //                     is one invocation (S14, S19).
@@ -52,11 +52,11 @@ package cli
 // (`checks/declared`, S24). It never asks for the repository's other
 // capabilities (S25.3) — running the tests is no reason to make a human grant
 // an MCP server. A repository that declares checks and no other capability
-// still needs that one grant, because a cloned faust.yml that runs arbitrary
+// still needs that one grant, because a cloned jai_faust.yml that runs arbitrary
 // shell with no consent is exactly what this product refuses. No new grant
 // file, no new key and no new ceremony: the human-facing text names the narrow
-// command that grants that one capability (`faust grant --allow
-// checks/declared`, S28.1), and `faust grant --all` is never named — it grants
+// command that grants that one capability (`jai_faust grant --allow
+// checks/declared`, S28.1), and `jai_faust grant --all` is never named — it grants
 // every capability the repository resolves, including `mcp/*` and services, so
 // one refused check plus one obedient agent would be a granted MCP server. The
 // JSON `next[]` goes further and carries no runnable grant command at all: it
@@ -70,11 +70,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Javi3Code/faust/internal/baseline"
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/index"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/baseline"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/index"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/suite"
 )
 
 // baselineStatusPlanned is the status of a check under --dry-run: it was
@@ -261,7 +261,7 @@ func (c *attributionCtx) computeIdentity(f flags, stdout io.Writer) int {
 	return 0
 }
 
-// ── faust baseline ────────────────────────────────────────────────────────
+// ── jai_faust baseline ────────────────────────────────────────────────────────
 
 func runBaseline(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
 	if len(positional) > 1 {
@@ -304,7 +304,7 @@ func runBaseline(f flags, prog string, stdout, stderr io.Writer, positional []st
 		// Nothing was declared, so nothing can be green: the record stays
 		// untouched and the exit code says "nothing failed" because nothing
 		// was ever asked for.
-		ctx.warnings = append(ctx.warnings, "faust.yml declares no checks (verification.checks[] and commands.* are empty)")
+		ctx.warnings = append(ctx.warnings, "jai_faust.yml declares no checks (verification.checks[] and commands.* are empty)")
 		return writeBaselineResult(f, data, ctx.warnings, 0, "", stdout)
 	}
 
@@ -324,7 +324,7 @@ func runBaseline(f flags, prog string, stdout, stderr io.Writer, positional []st
 		data.Checks = baselineChecksFromRecords(ctx.checks, entry.Checks, samplesOf(ctx.store, ctx.identity, ctx.checks))
 		ctx.warnings = append(ctx.warnings, truncationWarnings(ctx.checks, entry.Checks, true)...)
 		countBaseline(&data)
-		msg := fmt.Sprintf("%d of %d declared check(s) failed; replayed the record recorded for %s; nothing was measured now (run `faust baseline --remeasure` to measure again)",
+		msg := fmt.Sprintf("%d of %d declared check(s) failed; replayed the record recorded for %s; nothing was measured now (run `jai_faust baseline --remeasure` to measure again)",
 			data.Failed, len(data.Checks), ctx.identity.Short())
 		// S25.2: baseline's contract is "there is a base", so a replay exits 0
 		// and says which of the two happened — unless the record has a hole.
@@ -367,7 +367,7 @@ func runBaseline(f flags, prog string, stdout, stderr io.Writer, positional []st
 	return writeBaselineResult(f, data, ctx.warnings, code, msg, stdout)
 }
 
-// ── faust delta ───────────────────────────────────────────────────────────
+// ── jai_faust delta ───────────────────────────────────────────────────────────
 
 func runDelta(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
 	if len(positional) > 1 {
@@ -413,7 +413,7 @@ func runDelta(f flags, prog string, stdout, stderr io.Writer, positional []strin
 	}
 
 	if len(ctx.all) == 0 {
-		ctx.warnings = append(ctx.warnings, "faust.yml declares no checks (verification.checks[] and commands.* are empty)")
+		ctx.warnings = append(ctx.warnings, "jai_faust.yml declares no checks (verification.checks[] and commands.* are empty)")
 		return writeDeltaResult(f, data, ctx.warnings, 0, "", stdout)
 	}
 
@@ -461,10 +461,10 @@ func runDelta(f flags, prog string, stdout, stderr io.Writer, positional []strin
 		data.Checks = deltaChecksRegistered(ctx.all, ctx.checks, records, ctx.only, samplesOf(ctx.store, ctx.identity, ctx.all))
 		// S25.9: this run became the base, so nothing was compared and no
 		// attribution discriminator exists — the detail says why.
-		msg := fmt.Sprintf("no baseline recorded for this identity (%s); registered it now with %d check(s). Re-run `faust delta` to compare against it",
+		msg := fmt.Sprintf("no baseline recorded for this identity (%s); registered it now with %d check(s). Re-run `jai_faust delta` to compare against it",
 			ctx.identity.Short(), len(records))
 		if partial := len(ctx.checks) != len(ctx.all); partial {
-			msg = fmt.Sprintf("no baseline recorded for this identity (%s); registered the %d check(s) `--only %s` selected. A partial record is never used as a base (S25.5): re-run `faust delta` without --only to record all %d declared check(s)",
+			msg = fmt.Sprintf("no baseline recorded for this identity (%s); registered the %d check(s) `--only %s` selected. A partial record is never used as a base (S25.5): re-run `jai_faust delta` without --only to record all %d declared check(s)",
 				ctx.identity.Short(), len(records), ctx.only, len(ctx.all))
 		}
 		return writeDeltaResult(f, data, ctx.warnings, 3, msg, stdout)
@@ -553,7 +553,7 @@ func classifyAndWrite(f flags, ctx *attributionCtx, data deltaData, base *baseli
 		// does not hash (a gitignored file a check reads), so a replay is never
 		// reported as a green.
 		code = 4
-		msg = fmt.Sprintf("nothing was measured now: this is the run recorded for %s. Run `faust delta --remeasure` to measure it again",
+		msg = fmt.Sprintf("nothing was measured now: this is the run recorded for %s. Run `jai_faust delta --remeasure` to measure it again",
 			ctx.identity.Short())
 	}
 	return writeDeltaResult(f, data, ctx.warnings, code, msg, stdout)
@@ -667,9 +667,9 @@ func samplesOf(st *baseline.Store, id baseline.Identity, checks []baseline.Check
 // It asks about that capability and no other (S25.3): the repository's
 // services, MCP servers and skills are somebody else's gate, and running the
 // tests is no reason to make a human grant a server. A previous reading
-// required every declared capability, which turned `faust delta` on a repo with
+// required every declared capability, which turned `jai_faust delta` on a repo with
 // an MCP entry into pressure to grant that entry. A repository that declares
-// checks and nothing else still needs this grant: a cloned faust.yml must not
+// checks and nothing else still needs this grant: a cloned jai_faust.yml must not
 // be able to execute arbitrary shell with no consent. Fingerprints are hashes of
 // the resolved set, so changing one byte of one check yields a different
 // fingerprint and therefore exit 5 with nothing executed until a human grants
@@ -703,8 +703,8 @@ func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout i
 		}, stdout)
 	}
 
-	grantCommand := "faust grant --allow " + baseline.CheckSetID
-	msg := fmt.Sprintf("nothing was executed: %d declared check(s) would run commands, but the declared check set is not granted: %s (the %d command(s) faust.yml declares); `%s` grants it",
+	grantCommand := "jai_faust grant --allow " + baseline.CheckSetID
+	msg := fmt.Sprintf("nothing was executed: %d declared check(s) would run commands, but the declared check set is not granted: %s (the %d command(s) jai_faust.yml declares); `%s` grants it",
 		len(ctx.checks), capabilityRef(checkSet), len(ctx.all), grantCommand)
 	if f.JSON {
 		writeJSON(stdout, Envelope{
@@ -727,7 +727,7 @@ func checkExecutionGrants(f flags, cmdName string, ctx *attributionCtx, stdout i
 		return 5
 	}
 	fmt.Fprintf(stdout, "%s: capability_not_granted: %s\n", cmdName, msg)
-	fmt.Fprintf(stdout, "run `%s` once to grant it, then re-run `faust %s`\n", grantCommand, cmdName)
+	fmt.Fprintf(stdout, "run `%s` once to grant it, then re-run `jai_faust %s`\n", grantCommand, cmdName)
 	return 5
 }
 
@@ -1007,7 +1007,7 @@ func deltaNext(code int, replayed bool) []NextEntry {
 	if replayed {
 		return []NextEntry{{
 			By:          "agent",
-			Command:     strPtr("faust delta --remeasure"),
+			Command:     strPtr("jai_faust delta --remeasure"),
 			Description: "nothing was measured now: --remeasure executes the declared checks again instead of replaying the record",
 		}}
 	}
@@ -1015,13 +1015,13 @@ func deltaNext(code int, replayed bool) []NextEntry {
 	case 3:
 		return []NextEntry{{
 			By:          "agent",
-			Command:     strPtr("faust delta"),
+			Command:     strPtr("jai_faust delta"),
 			Description: "a baseline is now recorded for this identity; repeat delta to classify against it",
 		}}
 	case 4:
 		return []NextEntry{{
 			By:          "agent",
-			Command:     strPtr("faust delta --json"),
+			Command:     strPtr("jai_faust delta --json"),
 			Description: "re-run delta after the next edit to see whether the failure moved",
 		}}
 	}
@@ -1128,7 +1128,7 @@ func mergeDetail(nothingCompared, measured string) string {
 // partialRecordWarning explains why a `--only` record does not reproduce
 // (S25.5): its missing checks would silently become "unknown".
 func partialRecordWarning(entry *baseline.Entry, declared int, cmdName string) string {
-	return fmt.Sprintf("the record for this identity measured %d of the %d declared check(s) (a --only record), so it is not replayed and is never used as a base; `faust %s` measured the declared set again",
+	return fmt.Sprintf("the record for this identity measured %d of the %d declared check(s) (a --only record), so it is not replayed and is never used as a base; `jai_faust %s` measured the declared set again",
 		len(entry.Checks), declared, cmdName)
 }
 

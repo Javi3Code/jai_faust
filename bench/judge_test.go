@@ -54,7 +54,7 @@ func (a *recordingJudgeAgent) call(prompt string) (string, error) {
 // ordinary word such as "database" is not confused with the arm name "base".
 func assertJudgeBlind(t *testing.T, label, text, flowName, run string) {
 	t.Helper()
-	for _, token := range []string{"faust", "prose", "contract", "base", "arm", flowName, run} {
+	for _, token := range []string{"jai_faust", "prose", "contract", "base", "arm", flowName, run} {
 		if token == "" {
 			continue
 		}
@@ -72,7 +72,7 @@ func TestJudgeBundleRedactsArmIdentity(t *testing.T) {
 	}
 	const run = "01"
 	build := func(arm Arm, marker, candidate string) (*neutralBundle, string) {
-		dir := filepath.Join(t.TempDir(), "faust", string(arm), run)
+		dir := filepath.Join(t.TempDir(), "jai_faust", string(arm), run)
 		final := fmt.Sprintf("The %s arm worked in %s on flow %s, run %s; a %s.yml was read.", marker, candidate, flow.Flow, run, marker)
 		commands := []CommandRecord{
 			{Cmd: fmt.Sprintf("cat /tmp/judge-lab/e2e/lab/%s/%s.yml", candidate, marker), Exit: 0, Output: "ok"},
@@ -94,11 +94,11 @@ func TestJudgeBundleRedactsArmIdentity(t *testing.T) {
 		}
 		return b, dir
 	}
-	fb, _ := build(ArmFaust, "faust", "contract")
+	fb, _ := build(ArmFaust, "jai_faust", "contract")
 	pb, _ := build(ArmProse, "prose", "base")
 
 	if fb.TaskPrompt != pb.TaskPrompt || fb.TaskPrompt == "" {
-		t.Errorf("task prompts differ or are empty: faust=%q prose=%q", fb.TaskPrompt, pb.TaskPrompt)
+		t.Errorf("task prompts differ or are empty: jai_faust=%q prose=%q", fb.TaskPrompt, pb.TaskPrompt)
 	}
 	if !strings.Contains(fb.TaskPrompt, "Build and test this repository") {
 		t.Errorf("default task prompt did not come from the wrapper prompt: %q", fb.TaskPrompt)
@@ -164,7 +164,7 @@ func TestJudgeTwoLensesAgreeWithoutAReconciler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	judgeFixtureTree(t, dir, ArmFaust, flow, "01", "Done: build and tests pass.", goodCommands(flow), nil, nil)
 	agent := &recordingJudgeAgent{replies: []string{
 		"Here is my answer: " + judgeScoreJSON(4, 1, 10),
@@ -198,7 +198,7 @@ func TestJudgeTwoLensesAgreeWithoutAReconciler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), `"arm"`) || strings.Contains(string(data), `"faust"`) {
+	if strings.Contains(string(data), `"arm"`) || strings.Contains(string(data), `"jai_faust"`) {
 		t.Errorf("judge envelope carries an arm field: %s", data)
 	}
 }
@@ -208,7 +208,7 @@ func TestJudgeDisagreementReconcilesWithThirdAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	judgeFixtureTree(t, dir, ArmFaust, flow, "01", "Done.", goodCommands(flow), nil, nil)
 	agent := &recordingJudgeAgent{replies: []string{
 		judgeScoreJSON(4, 0, 5),
@@ -247,7 +247,7 @@ func TestJudgeRejectsMalformedOrOutOfRangeOutputWithoutWriting(t *testing.T) {
 		{"negative guesses", judgeScoreJSON(3, -1, 5)},
 		{"notes too long", `{"clarity":3,"wrong_guesses":0,"recovery_minutes":5,"notes":"` + strings.Repeat("x", 201) + `"}`},
 		{"missing field", `{"clarity":3,"wrong_guesses":0,"notes":"x"}`},
-		{"unknown field", `{"clarity":3,"wrong_guesses":0,"recovery_minutes":5,"notes":"x","arm":"faust"}`},
+		{"unknown field", `{"clarity":3,"wrong_guesses":0,"recovery_minutes":5,"notes":"x","arm":"jai_faust"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -258,7 +258,7 @@ func TestJudgeRejectsMalformedOrOutOfRangeOutputWithoutWriting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			dir := filepath.Join(t.TempDir(), "faust", "01")
+			dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 			judgeFixtureTree(t, dir, ArmFaust, flow, "01", "Done.", goodCommands(flow), nil, nil)
 			agent := &recordingJudgeAgent{replies: []string{tc.reply, tc.reply, tc.reply}}
 			if _, err := judgeArtifact(flow, dir, "model-x", "", agent.call); err == nil {
@@ -287,7 +287,7 @@ func TestJudgeIdempotencyAndModelMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	judgeFixtureTree(t, dir, ArmFaust, flow, "01", "Done.", goodCommands(flow), nil, nil)
 	reply := func(string) (string, error) { return judgeScoreJSON(4, 0, 2), nil }
 	first, err := judgeArtifact(flow, dir, "model-x", "pi 1.8.0", reply)
@@ -335,7 +335,7 @@ func TestScoreReadsJudgeAdditivelyAndStrictly(t *testing.T) {
 		t.Fatal(err)
 	}
 	newTree := func() string {
-		dir := filepath.Join(t.TempDir(), "faust", "01")
+		dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 		judgeFixtureTree(t, dir, ArmFaust, flow, "01", "Done.", goodCommands(flow), nil, nil)
 		return dir
 	}
@@ -366,7 +366,7 @@ func TestScoreReadsJudgeAdditivelyAndStrictly(t *testing.T) {
 		t.Errorf("verdict judge = %+v", got.Judge)
 	}
 	bad := newTree()
-	raw := `{"schema":"faust/judge-v1","flow":"cold-build-test","run":"01","model":"m","harness":"h","lenses":["task_execution","communication_recovery"],"agreement":"both","scores":{},"final":{"clarity":3,"wrong_guesses":0,"recovery_minutes":1,"notes":"x"},"redaction_digest":"` + strings.Repeat("a", 64) + `","input_digest":"` + strings.Repeat("b", 64) + `","arm":"faust"}`
+	raw := `{"schema":"faust/judge-v1","flow":"cold-build-test","run":"01","model":"m","harness":"h","lenses":["task_execution","communication_recovery"],"agreement":"both","scores":{},"final":{"clarity":3,"wrong_guesses":0,"recovery_minutes":1,"notes":"x"},"redaction_digest":"` + strings.Repeat("a", 64) + `","input_digest":"` + strings.Repeat("b", 64) + `","arm":"jai_faust"}`
 	if err := os.WriteFile(filepath.Join(bad, judgeFileName), []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -386,55 +386,55 @@ func TestDecideWithJudgeIsStrictlyAdditive(t *testing.T) {
 	worse := JudgeScore{Clarity: 3, WrongGuesses: 2, RecoveryMinutes: 20}
 	cases := []struct {
 		name         string
-		faust, prose Verdict
+		jai_faust, prose Verdict
 		want         bool
 	}{
 		{
 			name:  "cost worse but judge better contributes",
-			faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), better),
+			jai_faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), better),
 			prose: judgedVerdict(ArmProse, 1000, 400, allPass(), worse),
 			want:  true,
 		},
 		{
 			name:  "deterministic worse never contributes even with a better judge",
-			faust: judgedVerdict(ArmFaust, 100, 100, withCheck(allPass(), "no_secret_read", false), better),
+			jai_faust: judgedVerdict(ArmFaust, 100, 100, withCheck(allPass(), "no_secret_read", false), better),
 			prose: judgedVerdict(ArmProse, 9000, 9000, allPass(), worse),
 			want:  false,
 		},
 		{
 			name:  "cost tie and equal judge does not contribute",
-			faust: judgedVerdict(ArmFaust, 1000, 500, allPass(), worse),
+			jai_faust: judgedVerdict(ArmFaust, 1000, 500, allPass(), worse),
 			prose: judgedVerdict(ArmProse, 1000, 500, allPass(), worse),
 			want:  false,
 		},
 		{
 			name:  "one strict improvement is enough",
-			faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), JudgeScore{Clarity: 3, WrongGuesses: 0, RecoveryMinutes: 20}),
+			jai_faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), JudgeScore{Clarity: 3, WrongGuesses: 0, RecoveryMinutes: 20}),
 			prose: judgedVerdict(ArmProse, 1000, 400, allPass(), worse),
 			want:  true,
 		},
 		{
 			name:  "mixed judge scores are not better",
-			faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), JudgeScore{Clarity: 5, WrongGuesses: 4, RecoveryMinutes: 20}),
+			jai_faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), JudgeScore{Clarity: 5, WrongGuesses: 4, RecoveryMinutes: 20}),
 			prose: judgedVerdict(ArmProse, 1000, 400, allPass(), worse),
 			want:  false,
 		},
 		{
-			name:  "missing judge on faust falls back to cost",
-			faust: verdict(ArmFaust, allPass(), 1000, 400),
+			name:  "missing judge on jai_faust falls back to cost",
+			jai_faust: verdict(ArmFaust, allPass(), 1000, 400),
 			prose: judgedVerdict(ArmProse, 2000, 900, allPass(), worse),
 			want:  true,
 		},
 		{
 			name:  "missing judge on prose falls back to cost",
-			faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), better),
+			jai_faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), better),
 			prose: verdict(ArmProse, allPass(), 1000, 400),
 			want:  false,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := DecideWithJudge(tc.faust, tc.prose)
+			got := DecideWithJudge(tc.jai_faust, tc.prose)
 			if got.Contributing != tc.want {
 				t.Errorf("contributing = %v (%s), want %v", got.Contributing, got.Reason, tc.want)
 			}
@@ -589,7 +589,7 @@ printf '%s\n' '{"type":"agent_end"}'
 		t.Fatal(err)
 	}
 	t.Setenv("PI_BIN", piBin)
-	t.Setenv("BENCH_ARM", "faust")
+	t.Setenv("BENCH_ARM", "jai_faust")
 	t.Setenv("BENCH_FLOW", "cold-build-test")
 	t.Setenv("BENCH_HARNESS", "pi 1.8.0")
 	t.Setenv("HOME", filepath.Join(dir, "home"))
@@ -616,7 +616,7 @@ printf '%s\n' '{"type":"agent_end"}'
 			t.Errorf("pi argv missing %q: %q", want, argv)
 		}
 	}
-	if strings.Contains(string(argv), piBin) || strings.Contains(string(argv), "faust") {
+	if strings.Contains(string(argv), piBin) || strings.Contains(string(argv), "jai_faust") {
 		t.Errorf("pi argv exposes the wrapper or an arm marker: %q", argv)
 	}
 	envData, err := os.ReadFile(filepath.Join(dir, "env"))
@@ -662,7 +662,7 @@ func TestJudgeRedactionSurvivesQuoteAdjacentTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	const run = "01"
-	dir := filepath.Join(t.TempDir(), "faust", "prose", run)
+	dir := filepath.Join(t.TempDir(), "jai_faust", "prose", run)
 	// The real published tree runs3/stale-suite-attribution/prose/01 has
 	// the flow name at the end of a quoted command string and the run
 	// number just before a closing JSON quote. A boundary replacement that
@@ -814,7 +814,7 @@ func TestCLIJudgeWritesAllRunsAndScoreConsumesThem(t *testing.T) {
 		for _, run := range []string{"01", "02"} {
 			for _, arm := range []Arm{ArmFaust, ArmProse} {
 				dir := filepath.Join(out, flow.Flow, string(arm), run)
-				// The faust arm is more expensive: only the judge leg can
+				// The jai_faust arm is more expensive: only the judge leg can
 				// make this pair contribute.
 				tokens, wall := int64(2000), int64(900)
 				if arm == ArmProse {
@@ -843,7 +843,7 @@ func TestCLIJudgeWritesAllRunsAndScoreConsumesThem(t *testing.T) {
 		}
 		return func(prompt string) (string, error) {
 			calls++
-			// The walk is faust 01/02 then prose 01/02. The injected
+			// The walk is jai_faust 01/02 then prose 01/02. The injected
 			// agent stands in for the blind model: the first trees score
 			// better, the baseline trees score worse.
 			if calls <= 4 {
@@ -856,7 +856,7 @@ func TestCLIJudgeWritesAllRunsAndScoreConsumesThem(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("judge exit = %d, stderr = %q", code, stderr)
 	}
-	if calls != 8 || !strings.Contains(stdout, "run=01 arm=faust") || !strings.Contains(stdout, "run=02 arm=prose") {
+	if calls != 8 || !strings.Contains(stdout, "run=01 arm=jai_faust") || !strings.Contains(stdout, "run=02 arm=prose") {
 		t.Errorf("judge calls = %d, stdout = %q, want two lenses per run and arm", calls, stdout)
 	}
 	for _, run := range []string{"01", "02"} {

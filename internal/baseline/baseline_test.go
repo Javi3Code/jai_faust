@@ -1,7 +1,7 @@
 package baseline
 
 // Unit tests for the attribution core (T62/S14-S22): identity of a
-// measurement, enumeration of the checks faust.yml already declares,
+// measurement, enumeration of the checks jai_faust.yml already declares,
 // execution with timeout and captured output, the output digest, the
 // classification vocabulary and the atomic per-repo store with replay and
 // retention. Every test uses temporary directories; nothing here reads or
@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 // ── helpers ───────────────────────────────────────────────────────────────
@@ -44,7 +44,7 @@ func gitRun(t *testing.T, dir string, args ...string) string {
 func gitCommit(t *testing.T, dir, msg string) {
 	t.Helper()
 	gitRun(t, dir, "add", "-A")
-	gitRun(t, dir, "-c", "user.name=faust", "-c", "user.email=faust@example.invalid",
+	gitRun(t, dir, "-c", "user.name=jai_faust", "-c", "user.email=jai_faust@example.invalid",
 		"-c", "commit.gpgsign=false", "commit", "-q", "-m", msg)
 }
 
@@ -199,7 +199,7 @@ func TestIdentityRefIsTheBaseCommit(t *testing.T) {
 func contentRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "faust.yml"), "version: 1\nname: demo\nshort: demo\npurpose: Content identity repository.\npath: \".\"\n")
+	writeFile(t, filepath.Join(dir, "jai_faust.yml"), "version: 1\nname: demo\nshort: demo\npurpose: Content identity repository.\npath: \".\"\n")
 	writeFile(t, filepath.Join(dir, "src.txt"), "ok\n")
 	writeFile(t, filepath.Join(dir, ".gitignore"), "counter.txt\n*.log\nlogs/\n/root-only.txt\n")
 	return dir

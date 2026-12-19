@@ -135,7 +135,7 @@ func TestRunnerRecordsAFailedExecution(t *testing.T) {
 func TestScoreRefusesRunsThatDidNotHappen(t *testing.T) {
 	flow := attributionFlow(t)
 	t.Run("the runner's failure marker", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "faust", "01")
+		dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 		writeAttribution(t, dir, attributionMeta(t, flow, "Implemented Slug."), nil, greenProbe(), grantedPreGrant(), nil, nil)
 		if err := os.WriteFile(filepath.Join(dir, runFailedName), []byte("agent command exited 7\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -146,7 +146,7 @@ func TestScoreRefusesRunsThatDidNotHappen(t *testing.T) {
 		}
 	})
 	t.Run("the wrapper's error member", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "faust", "01")
+		dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 		writeAttribution(t, dir, attributionMeta(t, flow, "Implemented Slug."), nil, greenProbe(), grantedPreGrant(), nil, nil)
 		raw, err := os.ReadFile(filepath.Join(dir, runJSONName))
 		if err != nil {
@@ -170,7 +170,7 @@ func TestScoreRefusesRunsThatDidNotHappen(t *testing.T) {
 		}
 	})
 	t.Run("a tree that recorded nothing (the legacy empty-stream shape)", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "faust", "01")
+		dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 		meta := goodMeta(ArmFaust)
 		meta.Flow = flow.Flow
 		meta.Tokens = 0
@@ -182,7 +182,7 @@ func TestScoreRefusesRunsThatDidNotHappen(t *testing.T) {
 		}
 	})
 	t.Run("recorded evidence with a broken answer is still scored", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "faust", "01")
+		dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 		meta := goodMeta(ArmFaust)
 		meta.Flow = flow.Flow
 		meta.FinalMessage = nil
@@ -208,7 +208,7 @@ func TestUnscorableIsNotAFailure(t *testing.T) {
 	flow := attributionFlow(t)
 	meta := attributionMeta(t, flow, "Implemented Slug in notes. The declared check still fails in ./archive.")
 	meta.FinalMessage = nil
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	// A legacy tree: commands recorded, no probe, no answer.
 	writeRunTree(t, dir, meta, []CommandRecord{{Cmd: flow.Commands[testCommandKey], Exit: 1}}, nil, nil)
 	v, err := Score(flow, dir)

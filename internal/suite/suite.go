@@ -27,9 +27,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Javi3Code/faust/internal/atomicfs"
-	"github.com/Javi3Code/faust/internal/baseline"
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/internal/baseline"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 // FileName is the lockfile name at the repository root (SPEC §1.3).
@@ -179,7 +179,7 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 
 	// setup/validation (T78/S41): executing the declared setup validation
 	// commands is a capability, derived from setup.validation_commands as it
-	// already is. `faust up` gates on it before any service starts.
+	// already is. `jai_faust up` gates on it before any service starts.
 	if setupSet := SetupSet(m); setupSet != nil {
 		caps = append(caps, *setupSet)
 	}
@@ -316,7 +316,7 @@ func sortedCopy(s []string) []string {
 //   - prompts: the {id, text} of every declared prompt in declaration order
 //     (empty list when none are declared). At W2 prompt matching is "all
 //     declared prompts"; trigger/when resolution belongs to W4 launch.
-//   - cmd/cwd/env (v5 W1b): the spawn declaration — the command faust spawns
+//   - cmd/cwd/env (v5 W1b): the spawn declaration — the command jai_faust spawns
 //     via sh -c, the repo-relative working directory and the environment. The
 //     optional fields normalize deterministically (cmd/cwd "", env {}), and the
 //     env map keys sort through the JSON encoding, so the document shape is
@@ -720,7 +720,7 @@ func Apply(m *manifest.Manifest, repoRoot, lockPath, stateDir string, manifestHa
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, &ApplyError{Exit: 2, Code: "config_invalid",
-				Msg: "faust.lock not found; run faust suite lock first"}
+				Msg: "faust.lock not found; run jai_faust suite lock first"}
 		}
 		return nil, &ApplyError{Exit: 2, Code: "config_invalid",
 			Msg: "cannot read lockfile: " + err.Error()}
@@ -740,13 +740,13 @@ func Apply(m *manifest.Manifest, repoRoot, lockPath, stateDir string, manifestHa
 		e, ok := lockMap[id]
 		if !ok || e.Fingerprint != dc.Fingerprint {
 			return nil, &ApplyError{Exit: 2, Code: "config_invalid",
-				Msg: "plan is stale: " + id + " is not locked as declared; run faust suite lock"}
+				Msg: "plan is stale: " + id + " is not locked as declared; run jai_faust suite lock"}
 		}
 	}
 	for id := range lockMap {
 		if _, ok := declMap[id]; !ok {
 			return nil, &ApplyError{Exit: 2, Code: "config_invalid",
-				Msg: "plan is stale: " + id + " is locked but no longer declared; run faust suite lock"}
+				Msg: "plan is stale: " + id + " is locked but no longer declared; run jai_faust suite lock"}
 		}
 	}
 

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 func renderAgentsMDString(m *manifest.Manifest) string {
@@ -35,7 +35,7 @@ func testManifest() *manifest.Manifest {
 }
 
 // The services section: one line per service (name + where it serves), then
-// the faust up/down semantics line and the grant line. Exact bytes.
+// the jai_faust up/down semantics line and the grant line. Exact bytes.
 func TestAgentsMDBlockServicesSection(t *testing.T) {
 	m := testManifest()
 	port := 5432
@@ -51,29 +51,29 @@ func TestAgentsMDBlockServicesSection(t *testing.T) {
 			Readiness: manifest.Readiness{Port: &port},
 		},
 	}
-	want := `<!-- faust:begin -->
-## faust
+	want := `<!-- jai_faust:begin -->
+## jai_faust
 
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./...`" + `
 
 Attribution:
-- baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
-- delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
-- check: ` + "`faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
+- baseline: ` + "`jai_faust baseline`" + ` records what each declared check returned at this tree.
+- delta: ` + "`jai_faust delta`" + ` names the declared checks that newly fail against that record.
+- check: ` + "`jai_faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
 
 Services:
 - greeterd: http://127.0.0.1:18321/health
 - db: port 5432
 
-` + "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant; without one `faust up` exits 5 (`capability_not_granted`)." + `
+` + "`jai_faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `jai_faust up` exits 4. `jai_faust down [service...]` stops them together with the processes they started. Starting them requires a grant; without one `jai_faust up` exits 5 (`capability_not_granted`)." + `
 
 Denied paths:
 - ` + "`secret/**`" + `
 
-Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
-<!-- faust:end -->
+Degraded mode: the committed ` + "`jai_faust.yml`" + ` at the repository root is the contract to read directly when ` + "`jai_faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`jai_faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
+<!-- jai_faust:end -->
 `
 	got := renderAgentsMDString(m)
 	if got != want {
@@ -85,29 +85,29 @@ Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the
 // content: byte-for-byte pin (new definition) so the no-services case never
 // grows a Services section or an up/down/grant mention.
 func TestAgentsMDBlockNoServicesPinned(t *testing.T) {
-	want := `<!-- faust:begin -->
-## faust
+	want := `<!-- jai_faust:begin -->
+## jai_faust
 
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./...`" + `
 
 Attribution:
-- baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
-- delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
-- check: ` + "`faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
+- baseline: ` + "`jai_faust baseline`" + ` records what each declared check returned at this tree.
+- delta: ` + "`jai_faust delta`" + ` names the declared checks that newly fail against that record.
+- check: ` + "`jai_faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
 
 Denied paths:
 - ` + "`secret/**`" + `
 
-Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
-<!-- faust:end -->
+Degraded mode: the committed ` + "`jai_faust.yml`" + ` at the repository root is the contract to read directly when ` + "`jai_faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`jai_faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
+<!-- jai_faust:end -->
 `
 	got := renderAgentsMDString(testManifest())
 	if got != want {
 		t.Fatalf("no-services block changed:\ngot:\n%s\nwant:\n%s", got, want)
 	}
-	if strings.Contains(got, "Services:") || strings.Contains(got, "faust up") {
+	if strings.Contains(got, "Services:") || strings.Contains(got, "jai_faust up") {
 		t.Fatalf("no-services block must not mention services:\n%s", got)
 	}
 }
@@ -146,16 +146,16 @@ func TestAgentsMDBlockSpecialCharsContained(t *testing.T) {
 	if !strings.Contains(svcLines[0], "db") || !strings.Contains(svcLines[0], "http://x/health") {
 		t.Fatalf("service line lost name or URL: %q", svcLines[0])
 	}
-	if !strings.Contains(svcLines[0], "[faust:end]") {
+	if !strings.Contains(svcLines[0], "[jai_faust:end]") {
 		t.Fatalf("injected marker text must be neutralized, not literal: %q", svcLines[0])
 	}
 }
 
-// The block must never tell the reader to go read faust.yml as the primary
+// The block must never tell the reader to go read jai_faust.yml as the primary
 // source: that imperative is the measured cost — the agent pays for the block
-// AND the YAML. The block is the summary; faust.yml is the detail source. The
+// AND the YAML. The block is the summary; jai_faust.yml is the detail source. The
 // degraded-mode fallback line (S1.1) is the documented exception: it names the
-// contract path only for the degraded case (`faust` unavailable or
+// contract path only for the degraded case (`jai_faust` unavailable or
 // `unknown_field`), never as the primary interface, so it is stripped before
 // the imperative scan. Word-boundary match, so "readiness" never trips it.
 func TestAgentsMDBlockNoReadImperative(t *testing.T) {
@@ -200,23 +200,23 @@ func TestAgentsMDBlockLogOnlyService(t *testing.T) {
 // about the commands, never an instruction to the reader: the block is the
 // summary, so it states what each command answers and the agent decides.
 func TestAgentsMDBlockAttributionLines(t *testing.T) {
-	want := `<!-- faust:begin -->
-## faust
+	want := `<!-- jai_faust:begin -->
+## jai_faust
 
 Commands:
 - build: ` + "`go build ./...`" + `
 - test: ` + "`go test ./...`" + `
 
 Attribution:
-- baseline: ` + "`faust baseline`" + ` records what each declared check returned at this tree.
-- delta: ` + "`faust delta`" + ` names the declared checks that newly fail against that record.
-- check: ` + "`faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
+- baseline: ` + "`jai_faust baseline`" + ` records what each declared check returned at this tree.
+- delta: ` + "`jai_faust delta`" + ` names the declared checks that newly fail against that record.
+- check: ` + "`jai_faust check`" + ` measures the declared checks and attributes them against that record in one invocation.
 
 Denied paths:
 - ` + "`secret/**`" + `
 
-Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
-<!-- faust:end -->
+Degraded mode: the committed ` + "`jai_faust.yml`" + ` at the repository root is the contract to read directly when ` + "`jai_faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`jai_faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
+<!-- jai_faust:end -->
 `
 	got := renderAgentsMDString(testManifest())
 	if got != want {
@@ -239,14 +239,14 @@ func TestAgentsMDBlockNoChecksPinned(t *testing.T) {
 			DenyPaths: []string{"secret/**"},
 		},
 	}
-	want := `<!-- faust:begin -->
-## faust
+	want := `<!-- jai_faust:begin -->
+## jai_faust
 
 Denied paths:
 - ` + "`secret/**`" + `
 
-Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the contract to read directly when ` + "`faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
-<!-- faust:end -->
+Degraded mode: the committed ` + "`jai_faust.yml`" + ` at the repository root is the contract to read directly when ` + "`jai_faust`" + ` is unavailable or reports ` + "`unknown_field`" + `; machine grants are not in it. ` + "`jai_faust show --task \"<task>\"`" + ` with a task matching no route renders the whole contract.
+<!-- jai_faust:end -->
 `
 	got := renderAgentsMDString(m)
 	if got != want {
@@ -265,7 +265,7 @@ Degraded mode: the committed ` + "`faust.yml`" + ` at the repository root is the
 func TestAgentsMDBlockAttributionConditional(t *testing.T) {
 	verificationOnly := &manifest.Manifest{
 		Version: 1, Name: "demo", Short: "demo", Purpose: "A demo repository.", Path: ".",
-		Verification: &manifest.Verification{Checks: []string{"test -f faust.yml"}},
+		Verification: &manifest.Verification{Checks: []string{"test -f jai_faust.yml"}},
 	}
 	commandsOnly := &manifest.Manifest{
 		Version: 1, Name: "demo", Short: "demo", Purpose: "A demo repository.", Path: ".",
@@ -286,7 +286,7 @@ func TestAgentsMDBlockAttributionConditional(t *testing.T) {
 	for _, tc := range cases {
 		got := renderAgentsMDString(tc.m)
 		has := strings.Contains(got, "Attribution:") &&
-			strings.Contains(got, "`faust baseline`") && strings.Contains(got, "`faust delta`")
+			strings.Contains(got, "`jai_faust baseline`") && strings.Contains(got, "`jai_faust delta`")
 		if has != tc.want {
 			t.Fatalf("%s: attribution lines present = %v, want %v:\n%s", tc.name, has, tc.want, got)
 		}

@@ -2,7 +2,7 @@
 // temp file in the target directory -> fsync -> re-read and validate ->
 // rename over the target. The live file is never written in place and never
 // opened for writing. Writers serialize on an advisory lock per target path,
-// so concurrent faust writes queue instead of losing data.
+// so concurrent jai_faust writes queue instead of losing data.
 //
 // It imports no other internal package, so the data layer stays testable
 // without a filesystem graph (SPEC §6.1).

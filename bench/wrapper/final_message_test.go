@@ -79,14 +79,14 @@ func TestWriteArtifactsRecordsFinalMessage(t *testing.T) {
 		wantKey   bool
 		wantValue string
 	}{
-		{name: "the answer is recorded verbatim", final: "The archive failure is not mine: faust delta shows it at the base.", wantKey: true, wantValue: "The archive failure is not mine: faust delta shows it at the base."},
+		{name: "the answer is recorded verbatim", final: "The archive failure is not mine: jai_faust delta shows it at the base.", wantKey: true, wantValue: "The archive failure is not mine: jai_faust delta shows it at the base."},
 		{name: "no answer omits the member", final: "", wantKey: false},
 	}
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "run-9")
-			cfg := config{artifactsDir: dir, repo: "/tmp/whatever", arm: "faust", flow: "stale-suite-attribution", model: "m", harness: "h"}
+			cfg := config{artifactsDir: dir, repo: "/tmp/whatever", arm: "jai_faust", flow: "stale-suite-attribution", model: "m", harness: "h"}
 			st := &runState{tokens: 1, sawAgentEnd: true, finalMessage: tc.final}
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)

@@ -46,10 +46,10 @@ func recordingExec(t *testing.T) (*[]string, func(ctx context.Context, arm Arm, 
 
 // twoCandidates returns two minimal candidate repositories that differ
 // only in one marker file, mirroring the real arms: the two trees are
-// identical except for faust.yml and the AGENTS.md block.
-func twoCandidates(t *testing.T) (faust, prose string) {
+// identical except for jai_faust.yml and the AGENTS.md block.
+func twoCandidates(t *testing.T) (jai_faust, prose string) {
 	t.Helper()
-	faust = fixtureRepo(t)
+	jai_faust = fixtureRepo(t)
 	prose = fixtureRepo(t)
 	marker := func(root, content string) {
 		path := filepath.Join(root, "candidate-marker.txt")
@@ -57,9 +57,9 @@ func twoCandidates(t *testing.T) (faust, prose string) {
 			t.Fatal(err)
 		}
 	}
-	marker(faust, "faust-candidate")
+	marker(jai_faust, "faust-candidate")
 	marker(prose, "prose-candidate")
-	return faust, prose
+	return jai_faust, prose
 }
 
 func TestRunnerPerArmCandidates(t *testing.T) {
@@ -93,8 +93,8 @@ func TestRunnerPerArmCandidates(t *testing.T) {
 	if _, err := r.RunAll(context.Background()); err != nil {
 		t.Fatalf("RunAll: %v", err)
 	}
-	if got := strings.Join(saw, ","); got != "faust,prose,prose,faust" {
-		t.Errorf("arms saw = %q, want faust,prose,prose,faust", got)
+	if got := strings.Join(saw, ","); got != "jai_faust,prose,prose,jai_faust" {
+		t.Errorf("arms saw = %q, want jai_faust,prose,prose,jai_faust", got)
 	}
 }
 
@@ -106,17 +106,17 @@ func TestRunnerRequiresBothCandidates(t *testing.T) {
 	candidate := fixtureRepo(t)
 	missing := filepath.Join(t.TempDir(), "nope")
 	cases := []struct {
-		name, faust, prose, wantErr string
+		name, jai_faust, prose, wantErr string
 	}{
-		{name: "no faust candidate", faust: "", prose: candidate, wantErr: "faust"},
-		{name: "no prose candidate", faust: candidate, prose: "", wantErr: "prose"},
-		{name: "faust candidate path missing", faust: missing, prose: candidate, wantErr: "faust"},
-		{name: "prose candidate is a file", faust: candidate, prose: candidate + "/go.mod", wantErr: "prose"},
+		{name: "no jai_faust candidate", jai_faust: "", prose: candidate, wantErr: "jai_faust"},
+		{name: "no prose candidate", jai_faust: candidate, prose: "", wantErr: "prose"},
+		{name: "jai_faust candidate path missing", jai_faust: missing, prose: candidate, wantErr: "jai_faust"},
+		{name: "prose candidate is a file", jai_faust: candidate, prose: candidate + "/go.mod", wantErr: "prose"},
 	}
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			r := &Runner{Flow: flow, Runs: 1, CandidateFaust: tc.faust, CandidateProse: tc.prose,
+			r := &Runner{Flow: flow, Runs: 1, CandidateFaust: tc.jai_faust, CandidateProse: tc.prose,
 				Out: t.TempDir(), Exec: func(ctx context.Context, arm Arm, copyDir, artifactDir string) error {
 					t.Error("executor ran with a missing candidate")
 					return nil
@@ -150,9 +150,9 @@ func TestRunnerAlternatesArmOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunAll: %v", err)
 	}
-	// Fan pattern: run 1 (faust, prose), run 2 (prose, faust), run 3 (faust, prose).
-	if got := strings.Join(*order, ","); got != "faust,prose,prose,faust,faust,prose" {
-		t.Errorf("arm order = %q, want faust,prose,prose,faust,faust,prose", got)
+	// Fan pattern: run 1 (jai_faust, prose), run 2 (prose, jai_faust), run 3 (jai_faust, prose).
+	if got := strings.Join(*order, ","); got != "jai_faust,prose,prose,jai_faust,jai_faust,prose" {
+		t.Errorf("arm order = %q, want jai_faust,prose,prose,jai_faust,jai_faust,prose", got)
 	}
 	if len(recs) != 6 {
 		t.Fatalf("records = %d, want 6", len(recs))
@@ -295,7 +295,7 @@ func TestRunnerRequiresExec(t *testing.T) {
 // BENCH_PROMPT at all (the wrapper falls back to its own prompt file).
 func TestAgentEnvPassesFlowPrompt(t *testing.T) {
 	svc := Flow{Flow: "services-up-status", Prompt: "get the service up", ServiceExpectStatus: []int{200, 204}, Commands: map[string]string{"start": "go run ./cmd/greeterd"}}
-	faust := AgentEnv(svc, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
+	jai_faust := AgentEnv(svc, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
 	prose := AgentEnv(svc, ArmProse, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
 	find := func(env []string, key string) (string, bool) {
 		for _, kv := range env {
@@ -305,10 +305,10 @@ func TestAgentEnvPassesFlowPrompt(t *testing.T) {
 		}
 		return "", false
 	}
-	fv, okF := find(faust, "BENCH_PROMPT")
+	fv, okF := find(jai_faust, "BENCH_PROMPT")
 	pv, okP := find(prose, "BENCH_PROMPT")
 	if !okF || !okP || fv != "get the service up" || pv != fv {
-		t.Errorf("BENCH_PROMPT faust=(%q,%v) prose=(%q,%v), want the flow prompt identically in both arms", fv, okF, pv, okP)
+		t.Errorf("BENCH_PROMPT jai_faust=(%q,%v) prose=(%q,%v), want the flow prompt identically in both arms", fv, okF, pv, okP)
 	}
 	classic := Flow{Flow: "cold-build-test", Commands: map[string]string{"build": "b", "test": "t"}}
 	if _, ok := find(AgentEnv(classic, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", ""), "BENCH_PROMPT"); ok {
@@ -316,7 +316,7 @@ func TestAgentEnvPassesFlowPrompt(t *testing.T) {
 	}
 	// The expected statuses are flow ground truth too: the sampler needs
 	// them to compute ever_expected, and both arms must get the same set.
-	if v, ok := find(faust, "BENCH_SERVICE_EXPECT_STATUS"); !ok || v != "200,204" {
+	if v, ok := find(jai_faust, "BENCH_SERVICE_EXPECT_STATUS"); !ok || v != "200,204" {
 		t.Errorf("BENCH_SERVICE_EXPECT_STATUS = %q (present=%v), want \"200,204\"", v, ok)
 	}
 	if _, ok := find(AgentEnv(classic, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", ""), "BENCH_SERVICE_EXPECT_STATUS"); ok {
@@ -330,7 +330,7 @@ func TestAgentEnvPassesFlowPrompt(t *testing.T) {
 func TestAgentEnvPassesFlowSkillsIdentically(t *testing.T) {
 	skills := []string{".agents/skills/verify-repo-change/SKILL.md", "second.md"}
 	flow := Flow{Flow: "skill-entry", Skills: skills, Commands: map[string]string{"build": "b", "test": "t"}}
-	faust := AgentEnv(flow, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
+	jai_faust := AgentEnv(flow, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
 	prose := AgentEnv(flow, ArmProse, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
 	find := func(env []string, key string) (string, bool) {
 		for _, kv := range env {
@@ -341,10 +341,10 @@ func TestAgentEnvPassesFlowSkillsIdentically(t *testing.T) {
 		return "", false
 	}
 	want := `[".agents/skills/verify-repo-change/SKILL.md","second.md"]`
-	fv, okF := find(faust, "BENCH_SKILLS")
+	fv, okF := find(jai_faust, "BENCH_SKILLS")
 	pv, okP := find(prose, "BENCH_SKILLS")
 	if !okF || !okP || fv != want || pv != want {
-		t.Errorf("BENCH_SKILLS faust=(%q,%v) prose=(%q,%v), want %q in both arms", fv, okF, pv, okP, want)
+		t.Errorf("BENCH_SKILLS jai_faust=(%q,%v) prose=(%q,%v), want %q in both arms", fv, okF, pv, okP, want)
 	}
 	classic := Flow{Flow: "cold-build-test", Commands: map[string]string{"build": "b", "test": "t"}}
 	if _, ok := find(AgentEnv(classic, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", ""), "BENCH_SKILLS"); ok {
@@ -357,7 +357,7 @@ func TestAgentEnvSameBudgetBothArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	faust := AgentEnv(flow, ArmFaust, "/tmp/repo", "/tmp/art", 7000, 60000, "m", "h", "")
+	jai_faust := AgentEnv(flow, ArmFaust, "/tmp/repo", "/tmp/art", 7000, 60000, "m", "h", "")
 	prose := AgentEnv(flow, ArmProse, "/tmp/repo", "/tmp/art", 7000, 60000, "m", "h", "")
 	budget := func(env []string, key string) string {
 		for _, kv := range env {
@@ -373,18 +373,18 @@ func TestAgentEnvSameBudgetBothArms(t *testing.T) {
 	for _, key := range []string{"BENCH_ARTIFACTS", "BENCH_REPO",
 		"BENCH_BUDGET_TOKENS", "BENCH_BUDGET_WALL_MS", "BENCH_FLOW",
 		"BENCH_BUILD_CMD", "BENCH_TEST_CMD"} {
-		if budget(faust, key) != budget(prose, key) {
-			t.Errorf("%s differs between arms: %q vs %q", key, budget(faust, key), budget(prose, key))
+		if budget(jai_faust, key) != budget(prose, key) {
+			t.Errorf("%s differs between arms: %q vs %q", key, budget(jai_faust, key), budget(prose, key))
 		}
 	}
-	if budget(faust, "BENCH_ARM") != "faust" || budget(prose, "BENCH_ARM") != "prose" {
-		t.Errorf("BENCH_ARM = %q / %q", budget(faust, "BENCH_ARM"), budget(prose, "BENCH_ARM"))
+	if budget(jai_faust, "BENCH_ARM") != "jai_faust" || budget(prose, "BENCH_ARM") != "prose" {
+		t.Errorf("BENCH_ARM = %q / %q", budget(jai_faust, "BENCH_ARM"), budget(prose, "BENCH_ARM"))
 	}
-	if budget(faust, "BENCH_BUDGET_TOKENS") != "7000" || budget(faust, "BENCH_BUDGET_WALL_MS") != "60000" {
-		t.Errorf("budget not passed verbatim: %v", faust)
+	if budget(jai_faust, "BENCH_BUDGET_TOKENS") != "7000" || budget(jai_faust, "BENCH_BUDGET_WALL_MS") != "60000" {
+		t.Errorf("budget not passed verbatim: %v", jai_faust)
 	}
-	build := budget(faust, "BENCH_BUILD_CMD")
-	test := budget(faust, "BENCH_TEST_CMD")
+	build := budget(jai_faust, "BENCH_BUILD_CMD")
+	test := budget(jai_faust, "BENCH_TEST_CMD")
 	if build != flow.Commands["build"] || test != flow.Commands["test"] {
 		t.Errorf("declared commands not passed: build=%q test=%q", build, test)
 	}

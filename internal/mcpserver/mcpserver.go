@@ -1,4 +1,4 @@
-// Package mcpserver implements `faust mcp`: listing and serving capabilities
+// Package mcpserver implements `jai_faust mcp`: listing and serving capabilities
 // over the MCP protocol.
 //
 // --list: read-only, lists declared MCP capabilities with granted state,
@@ -53,11 +53,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"gopkg.in/yaml.v3"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/suite"
 )
 
-// SkillsExtensionID is the MCP Skills extension (SEP-2640) faust declares in
+// SkillsExtensionID is the MCP Skills extension (SEP-2640) jai_faust declares in
 // ServerOptions.Capabilities when at least one skills capability is granted
 // (odd/tasks/faust-mcp-skills.md, S1). With none granted, no extension is
 // declared and the skills methods are not registered.
@@ -209,7 +209,7 @@ type SkillsGetResult struct {
 
 // skillFrontmatter is the subset of a skill document's YAML frontmatter that
 // skills/list exposes (odd/tasks/faust-mcp-skills-2.md, S1). Anything else in
-// the block is none of faust's business.
+// the block is none of jai_faust's business.
 type skillFrontmatter struct {
 	Name        string
 	Description string
@@ -291,7 +291,7 @@ type Server struct {
 
 // NewEmptyServer creates a server with no tools (no declared capabilities).
 func NewEmptyServer() (*Server, error) {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "faust", Version: "dev"}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "jai_faust", Version: "dev"}, nil)
 	return &Server{mcpServer: srv}, nil
 }
 
@@ -359,12 +359,12 @@ func NewMCPServer(version string, store *grant.Store, repoRoot string, caps []su
 		serverCaps.AddExtension(SkillsExtensionID, nil)
 		opts = &mcp.ServerOptions{Capabilities: serverCaps}
 	}
-	srv := mcp.NewServer(&mcp.Implementation{Name: "faust", Version: version}, opts)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "jai_faust", Version: version}, opts)
 
 	// Register tools for each granted MCP capability.
 	for _, cap := range mcpCaps {
 		name := sanitizeToolName(cap.ID)
-		desc := fmt.Sprintf("faust capability %s: %s via %s", cap.ID, cap.Name, cap.Doc["transport"])
+		desc := fmt.Sprintf("jai_faust capability %s: %s via %s", cap.ID, cap.Name, cap.Doc["transport"])
 		fingerprint := cap.Fingerprint
 
 		mcp.AddTool[any, any](srv, &mcp.Tool{

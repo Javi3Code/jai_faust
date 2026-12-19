@@ -1,6 +1,6 @@
 package cli
 
-// init creates the faust.yml scaffold in the target repository and optionally
+// init creates the jai_faust.yml scaffold in the target repository and optionally
 // installs the AGENTS.md delivery block (SPEC §4.3, §4.3.1). Writes go
 // through internal/atomicfs (invariant 3: temp + fsync + re-read + validate +
 // rename, serialized by an advisory lock). The scaffold is minimal,
@@ -24,10 +24,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Javi3Code/faust/internal/atomicfs"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/pack"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/pack"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // Flag-value grammar mirrors internal/validate's manifest rules (the regexes
@@ -104,7 +104,7 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 				ManifestPath: absMP,
 				Violations: []manifest.Issue{{
 					Code:    "config_invalid",
-					Message: "faust.yml exists but is not a regular file",
+					Message: "jai_faust.yml exists but is not a regular file",
 				}},
 			}, stdout)
 		}
@@ -226,7 +226,7 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 				if ei < 0 {
 					// SPEC §4.3.1: begin without end is invalid config.
 					return agentsInvalid(f, agentsPath,
-						"AGENTS.md has the faust begin marker but no end marker", stdout)
+						"AGENTS.md has the jai_faust begin marker but no end marker", stdout)
 				}
 				regionEnd := bi + ei + len(agentsEndMarker)
 				if regionEnd < len(s) && s[regionEnd] == '\n' {
@@ -285,7 +285,7 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 			case f.Print && existingExists:
 				fmt.Fprint(stdout, string(existingData))
 			default:
-				fmt.Fprintln(stdout, "faust.yml: unchanged")
+				fmt.Fprintln(stdout, "jai_faust.yml: unchanged")
 			}
 		}
 		return 0
@@ -353,12 +353,12 @@ func runInit(f flags, prog string, stdout, stderr io.Writer) int {
 	}
 	if manifestWrite {
 		if existingExists {
-			fmt.Fprintln(stdout, "faust.yml: replaced")
+			fmt.Fprintln(stdout, "jai_faust.yml: replaced")
 		} else {
-			fmt.Fprintln(stdout, "faust.yml: created")
+			fmt.Fprintln(stdout, "jai_faust.yml: created")
 		}
 	} else {
-		fmt.Fprintln(stdout, "faust.yml: unchanged")
+		fmt.Fprintln(stdout, "jai_faust.yml: unchanged")
 	}
 	for _, wmsg := range genWarnings {
 		fmt.Fprintf(stdout, "warning: %s\n", wmsg)
@@ -487,7 +487,7 @@ func generatedManifestIssues(m *manifest.Manifest, repoRoot, configPath string) 
 	case !isInitRepoRootDir(resolved):
 		issues = append(issues, manifest.Issue{
 			Code:    "path_not_repo_root",
-			Message: fmt.Sprintf("path does not look like a repository root (no .git, go.mod or faust.yml): %s", resolved),
+			Message: fmt.Sprintf("path does not look like a repository root (no .git, go.mod or jai_faust.yml): %s", resolved),
 			Field:   "path",
 		})
 	}
@@ -502,7 +502,7 @@ func generatedManifestIssues(m *manifest.Manifest, repoRoot, configPath string) 
 }
 
 func isInitRepoRootDir(dir string) bool {
-	for _, candidate := range []string{".git", "go.mod", "faust.yml"} {
+	for _, candidate := range []string{".git", "go.mod", "jai_faust.yml"} {
 		if _, err := os.Stat(filepath.Join(dir, candidate)); err == nil {
 			return true
 		}
@@ -523,7 +523,7 @@ func agentsInvalid(f flags, path, msg string, stdout io.Writer) int {
 			Meta: Meta{ExitCode: 2},
 			Next: []NextEntry{{
 				By: "user", Command: nil,
-				Description: "repair the faust block markers in AGENTS.md, then re-run faust init --agents-md",
+				Description: "repair the jai_faust block markers in AGENTS.md, then re-run jai_faust init --agents-md",
 			}},
 		})
 	} else {
@@ -548,7 +548,7 @@ func initWriteFailure(f flags, path string, err error, stdout io.Writer) int {
 			Meta: Meta{ExitCode: 4},
 			Next: []NextEntry{{
 				By: "user", Command: nil,
-				Description: "fix the filesystem error, then re-run faust init",
+				Description: "fix the filesystem error, then re-run jai_faust init",
 			}},
 		})
 	} else {

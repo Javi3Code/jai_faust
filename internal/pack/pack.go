@@ -1,4 +1,4 @@
-// Package pack owns language pack definitions for `faust init --pack <lang>`.
+// Package pack owns language pack definitions for `jai_faust init --pack <lang>`.
 // Packs are pure data: no prose, no generation, only observable facts about
 // what commands a typical repo in each ecosystem runs. Each pack declares:
 // - a stack token (e.g. "go", "python")

@@ -1,8 +1,8 @@
 package schema
 
-// Tests for the emitted JSON Schema of faust.yml (T56, S8/S9): the schema
+// Tests for the emitted JSON Schema of jai_faust.yml (T56, S8/S9): the schema
 // must accept exactly the manifest shape SPEC §3.3 and the strict decoder
-// accept. The committed contract fixture (e2e/lab/contract/faust.yml) is the
+// accept. The committed contract fixture (e2e/lab/contract/jai_faust.yml) is the
 // authoritative shape evidence: its services[].readiness uses the NESTED
 // form readiness.{port|http|log}, so the emitted readiness schema must wrap
 // each probe in its own key and must still reject a flat probe, an entry
@@ -30,7 +30,7 @@ import (
 
 // contractFixture is the committed A/B fixture (read-only; e2e/ is never
 // modified by tests).
-var contractFixture = filepath.Join("..", "..", "e2e", "lab", "contract", "faust.yml")
+var contractFixture = filepath.Join("..", "..", "e2e", "lab", "contract", "jai_faust.yml")
 
 func readFixtureManifest(t *testing.T) map[string]any {
 	t.Helper()
@@ -114,7 +114,7 @@ func TestEmittedSchemaAcceptsContractFixture(t *testing.T) {
 		t.Fatalf("fixture service must use the nested http readiness shape: %v", r)
 	}
 	if errs := validateSchemaNode(manifestSchema(), fixture, "$"); len(errs) != 0 {
-		t.Fatalf("emitted schema rejects e2e/lab/contract/faust.yml: %v", errs)
+		t.Fatalf("emitted schema rejects e2e/lab/contract/jai_faust.yml: %v", errs)
 	}
 }
 
@@ -410,10 +410,10 @@ func TestServedSchemaDoesNotClaimChecksAreNeverExecuted(t *testing.T) {
 	desc, _ := verification["description"].(string)
 	for _, forbidden := range []string{"does NOT execute", "execution belongs to the consumer"} {
 		if strings.Contains(desc, forbidden) {
-			t.Fatalf("verification.description still claims faust never runs the checks (%q): %q", forbidden, desc)
+			t.Fatalf("verification.description still claims jai_faust never runs the checks (%q): %q", forbidden, desc)
 		}
 	}
-	if !strings.Contains(desc, "faust baseline") || !strings.Contains(desc, "checks/declared") {
+	if !strings.Contains(desc, "jai_faust baseline") || !strings.Contains(desc, "checks/declared") {
 		t.Fatalf("verification.description must name the commands that execute the checks behind a grant of checks/declared: %q", desc)
 	}
 	checkProps, _ := verification["properties"].(map[string]any)
@@ -457,8 +457,8 @@ func TestServedSchemaSetupValidationNamesTheGrant(t *testing.T) {
 		t.Fatal("setup schema has no validation_commands property")
 	}
 	desc, _ := vc["description"].(string)
-	if strings.Contains(desc, "Run by faust up after services are ready; skip") {
-		t.Fatalf("validation_commands.description still claims faust up runs them unconditionally: %q", desc)
+	if strings.Contains(desc, "Run by jai_faust up after services are ready; skip") {
+		t.Fatalf("validation_commands.description still claims jai_faust up runs them unconditionally: %q", desc)
 	}
 	if !strings.Contains(desc, "setup/validation") {
 		t.Fatalf("validation_commands.description must name the capability setup/validation: %q", desc)

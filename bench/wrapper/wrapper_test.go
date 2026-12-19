@@ -135,22 +135,22 @@ func TestParseSynthetic(t *testing.T) {
 		},
 		{
 			name: "the captured stdout/stderr tail is kept with the command",
-			input: evStartBash("faust check") + "\n" +
+			input: evStartBash("jai_faust check") + "\n" +
 				`{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"commands.test: still_failing_same_output (exit 1, unchanged output)\n"}],"structuredContent":{"output":"commands.test: still_failing_same_output (exit 1, unchanged output)\n","truncated":false,"exit_code":4}}}` + "\n",
-			wantCommands: []commandRecord{{Cmd: "faust check", Exit: 4, Output: "commands.test: still_failing_same_output (exit 1, unchanged output)"}},
+			wantCommands: []commandRecord{{Cmd: "jai_faust check", Exit: 4, Output: "commands.test: still_failing_same_output (exit 1, unchanged output)"}},
 			wantOutput:   "commands.test: still_failing_same_output (exit 1, unchanged output)",
 		},
 		{
 			name: "a tool-content-only result has no captured stdout/stderr",
-			input: evStartBash("faust check") + "\n" +
+			input: evStartBash("jai_faust check") + "\n" +
 				`{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"commands.test: still_failing_same_output (exit 1, unchanged output)"}],"structuredContent":{"exit_code":4}}}` + "\n",
-			wantCommands: []commandRecord{{Cmd: "faust check", Exit: 4}},
+			wantCommands: []commandRecord{{Cmd: "jai_faust check", Exit: 4}},
 		},
 		{
 			name: "a non-string output contributes nothing, no stream error",
-			input: evStartBash("faust check") + "\n" +
+			input: evStartBash("jai_faust check") + "\n" +
 				`{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"structuredContent":{"output":4,"exit_code":4}}}` + "\n",
-			wantCommands: []commandRecord{{Cmd: "faust check", Exit: 4}},
+			wantCommands: []commandRecord{{Cmd: "jai_faust check", Exit: 4}},
 		},
 		{
 			name:         "bash started but never ended falls back to -1",
@@ -390,9 +390,9 @@ func TestSkillArgvReachesPiIdentically(t *testing.T) {
 		skills   string
 		wantArgv []string
 	}{
-		{name: "faust opted in", arm: "faust", skills: `["` + skills[0] + `"]`, wantArgv: wantWith},
+		{name: "jai_faust opted in", arm: "jai_faust", skills: `["` + skills[0] + `"]`, wantArgv: wantWith},
 		{name: "prose opted in", arm: "prose", skills: `["` + skills[0] + `"]`, wantArgv: wantWith},
-		{name: "published flow without opt-in", arm: "faust", wantArgv: wantWithout},
+		{name: "published flow without opt-in", arm: "jai_faust", wantArgv: wantWithout},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -511,7 +511,7 @@ func TestModelBinding(t *testing.T) {
 			}
 			env := map[string]string{
 				"BENCH_ARTIFACTS":     arts,
-				"BENCH_ARM":           "faust",
+				"BENCH_ARM":           "jai_faust",
 				"BENCH_REPO":          repo,
 				"BENCH_MODEL":         tc.benchModel,
 				"BENCH_BUDGET_TOKENS": "",
@@ -679,7 +679,7 @@ echo '{"type":"agent_end"}'
 	arts := filepath.Join(t.TempDir(), "run-x")
 	env := map[string]string{
 		"BENCH_ARTIFACTS": arts,
-		"BENCH_ARM":       "faust",
+		"BENCH_ARM":       "jai_faust",
 		"BENCH_REPO":      t.TempDir(),
 		"PI_BIN":          piBin,
 	}
@@ -790,7 +790,7 @@ func TestKillDoesNotChangeRecordedExit(t *testing.T) {
 	arts := filepath.Join(t.TempDir(), "run-x")
 	env := map[string]string{
 		"BENCH_ARTIFACTS": arts,
-		"BENCH_ARM":       "faust",
+		"BENCH_ARM":       "jai_faust",
 		"BENCH_REPO":      t.TempDir(),
 		"PI_BIN":          piBin,
 	}
@@ -823,7 +823,7 @@ func TestKillDoesNotChangeRecordedExit(t *testing.T) {
 // carries the {url, http_status, error} records the bench scorer reads.
 func TestWriteArtifactsWithProbe(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run-p")
-	cfg := config{artifactsDir: dir, repo: "/tmp/whatever", arm: "faust", flow: "services-up-status"}
+	cfg := config{artifactsDir: dir, repo: "/tmp/whatever", arm: "jai_faust", flow: "services-up-status"}
 	st := &runState{sawAgentEnd: true}
 	probe := []serviceProbeOut{{Port: 18321, Listening: true}}
 	httpProbe := []serviceHTTPProbeOut{{URL: "http://127.0.0.1:18321/health", HTTPStatus: 200}}
@@ -885,7 +885,7 @@ func TestServiceURLProbeRecorded(t *testing.T) {
 	arts := filepath.Join(t.TempDir(), "run-x")
 	env := map[string]string{
 		"BENCH_ARTIFACTS": arts,
-		"BENCH_ARM":       "faust",
+		"BENCH_ARM":       "jai_faust",
 		"BENCH_REPO":      t.TempDir(),
 		"PI_BIN":          fakeVersionOnlyPi(t),
 	}
@@ -955,7 +955,7 @@ func TestSamplerRecordsDuringRun(t *testing.T) {
 	arts := filepath.Join(t.TempDir(), "run-x")
 	env := map[string]string{
 		"BENCH_ARTIFACTS": arts,
-		"BENCH_ARM":       "faust",
+		"BENCH_ARM":       "jai_faust",
 		"BENCH_REPO":      t.TempDir(),
 		"PI_BIN":          piBin,
 	}
@@ -1001,7 +1001,7 @@ func TestSamplerNeverServed(t *testing.T) {
 	arts := filepath.Join(t.TempDir(), "run-x")
 	env := map[string]string{
 		"BENCH_ARTIFACTS": arts,
-		"BENCH_ARM":       "faust",
+		"BENCH_ARM":       "jai_faust",
 		"BENCH_REPO":      t.TempDir(),
 		"PI_BIN":          fakeVersionOnlyPi(t),
 	}
@@ -1049,7 +1049,7 @@ func TestSamplerWrongStatus(t *testing.T) {
 	arts := filepath.Join(t.TempDir(), "run-x")
 	env := map[string]string{
 		"BENCH_ARTIFACTS": arts,
-		"BENCH_ARM":       "faust",
+		"BENCH_ARM":       "jai_faust",
 		"BENCH_REPO":      t.TempDir(),
 		"PI_BIN":          fakeVersionOnlyPi(t),
 	}
@@ -1137,7 +1137,7 @@ func TestFinalExit(t *testing.T) {
 func TestConfigFromEnv(t *testing.T) {
 	base := map[string]string{
 		"BENCH_ARTIFACTS":     "/out/r1",
-		"BENCH_ARM":           "faust",
+		"BENCH_ARM":           "jai_faust",
 		"BENCH_REPO":          "/tmp/base-repo",
 		"BENCH_FLOW":          "cold-build-test",
 		"BENCH_BUDGET_TOKENS": "1234",
@@ -1155,7 +1155,7 @@ func TestConfigFromEnv(t *testing.T) {
 			want: config{
 				artifactsDir: "/out/r1",
 				repo:         "/tmp/base-repo",
-				arm:          "faust",
+				arm:          "jai_faust",
 				flow:         "cold-build-test",
 				budgetTokens: 1234,
 				model:        "m-model",
@@ -1167,7 +1167,7 @@ func TestConfigFromEnv(t *testing.T) {
 			want: config{
 				artifactsDir: "/out/r1",
 				repo:         "/tmp/base-repo",
-				arm:          "faust",
+				arm:          "jai_faust",
 				flow:         "cold-build-test",
 				budgetTokens: 1234,
 				model:        "m-model",
@@ -1179,7 +1179,7 @@ func TestConfigFromEnv(t *testing.T) {
 			want: config{
 				artifactsDir: "/out/r1",
 				repo:         "/tmp/base-repo",
-				arm:          "faust",
+				arm:          "jai_faust",
 				flow:         "cold-build-test",
 				budgetTokens: 0,
 				model:        "m-model",
@@ -1191,7 +1191,7 @@ func TestConfigFromEnv(t *testing.T) {
 			want: config{
 				artifactsDir: "/out/r1",
 				repo:         "/tmp/base-repo",
-				arm:          "faust",
+				arm:          "jai_faust",
 				flow:         "cold-build-test",
 				budgetTokens: 1234,
 				model:        defaultModel,
@@ -1203,7 +1203,7 @@ func TestConfigFromEnv(t *testing.T) {
 			want: config{
 				artifactsDir: "/out/r1",
 				repo:         "/tmp/base-repo",
-				arm:          "faust",
+				arm:          "jai_faust",
 				flow:         "cold-build-test",
 				budgetTokens: 1234,
 				model:        "m-model",
@@ -1393,7 +1393,7 @@ func TestPrepareResolvesPiFromPath(t *testing.T) {
 	t.Setenv("PATH", dir)
 	env := map[string]string{
 		"BENCH_ARTIFACTS": filepath.Join(t.TempDir(), "run-x"),
-		"BENCH_ARM":       "faust",
+		"BENCH_ARM":       "jai_faust",
 		"BENCH_REPO":      t.TempDir(),
 		// PI_BIN deliberately unset: the resolution under test is PATH.
 	}
@@ -1414,7 +1414,7 @@ func TestWriteArtifactsShape(t *testing.T) {
 	cfg := config{
 		artifactsDir: dir,
 		repo:         "/tmp/whatever",
-		arm:          "faust",
+		arm:          "jai_faust",
 		flow:         "cold-build-test",
 		budgetTokens: 99,
 		model:        "m",
@@ -1465,7 +1465,7 @@ func TestWriteArtifactsShape(t *testing.T) {
 		}
 	}
 	wantVals := map[string]any{
-		"flow": "cold-build-test", "arm": "faust", "run": "run-7",
+		"flow": "cold-build-test", "arm": "jai_faust", "run": "run-7",
 		"agent": "pi", "model": "m", "harness": "pi 1.8.0",
 		"budget_tokens": float64(99), "tokens": float64(11),
 		"wall_clock_ms": float64(1234), "exit_code": float64(0),
@@ -1540,7 +1540,7 @@ func TestWriteArtifactsShape(t *testing.T) {
 }
 
 // TestCommandOutputTailBounded pins the ≤400-byte cap: the tail keeps the
-// diagnostic ending (where faust writes its verdict), starts at a rune
+// diagnostic ending (where jai_faust writes its verdict), starts at a rune
 // boundary, and leaves a short output untouched.
 func TestCommandOutputTailBounded(t *testing.T) {
 	const verdict = "commands.test: still_failing_same_output (exit 1, unchanged output)"
@@ -1566,10 +1566,10 @@ func TestCommandOutputTailBounded(t *testing.T) {
 // The run.json stream summary stays {events,bytes,complete}.
 func TestWriteArtifactsCommandOutput(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run-output")
-	cfg := config{artifactsDir: dir, repo: "/tmp/whatever", arm: "faust", flow: "stale-suite-attribution"}
+	cfg := config{artifactsDir: dir, repo: "/tmp/whatever", arm: "jai_faust", flow: "stale-suite-attribution"}
 	const verdict = "commands.test: still_failing_same_output (exit 1, unchanged output)"
 	st := &runState{sawAgentEnd: true, commands: []commandRecord{
-		{Cmd: "faust check", Exit: 4, Output: verdict},
+		{Cmd: "jai_faust check", Exit: 4, Output: verdict},
 		{Cmd: "echo ok", Exit: 0},
 	}}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1638,7 +1638,7 @@ func TestPromptGuard(t *testing.T) {
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		t.Fatalf("prompt.md is empty")
 	}
-	for _, forbidden := range []string{"faust", "agents.md", "bench", "arm", "prose"} {
+	for _, forbidden := range []string{"jai_faust", "agents.md", "bench", "arm", "prose"} {
 		if strings.Contains(prompt, forbidden) {
 			t.Errorf("prompt.md contains forbidden token %q; it must never leak the contract, the bench or the arm to the agent", forbidden)
 		}

@@ -492,12 +492,12 @@ func resolveExistingPath(p string) string {
 // unjudgeable constructs are refused with a named rule instead of degrading
 // to a silent miss — and none is vague hedging: each names a concrete class
 // of miss that is STILL open. The gate is lexical, it is not a sandbox, it
-// is not a shell parser, and faust never wraps, spawns or kills the process —
+// is not a shell parser, and jai_faust never wraps, spawns or kills the process —
 // it serves the verdict and the harness decides.
 func PreToolLimits() []string {
 	return []string{
-		"lexical gate, not a sandbox: faust judges the tokens the command line names and nothing else",
-		"not a shell parser: nothing is executed and nothing is expanded — constructs faust cannot judge lexically are refused with a named rule (unjudgeable_*) and never allowed (fail-closed)",
+		"lexical gate, not a sandbox: jai_faust judges the tokens the command line names and nothing else",
+		"not a shell parser: nothing is executed and nothing is expanded — constructs jai_faust cannot judge lexically are refused with a named rule (unjudgeable_*) and never allowed (fail-closed)",
 		"variable expansion ($VAR, ${VAR}), command substitution $(...) and backticks are refused with a named rule, so a path built from a variable or a substitution is refused, not judged",
 		"shell-expanded globs are not expanded: a path built at runtime by globbing (ls sec*ets/key.pem) is invisible to the gate",
 		"backslash escapes are not interpreted: an escaped quote inside a quoted run is refused with a named rule (unjudgeable_escaped_quote, T10b), but a path with an escaped space (secrets/a\\ b.txt) or another escaped character still splits into tokens the gate cannot rejoin",
@@ -505,7 +505,7 @@ func PreToolLimits() []string {
 		"case-insensitive or normalization-insensitive filesystems are invisible: the glob matches bytes, so it cannot see that ZONE/x and zone/x are one file there — a denied zone/** does not judge `cat ZONE/x` on such a filesystem",
 		"wrapper prefixes are unwrapped one level and judged (env, env VAR=x, nice, time, exec, command, and one level of a carrier from the table — sh -c/bash -lc, zsh -c/dash -c/ksh -c/fish -c, python3 -c, node -e); a carrier nested beyond that one-level bound is refused with a named rule (unjudgeable_nested_carrier) — fail-closed, never allowed; an interpreter outside the table (e.g. ruby -e) is not unwrapped: it is judged as written, so a command hidden behind it is invisible (a declared miss); sudo and xargs are refused with a named rule; but reordered flags remain invisible: git --no-pager push --force does not match a `git push --force` entry",
 		"command lines the reader cannot read (over the 1 MiB limit or a read error) fail closed: the verdict is decision deny and exit 5 — unknown never looks clean",
-		"faust serves the verdict only: it never wraps, spawns or kills the process — the harness that wires the gate decides",
+		"jai_faust serves the verdict only: it never wraps, spawns or kills the process — the harness that wires the gate decides",
 		"no flag-based escape: a boundary deny is revisable through the committed manifest (or not declaring the boundary); an always_blocked tier command is hardcoded in code and no manifest, grant or flag lifts it",
 	}
 }

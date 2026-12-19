@@ -1,6 +1,6 @@
 package cli
 
-// job implements `faust job <id>` (v5 provisioning W4b of
+// job implements `jai_faust job <id>` (v5 provisioning W4b of
 // odd/tasks/faust-v5-provisioning.md, S1-S5): the grant-gated on-demand run
 // of one declared job. It is the runtime that turns the declarative jobs[]
 // entries into a process:
@@ -11,7 +11,7 @@ package cli
 //   - run the declared cmd verbatim via sh -c (invariant 11) in the declared
 //     cwd with the whitelisted env. The job's depends_on closure runs first,
 //     in dependency order, on demand: no scheduler and no resident process —
-//     `faust job` is the only trigger (SPEC §3.3, §9).
+//     `jai_faust job` is the only trigger (SPEC §3.3, §9).
 //   - gate on the jobs/<id> capability grants BEFORE any side effect: an
 //     absent, stale or expired grant — for the requested job or for any job
 //     in its dependency closure — exits 5 with no spawn, no pidfile, no
@@ -33,10 +33,10 @@ import (
 	"io"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/service"
-	"github.com/Javi3Code/faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/service"
+	"github.com/Javi3Code/jai_faust/internal/suite"
 )
 
 // ── data shapes ───────────────────────────────────────────────────────────
@@ -75,7 +75,7 @@ type jobData struct {
 
 func runJob(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
 	if len(positional) < 2 {
-		return usageError(prog, f, "job requires a job id: faust job <id>", "job", stdout, stderr)
+		return usageError(prog, f, "job requires a job id: jai_faust job <id>", "job", stdout, stderr)
 	}
 	if len(positional) > 2 {
 		return usageError(prog, f, "too many arguments: "+strings.Join(positional[2:], " "), "job", stdout, stderr)
@@ -181,7 +181,7 @@ func runJob(f flags, prog string, stdout, stderr io.Writer, positional []string)
 				// The grant gate above refused this run unless the human
 				// re-granted the new fingerprint; being here means the new
 				// fingerprint IS granted, so the new declaration takes effect. The
-				// old child is left running — faust never signals a pid whose
+				// old child is left running — jai_faust never signals a pid whose
 				// fingerprint does not match (pid reuse protection) — and reported.
 				warnings = append(warnings, fmt.Sprintf(
 					"job %s: running process pid %d has a different command fingerprint and was not signalled (pid reuse protection); terminate it manually if it is still wanted",
@@ -331,12 +331,12 @@ func checkJobGrants(f flags, caps []suite.Capability, stdout io.Writer) int {
 		msg := fmt.Sprintf("ungranted capability: %s; nothing was run", strings.Join(ungranted, ", "))
 		// S28.1: the JSON refusal asks the human with the capabilities named
 		// and no runnable command — a refusal must not hand the agent the door
-		// it was just refused, and never names `faust grant --all`. The narrow
-		// `faust grant --allow <id>` line lives in the human text below only.
+		// it was just refused, and never names `jai_faust grant --all`. The narrow
+		// `jai_faust grant --allow <id>` line lives in the human text below only.
 		next := make([]NextEntry, 0, len(ungranted))
 		for _, id := range ungranted {
 			next = append(next, NextEntry{By: "user", Command: nil,
-				Description: "a human has to grant " + id + " on this machine before `faust job` can run it"})
+				Description: "a human has to grant " + id + " on this machine before `jai_faust job` can run it"})
 		}
 		if f.JSON {
 			writeJSON(stdout, Envelope{
@@ -351,7 +351,7 @@ func checkJobGrants(f flags, caps []suite.Capability, stdout io.Writer) int {
 		} else {
 			fmt.Fprintf(stdout, "job: %s\n", msg)
 			for _, id := range ungranted {
-				fmt.Fprintf(stdout, "run 'faust grant --allow %s' to grant it\n", id)
+				fmt.Fprintf(stdout, "run 'jai_faust grant --allow %s' to grant it\n", id)
 			}
 		}
 		return 5
@@ -372,7 +372,7 @@ func jobConfigInvalid(f flags, msg string, stdout io.Writer) int {
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     nil,
-				Description: "fix the job declaration in faust.yml, then re-run faust job",
+				Description: "fix the job declaration in jai_faust.yml, then re-run jai_faust job",
 			}},
 		})
 	} else {

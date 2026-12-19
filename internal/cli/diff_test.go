@@ -1,6 +1,6 @@
 package cli
 
-// Behavior-level tests of `faust diff check` (T5 of the agent-toolbox
+// Behavior-level tests of `jai_faust diff check` (T5 of the agent-toolbox
 // batch, S1-S3): the read-only judgment of the working-tree diff against
 // the contract — deny_paths, boundaries.deny_classes (expanded to their
 // documented globs, plus any configured core.hooksPath),
@@ -67,11 +67,11 @@ func diffGitRun(t *testing.T, dir string, args ...string) string {
 func diffGitCommit(t *testing.T, dir, msg string) {
 	t.Helper()
 	diffGitRun(t, dir, "add", "-A")
-	diffGitRun(t, dir, "-c", "user.name=faust", "-c", "user.email=faust@example.invalid",
+	diffGitRun(t, dir, "-c", "user.name=jai_faust", "-c", "user.email=jai_faust@example.invalid",
 		"-c", "commit.gpgsign=false", "commit", "-q", "-m", msg)
 }
 
-// diffRepo builds a committed git repository carrying the given faust.yml
+// diffRepo builds a committed git repository carrying the given jai_faust.yml
 // (hermetic: HOME and the config dir are already isolated by hermeticCLI).
 func diffRepo(t *testing.T, manifestYAML string) string {
 	t.Helper()
@@ -83,7 +83,7 @@ func diffRepo(t *testing.T, manifestYAML string) string {
 		dir = resolved
 	}
 	diffGitRun(t, dir, "init", "-q")
-	if err := os.WriteFile(filepath.Join(dir, "faust.yml"), []byte(manifestYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "jai_faust.yml"), []byte(manifestYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	diffGitCommit(t, dir, "initial")
@@ -376,7 +376,7 @@ func TestDiffCheckExecutesNothing(t *testing.T) {
 	repo := diffRepo(t, diffTestManifest)
 	sentinel := filepath.Join(repo, "sentinel-make")
 	// A committed Makefile whose recipe would touch a sentinel; the change
-	// makes faust judge it (lifecycle_scripts is not declared here, but the
+	// makes jai_faust judge it (lifecycle_scripts is not declared here, but the
 	// path is still judged) and nothing may run.
 	diffWrite(t, repo, "Makefile", "all:\n\techo base\n")
 	diffGitCommit(t, repo, "add Makefile")
@@ -396,7 +396,7 @@ func TestDiffCheckExecutesNothing(t *testing.T) {
 func TestDiffCheckNotAGitRepo(t *testing.T) {
 	hermeticCLI(t)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "faust.yml"), []byte(diffTestManifest), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "jai_faust.yml"), []byte(diffTestManifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

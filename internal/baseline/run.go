@@ -229,7 +229,7 @@ func childEnv(declared map[string]string) []string {
 
 // limitedBuffer is a concurrency-safe capped buffer: exec copies stdout and
 // stderr in separate goroutines, and a chatty check must not be able to grow
-// faust's memory without bound. It keeps the first cap bytes of a stream and
+// jai_faust's memory without bound. It keeps the first cap bytes of a stream and
 // remembers that it dropped the rest, so truncation is reported instead of
 // changing the digest silently (S25.6). It never returns an error, so the child
 // is never killed by a short write.

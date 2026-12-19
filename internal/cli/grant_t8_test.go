@@ -57,11 +57,11 @@ func t8ProposalsPath(stateDir string) string {
 }
 
 func t8ManifestPath(repo string) string {
-	return filepath.Join(repo, "faust.yml")
+	return filepath.Join(repo, "jai_faust.yml")
 }
 
 // expireGrantsFile stamps expires_at onto every grant entry of the file,
-// leaving every other byte exactly as faust wrote it.
+// leaving every other byte exactly as jai_faust wrote it.
 func expireGrantsFile(t *testing.T, grantsPath, expiresAt string) {
 	t.Helper()
 	data, err := os.ReadFile(grantsPath)
@@ -474,7 +474,7 @@ func TestT8AllowFromProposalStaleFingerprintExit3(t *testing.T) {
 	// Drift the manifest: the service command changes, so the resolved
 	// fingerprint no longer matches the proposal's.
 	modified := strings.Replace(t8Manifest, "cmd: echo READY", "cmd: echo DRIFT", 1)
-	if err := os.WriteFile(filepath.Join(repo, "faust.yml"), []byte(modified), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "jai_faust.yml"), []byte(modified), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

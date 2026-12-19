@@ -24,7 +24,7 @@ type ArmSummary struct {
 	MeanWallMS       float64
 }
 
-// Aggregate collapses verdicts into per-arm summaries, faust before
+// Aggregate collapses verdicts into per-arm summaries, jai_faust before
 // prose; a verdict for an unexpected arm is returned as its own row, so
 // nothing the tree claims is silently dropped.
 func Aggregate(verdicts []Verdict) []ArmSummary {

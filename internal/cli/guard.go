@@ -1,6 +1,6 @@
 package cli
 
-// guard implements faust guard (SPEC §4.3, v2 acceptance criterion 5).
+// guard implements jai_faust guard (SPEC §4.3, v2 acceptance criterion 5).
 // It is an advisory boundary check: it inspects a command line and/or file
 // paths against the manifest's boundaries.deny_paths and deny_commands and
 // reports violations. Guard never blocks, modifies, spawns, or writes
@@ -33,7 +33,7 @@ package cli
 //                        it executes nothing, writes nothing, and has no
 //                        flag-based escape (S53); the verdict declares its
 //                        lexical limits in data.limits (S50). Exit 5 on
-//                        deny, 0 on allow; faust never wraps or kills the
+//                        deny, 0 on allow; jai_faust never wraps or kills the
 //                        process — the harness decides.
 //
 // Exit codes: 0 (clean, no violations), 5 (violations detected, advisory).
@@ -48,11 +48,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/guard"
-	"github.com/Javi3Code/faust/internal/hook"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/schema"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/guard"
+	"github.com/Javi3Code/jai_faust/internal/hook"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // guardData is the data payload of the guard envelope.
@@ -217,7 +217,7 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 			return 0
 		}
 		// The always-blocked tier (T3, S5-S6) fires first and deny-wins on the
-		// path side too: a tier path (faust trust surface, the repo .git) is
+		// path side too: a tier path (jai_faust trust surface, the repo .git) is
 		// judged before deny_paths, so no manifest content can allow it.
 		for _, p := range paths {
 			violations = append(violations, guard.CheckAlwaysBlockedPath(p, filepath.Dir(mp))...)
@@ -239,13 +239,13 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runGuardPreTool implements `faust guard --stage pre-tool` (T84,
+// runGuardPreTool implements `jai_faust guard --stage pre-tool` (T84,
 // S47-S53): read ONE command line from stdin and serve a deterministic
 // verdict judging both sides of boundaries — deny_commands with the
 // token-prefix rule and deny_paths against the lexical path tokens the
 // command line names (S50). It executes nothing, writes nothing, makes no
 // network call and calls no LLM (invariant 9): the same bytes with the same
-// manifest always produce the same verdict. faust never wraps, spawns or
+// manifest always produce the same verdict. jai_faust never wraps, spawns or
 // kills the process; the harness that wires the gate decides. Exit 5 on
 // deny, 0 on allow (no new exit code, invariant 2). There is no --force and
 // no flag-based escape (S53): a boundary deny is revisable only through the
@@ -348,7 +348,7 @@ func writePreToolUnreadable(f flags, reason error, stdout io.Writer) int {
 				By:      "user",
 				Command: nil,
 				Description: "feed one command line within the reader's limit (1 MiB); " +
-					"faust serves the verdict, the harness that wires the gate decides",
+					"jai_faust serves the verdict, the harness that wires the gate decides",
 			}},
 		})
 		return 5
@@ -415,7 +415,7 @@ func writePreToolVerdict(f flags, data preToolData, stdout io.Writer) {
 			env.Next = []NextEntry{{
 				By:      "user",
 				Command: nil,
-				Description: "the verdict is served, never enforced by faust: the harness decides; " +
+				Description: "the verdict is served, never enforced by jai_faust: the harness decides; " +
 					"a boundary deny is revisable through the committed manifest (edit boundaries or do not declare the boundary); " +
 					"an always_blocked tier command is hardcoded in code: no manifest, grant or flag lifts it",
 			}}
@@ -444,7 +444,7 @@ func boundaryRules(patterns []string, whys map[string]string) []guard.Rule {
 	return rules
 }
 
-// runGuardHook implements `faust guard --hook <git|ci>`: prints the
+// runGuardHook implements `jai_faust guard --hook <git|ci>`: prints the
 // generated integration script. Text mode: the script is the ENTIRE stdout
 // (nothing else, so piping works). --json: one faust/v1 envelope with
 // data.hook/kind/body. Exit codes: 0 ok, 1 usage (unknown kind or input
@@ -462,7 +462,7 @@ func runGuardHook(f flags, prog string, stdout, stderr io.Writer) int {
 	}
 	// The manifest must exist and validate (exit 3 / 2) even though the
 	// template embeds no repo data: the generated scripts call
-	// `faust guard`, which fails without a valid manifest.
+	// `jai_faust guard`, which fails without a valid manifest.
 	mp := resolveManifestPath(f, nil)
 	res := validate.Run(validate.Options{ManifestPath: mp, ConfigPath: f.Config})
 	if code := manifestFailure("guard", f, res, stdout); code != 0 {
@@ -478,7 +478,7 @@ func runGuardHook(f flags, prog string, stdout, stderr io.Writer) int {
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     nil,
-				Description: "install the printed script: faust guard --hook " + art.Hook + " > <hook path> && chmod +x <hook path>",
+				Description: "install the printed script: jai_faust guard --hook " + art.Hook + " > <hook path> && chmod +x <hook path>",
 			}},
 		})
 		return 0
@@ -542,7 +542,7 @@ type suiteData struct {
 	ContractGeneration string `json:"contract_generation"`
 }
 
-// runGuardSuite implements `faust guard --suite [path]` (T9, S3-S5): run every
+// runGuardSuite implements `jai_faust guard --suite [path]` (T9, S3-S5): run every
 // case of a committed faust/guard-suite/v1 document against the current
 // manifest and the code tier, and report per-case pass/fail. Exit 0 when every
 // case holds; exit 4 when any case fails (a check that ran and disagreed with

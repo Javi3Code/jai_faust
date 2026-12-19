@@ -281,7 +281,7 @@ func TestConfigDirOverride(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("FAUST_CONFIG_DIR", "")
 	t.Setenv("HOME", home)
-	if got, want := ConfigDir(), filepath.Join(home, ".config", "faust"); got != want {
+	if got, want := ConfigDir(), filepath.Join(home, ".config", "jai_faust"); got != want {
 		t.Fatalf("ConfigDir() = %q, want %q", got, want)
 	}
 }

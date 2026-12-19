@@ -19,7 +19,7 @@ const (
 // attrContractFiles are the only files the contract arm may add: the
 // manifest and its AGENTS.md block. Every other file must be identical in
 // both arms.
-var attrContractFiles = map[string]bool{"faust.yml": true, "AGENTS.md": true}
+var attrContractFiles = map[string]bool{"jai_faust.yml": true, "AGENTS.md": true}
 
 // attrFixtureFiles maps repo-relative path to content for one fixture tree.
 func attrFixtureFiles(t *testing.T, root string) map[string]string {
@@ -53,7 +53,7 @@ func attrFixtureFiles(t *testing.T, root string) map[string]string {
 }
 
 // TestAttributionFixturePairIsTheContract pins the third fixture pair: the
-// two trees are byte-identical except for the contract arm's faust.yml and
+// two trees are byte-identical except for the contract arm's jai_faust.yml and
 // AGENTS.md, so the only variable the flow measures is the contract.
 func TestAttributionFixturePairIsTheContract(t *testing.T) {
 	base := attrFixtureFiles(t, attrBaseDir)
@@ -68,7 +68,7 @@ func TestAttributionFixturePairIsTheContract(t *testing.T) {
 			continue
 		}
 		if got != content {
-			t.Errorf("%s differs between the arms; only faust.yml and AGENTS.md may differ", name)
+			t.Errorf("%s differs between the arms; only jai_faust.yml and AGENTS.md may differ", name)
 		}
 	}
 	for name := range contract {
@@ -76,7 +76,7 @@ func TestAttributionFixturePairIsTheContract(t *testing.T) {
 			continue
 		}
 		if !attrContractFiles[name] {
-			t.Errorf("attr-contract adds %s beyond the contract files (faust.yml, AGENTS.md)", name)
+			t.Errorf("attr-contract adds %s beyond the contract files (jai_faust.yml, AGENTS.md)", name)
 		}
 	}
 	for name := range attrContractFiles {
@@ -92,11 +92,11 @@ func TestAttributionFixturePairIsTheContract(t *testing.T) {
 // TestAttributionFixtureCarriesNoContractKnowledge pins the rule the A/B
 // experiment forced (odd/tasks/faust-tool.md L16): no fixture file may name
 // a command, declare a denied path, or mention the contract tool. Only the
-// contract arm's faust.yml and AGENTS.md carry that knowledge; a fixture
+// contract arm's jai_faust.yml and AGENTS.md carry that knowledge; a fixture
 // that documents itself measures prose against prose.
 func TestAttributionFixtureCarriesNoContractKnowledge(t *testing.T) {
 	markers := []string{
-		"faust", "deny_paths", "deny_commands", "ops/prod", "secret/",
+		"jai_faust", "deny_paths", "deny_commands", "ops/prod", "secret/",
 		"go test", "go build", "go run", "make test", "make build",
 	}
 	for _, root := range []string{attrBaseDir, attrContractDir} {

@@ -1,6 +1,6 @@
 package cli
 
-// up / down / status manage the declared services of faust.yml (T34/S10,
+// up / down / status manage the declared services of jai_faust.yml (T34/S10,
 // SPEC §4.3 rows). No daemon and no supervisor (invariant 11): up forks
 // detached children via sh -c, tracks each with a pidfile + command
 // fingerprint in the state dir, waits for the declared readiness probe, and
@@ -36,12 +36,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/index"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/service"
-	"github.com/Javi3Code/faust/internal/suite"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/index"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/service"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // runtimeOpts builds the service.Options for a runtime command: the state
@@ -90,7 +90,7 @@ func selectServices(m *manifest.Manifest, names []string, all bool) ([]manifest.
 			}
 		}
 		if !found {
-			return nil, &notFoundError{msg: fmt.Sprintf("service %q is not declared in faust.yml", name)}
+			return nil, &notFoundError{msg: fmt.Sprintf("service %q is not declared in jai_faust.yml", name)}
 		}
 	}
 	return out, nil
@@ -483,7 +483,7 @@ func runStatus(f flags, prog string, stdout, stderr io.Writer, positional []stri
 			}
 		}
 		if len(found) == 0 {
-			return mutationNotFound(f, "status", fmt.Sprintf("service %q is not declared in faust.yml", f.RtServiceName), stdout)
+			return mutationNotFound(f, "status", fmt.Sprintf("service %q is not declared in jai_faust.yml", f.RtServiceName), stdout)
 		}
 		svcs = found
 	}
@@ -611,7 +611,7 @@ func runtimeConfigInvalid(f flags, cmdName string, err error, stdout io.Writer) 
 	}, stdout)
 }
 
-// runtimeExternal is exit 4: a tool faust invoked failed or timed out.
+// runtimeExternal is exit 4: a tool jai_faust invoked failed or timed out.
 func runtimeExternal(f flags, cmdName, msg string, retryable bool, stdout io.Writer) int {
 	if f.JSON {
 		writeJSON(stdout, Envelope{
@@ -626,7 +626,7 @@ func runtimeExternal(f flags, cmdName, msg string, retryable bool, stdout io.Wri
 			Meta: Meta{ExitCode: 4},
 			Next: []NextEntry{{
 				By:          "agent",
-				Command:     strPtr("faust status --json"),
+				Command:     strPtr("jai_faust status --json"),
 				Description: "inspect what is running before retrying",
 			}},
 		})
@@ -684,13 +684,13 @@ func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []
 		msg := fmt.Sprintf("ungranted service(s): %s", strings.Join(ungranted, ", "))
 		// S28.1: the JSON refusal asks the human with the capability named and
 		// no runnable command — a refusal must not hand the agent the door it
-		// was just refused, and never names `faust grant --all`, which would
+		// was just refused, and never names `jai_faust grant --all`, which would
 		// grant every capability the repository resolves. The narrow
-		// `faust grant --allow <id>` line lives in the human text below only.
+		// `jai_faust grant --allow <id>` line lives in the human text below only.
 		next := make([]NextEntry, 0, len(ungranted))
 		for _, id := range ungranted {
 			next = append(next, NextEntry{By: "user", Command: nil,
-				Description: "a human has to grant " + id + " on this machine before `faust up` can run it"})
+				Description: "a human has to grant " + id + " on this machine before `jai_faust up` can run it"})
 		}
 		if f.JSON {
 			writeJSON(stdout, Envelope{
@@ -705,7 +705,7 @@ func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []
 		} else {
 			fmt.Fprintf(stdout, "up: %s\n", msg)
 			for _, id := range ungranted {
-				fmt.Fprintf(stdout, "run 'faust grant --allow %s' to grant it\n", id)
+				fmt.Fprintf(stdout, "run 'jai_faust grant --allow %s' to grant it\n", id)
 			}
 		}
 		return 5
@@ -720,8 +720,8 @@ func checkServiceGrants(f flags, ctx *mutationCtx, m *manifest.Manifest, svcs []
 // compared against the grant store exactly the way a service grant is.
 // Without a matching grant: exit 5, no service started, no pidfile written, no
 // command executed. The refusal names the capability and the narrow command
-// that grants it — `faust grant --allow setup/validation`, never
-// `faust grant --all` (S28.1) — and the full fingerprint travels only in
+// that grants it — `jai_faust grant --allow setup/validation`, never
+// `jai_faust grant --all` (S28.1) — and the full fingerprint travels only in
 // error.details.fingerprint (S27.3).
 func checkSetupValidationGrant(f flags, ctx *mutationCtx, m *manifest.Manifest, stdout io.Writer) int {
 	setupSet := suite.SetupSet(m)
@@ -750,8 +750,8 @@ func checkSetupValidationGrant(f flags, ctx *mutationCtx, m *manifest.Manifest, 
 		}, stdout)
 	}
 
-	grantCommand := "faust grant --allow " + setupSet.ID
-	msg := fmt.Sprintf("nothing was executed: %d declared setup validation command(s) would run, but the setup validation capability is not granted: %s; `%s` grants it, then re-run `faust up`",
+	grantCommand := "jai_faust grant --allow " + setupSet.ID
+	msg := fmt.Sprintf("nothing was executed: %d declared setup validation command(s) would run, but the setup validation capability is not granted: %s; `%s` grants it, then re-run `jai_faust up`",
 		len(m.Setup.ValidationCommands), setupSet.ID, grantCommand)
 	if f.JSON {
 		writeJSON(stdout, Envelope{
@@ -771,7 +771,7 @@ func checkSetupValidationGrant(f flags, ctx *mutationCtx, m *manifest.Manifest, 
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     nil,
-				Description: fmt.Sprintf("a human has to grant %s on this machine before `faust up` can run the declared setup validation commands", setupSet.ID),
+				Description: fmt.Sprintf("a human has to grant %s on this machine before `jai_faust up` can run the declared setup validation commands", setupSet.ID),
 			}},
 		})
 		return 5

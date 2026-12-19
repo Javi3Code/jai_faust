@@ -1,7 +1,7 @@
 package schema
 
 // receiptSchema is the JSON Schema (draft 2020-12) of the work-unit
-// receipt document `faust receipt verify` validates (T2). It stays honest
+// receipt document `jai_faust receipt verify` validates (T2). It stays honest
 // with internal/receipt's strict parser: additionalProperties false at
 // every level, schema is the constant version string, required fields are
 // schema/task/proof, and proof status is the enum the parser implements.
@@ -15,8 +15,8 @@ func receiptSchema() map[string]any {
 		"type":                 "object",
 		"additionalProperties": false,
 		"description": "The work-unit receipt: the JSON document an agent fills at the end of a work unit and commits. " +
-			"`faust receipt verify` validates it strictly and cross-checks every proof entry whose command " +
-			"faust.yml declares (a key of commands): each must record status passed. It never executes anything " +
+			"`jai_faust receipt verify` validates it strictly and cross-checks every proof entry whose command " +
+			"jai_faust.yml declares (a key of commands): each must record status passed. It never executes anything " +
 			"recorded in the receipt.",
 		"required": []string{"schema", "task", "proof"},
 		"properties": map[string]any{
@@ -37,7 +37,7 @@ func receiptSchema() map[string]any {
 			"proof": map[string]any{
 				"type":        "array",
 				"minItems":    1,
-				"description": "Recorded verification results. Never re-executed by faust: the results are validated, not re-run.",
+				"description": "Recorded verification results. Never re-executed by jai_faust: the results are validated, not re-run.",
 				"items": map[string]any{
 					"type":                 "object",
 					"additionalProperties": false,
@@ -46,7 +46,7 @@ func receiptSchema() map[string]any {
 						"command": map[string]any{
 							"type":        "string",
 							"minLength":   1,
-							"description": "The command key faust.yml declares (build/test/lint/run/x-*) or a free-form command line; declared keys are cross-checked against this receipt.",
+							"description": "The command key jai_faust.yml declares (build/test/lint/run/x-*) or a free-form command line; declared keys are cross-checked against this receipt.",
 						},
 						"status": map[string]any{
 							"type":        "string",

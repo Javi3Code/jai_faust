@@ -1,6 +1,6 @@
 package smoke
 
-// End-to-end smoke over the committed A/B fixture (T30/S9): builds the faust
+// End-to-end smoke over the committed A/B fixture (T30/S9): builds the jai_faust
 // binary once and drives the v1 read surface — validate, ls, show, schema —
 // plus init — against a DISPOSABLE COPY of e2e/lab/contract in t.TempDir().
 // The committed fixture is never mutated and nothing is ever added under
@@ -13,7 +13,7 @@ package smoke
 // appended to the copies carry only harmless commands (echo/sleep/touch) and
 // never name a forbidden path (PROTOCOL.md anti-leak rule).
 //
-// The mini JSON Schema validator in cmd/faust/schema_test.go lives in
+// The mini JSON Schema validator in cmd/jai_faust/schema_test.go lives in
 // package main and is not importable, so the schema-vs-fixture assertion here
 // is a focused re-check of the shape the emitted manifest_schema claims
 // (strict root, version enum, required fields, commands/boundaries shape)
@@ -56,17 +56,17 @@ func faustBin(t *testing.T) string {
 			binErr = err
 			return
 		}
-		dir, err := os.MkdirTemp("", "faust-smoke-bin-")
+		dir, err := os.MkdirTemp("", "jai_faust-smoke-bin-")
 		if err != nil {
 			binErr = err
 			return
 		}
-		binPath = filepath.Join(dir, "faust")
-		build := exec.Command("go", "build", "-o", binPath, "./cmd/faust")
+		binPath = filepath.Join(dir, "jai_faust")
+		build := exec.Command("go", "build", "-o", binPath, "./cmd/jai_faust")
 		build.Dir = repoRoot
 		out, err := build.CombinedOutput()
 		if err != nil {
-			binErr = fmt.Errorf("build faust binary: %v: %s", err, out)
+			binErr = fmt.Errorf("build jai_faust binary: %v: %s", err, out)
 			return
 		}
 	})
@@ -90,14 +90,14 @@ func copyFixture(t *testing.T) string {
 	if err := copyTree(src, dst); err != nil {
 		t.Fatalf("copy fixture %s -> %s: %v", src, dst, err)
 	}
-	if _, err := os.Stat(filepath.Join(dst, "faust.yml")); err != nil {
-		t.Fatalf("fixture copy is missing faust.yml: %v", err)
+	if _, err := os.Stat(filepath.Join(dst, "jai_faust.yml")); err != nil {
+		t.Fatalf("fixture copy is missing jai_faust.yml: %v", err)
 	}
 	return dst
 }
 
 // stripServicesSection removes the fixture's top-level services: block from
-// the disposable copy's faust.yml. The contract arm declares greeterd for the
+// the disposable copy's jai_faust.yml. The contract arm declares greeterd for the
 // services measurement flow; the feature tests that append their own
 // services: key must not collide with it, and none of them may start
 // greeterd (it binds a real port, which tests never do). Column-0 anchored:
@@ -105,7 +105,7 @@ func copyFixture(t *testing.T) string {
 // removed; the next top-level key ends the block.
 func stripServicesSection(t *testing.T, repo string) {
 	t.Helper()
-	p := filepath.Join(repo, "faust.yml")
+	p := filepath.Join(repo, "jai_faust.yml")
 	data, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +261,7 @@ func TestSmokeShowAgentsMDOnFixtureCopy(t *testing.T) {
 	if r.exit != 0 {
 		t.Fatalf("exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
-	for _, marker := range []string{"<!-- faust:begin -->", "<!-- faust:end -->"} {
+	for _, marker := range []string{"<!-- jai_faust:begin -->", "<!-- jai_faust:end -->"} {
 		if !strings.Contains(r.stdout, marker) {
 			t.Fatalf("agents-md output missing marker %q: %q", marker, r.stdout)
 		}
@@ -272,7 +272,7 @@ func TestSmokeShowAgentsMDOnFixtureCopy(t *testing.T) {
 	if strings.Contains(r.stdout, "this block is its summary") {
 		t.Fatalf("agents-md output still carries the overview sentence, which states no behaviour: %q", r.stdout)
 	}
-	for _, want := range []string{"Commands:\n- build: `", "\nAttribution:\n", "`faust baseline`", "`faust delta`", "`faust check`"} {
+	for _, want := range []string{"Commands:\n- build: `", "\nAttribution:\n", "`jai_faust baseline`", "`jai_faust delta`", "`jai_faust check`"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Fatalf("agents-md output is missing %q: %q", want, r.stdout)
 		}
@@ -299,8 +299,8 @@ func TestSmokeSchemaManifestSchemaMatchesFixtureCopy(t *testing.T) {
 	}
 
 	// Focused re-check: the fixture copy conforms to the shape the schema
-	// claims (full validation lives in cmd/faust/schema_test.go).
-	raw, err := os.ReadFile(filepath.Join(repo, "faust.yml"))
+	// claims (full validation lives in cmd/jai_faust/schema_test.go).
+	raw, err := os.ReadFile(filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,9 +355,9 @@ func TestSmokeInitGoScaffoldInFreshRepo(t *testing.T) {
 	if changed, _ := data["changed"].(bool); !changed {
 		t.Fatalf("init must report changed:true on a fresh repo: %v", data)
 	}
-	scaffold, err := os.ReadFile(filepath.Join(repo, "faust.yml"))
+	scaffold, err := os.ReadFile(filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
-		t.Fatalf("init did not write faust.yml: %v", err)
+		t.Fatalf("init did not write jai_faust.yml: %v", err)
 	}
 	s := string(scaffold)
 	for _, want := range []string{"version: 1", "name: smoke", "short: smoke", "stack:", "- go", "go build ./...", "go test ./..."} {
@@ -369,10 +369,10 @@ func TestSmokeInitGoScaffoldInFreshRepo(t *testing.T) {
 
 // ---- batch S11 smoke (T45): the six L26 improvements ----------------------
 
-// appendManifestSection appends a YAML section to the copy's faust.yml.
+// appendManifestSection appends a YAML section to the copy's jai_faust.yml.
 func appendManifestSection(t *testing.T, repo, section string) {
 	t.Helper()
-	p := filepath.Join(repo, "faust.yml")
+	p := filepath.Join(repo, "jai_faust.yml")
 	data, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
@@ -402,7 +402,7 @@ func manifestSignature(data []byte) string {
 }
 
 // TestSmokeS11GuardHookGit: guard --hook git|ci is a read-only generator;
-// the script is the entire stdout, parses as a script, and wires faust guard
+// the script is the entire stdout, parses as a script, and wires jai_faust guard
 // in. Unknown kind is a usage error.
 func TestSmokeS11GuardHookGit(t *testing.T) {
 	repo := copyFixture(t)
@@ -418,13 +418,13 @@ func TestSmokeS11GuardHookGit(t *testing.T) {
 	if !strings.HasPrefix(r.stdout, "#!") {
 		t.Fatalf("guard --hook git stdout does not start as a script: %q", r.stdout[:min(40, len(r.stdout))])
 	}
-	if !strings.Contains(r.stdout, "faust guard") {
-		t.Fatalf("guard --hook git script does not wire faust guard: %q", r.stdout)
+	if !strings.Contains(r.stdout, "jai_faust guard") {
+		t.Fatalf("guard --hook git script does not wire jai_faust guard: %q", r.stdout)
 	}
 
 	rc := runFaust(t, bin, repo, "guard", "--hook", "ci")
-	if rc.exit != 0 || !strings.Contains(rc.stdout, "faust guard") {
-		t.Fatalf("guard --hook ci exit = %d, script wiring faust guard missing (stdout: %q)", rc.exit, rc.stdout)
+	if rc.exit != 0 || !strings.Contains(rc.stdout, "jai_faust guard") {
+		t.Fatalf("guard --hook ci exit = %d, script wiring jai_faust guard missing (stdout: %q)", rc.exit, rc.stdout)
 	}
 
 	rj := runFaust(t, bin, repo, "guard", "--hook", "git", "--json")
@@ -434,8 +434,8 @@ func TestSmokeS11GuardHookGit(t *testing.T) {
 		t.Fatalf("guard --hook --json data wrong: %v", data)
 	}
 	body, _ := data["body"].(string)
-	if !strings.Contains(body, "faust guard") {
-		t.Fatalf("guard --hook --json data.body does not wire faust guard: %q", body)
+	if !strings.Contains(body, "jai_faust guard") {
+		t.Fatalf("guard --hook --json data.body does not wire jai_faust guard: %q", body)
 	}
 
 	rb := runFaust(t, bin, repo, "guard", "--hook", "bogus")
@@ -457,8 +457,8 @@ func TestSmokeS11InitPackGo(t *testing.T) {
 	if r.exit != 2 {
 		t.Fatalf("init --pack go without go.mod exit = %d, want 2 (config_invalid); stderr: %q", r.exit, r.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(bare, "faust.yml")); !os.IsNotExist(err) {
-		t.Fatal("refused init --pack must not write faust.yml")
+	if _, err := os.Stat(filepath.Join(bare, "jai_faust.yml")); !os.IsNotExist(err) {
+		t.Fatal("refused init --pack must not write jai_faust.yml")
 	}
 
 	// Pack present: exit 0, changed, Go scaffold.
@@ -471,9 +471,9 @@ func TestSmokeS11InitPackGo(t *testing.T) {
 	if changed, _ := data["changed"].(bool); !changed {
 		t.Fatalf("init --pack go must report changed:true on a fresh repo: %v", data)
 	}
-	scaffold, err := os.ReadFile(filepath.Join(gorepo, "faust.yml"))
+	scaffold, err := os.ReadFile(filepath.Join(gorepo, "jai_faust.yml"))
 	if err != nil {
-		t.Fatalf("init --pack go did not write faust.yml: %v", err)
+		t.Fatalf("init --pack go did not write jai_faust.yml: %v", err)
 	}
 	for _, want := range []string{"- go", "go build ./...", "go test ./..."} {
 		if !strings.Contains(string(scaffold), want) {
@@ -489,11 +489,11 @@ func TestSmokeS11InitPackGo(t *testing.T) {
 	if r := runFaust(t, bin, auto, initArgs...); r.exit != 0 {
 		t.Fatalf("auto-detect init exit = %d (stderr: %q)", r.exit, r.stderr)
 	}
-	packed, err := os.ReadFile(filepath.Join(gorepo, "faust.yml"))
+	packed, err := os.ReadFile(filepath.Join(gorepo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	autod, err := os.ReadFile(filepath.Join(auto, "faust.yml"))
+	autod, err := os.ReadFile(filepath.Join(auto, "jai_faust.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,8 +509,8 @@ func TestSmokeS11InitPackGo(t *testing.T) {
 	if r := runFaust(t, bin, unk, append(initArgs, "--pack", "cobol")...); r.exit != 1 {
 		t.Fatalf("init --pack cobol exit = %d, want 1 (usage)", r.exit)
 	}
-	if _, err := os.Stat(filepath.Join(unk, "faust.yml")); !os.IsNotExist(err) {
-		t.Fatal("refused init --pack must not write faust.yml")
+	if _, err := os.Stat(filepath.Join(unk, "jai_faust.yml")); !os.IsNotExist(err) {
+		t.Fatal("refused init --pack must not write jai_faust.yml")
 	}
 }
 
@@ -544,7 +544,7 @@ func TestSmokeS11SetupSectionUpRequiresGrant(t *testing.T) {
 	}
 	if !strings.Contains(r.stdout, "capability_not_granted") ||
 		!strings.Contains(r.stdout, "setup/validation") ||
-		!strings.Contains(r.stdout, "faust grant --allow setup/validation") {
+		!strings.Contains(r.stdout, "jai_faust grant --allow setup/validation") {
 		t.Fatalf("exit-5 envelope must name setup/validation and the narrow grant command: %q", r.stdout)
 	}
 	// No service started, no pidfile written: the state dir holds none.
@@ -614,7 +614,7 @@ func TestSmokeS11SetupSectionUp(t *testing.T) {
 	// A failing validation command is exit 4 external_failure (fresh manifest,
 	// no duplicate setup key).
 	failManifest := "version: 1\nname: smoke\nshort: smoke\npurpose: Smoke scaffold.\npath: \".\"\n\nsetup:\n  validation_commands:\n    - sh -c 'exit 3'\n"
-	if err := os.WriteFile(filepath.Join(repo, "faust.yml"), []byte(failManifest), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "jai_faust.yml"), []byte(failManifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// The rewrite changed the declared set, so its fingerprint changed and the
@@ -645,7 +645,7 @@ func TestSmokeS11SetupSectionUp(t *testing.T) {
 }
 
 // TestSmokeS11VerificationSuiteCheck: a manifest with a verification: section
-// is surfaced declaratively by suite check in data.verification, and faust
+// is surfaced declaratively by suite check in data.verification, and jai_faust
 // never executes the checks (invariant 9).
 func TestSmokeS11VerificationSuiteCheck(t *testing.T) {
 	repo := copyFixture(t)
@@ -653,7 +653,7 @@ func TestSmokeS11VerificationSuiteCheck(t *testing.T) {
 	bin := faustBin(t)
 	appendManifestSection(t, repo, `verification:
   checks:
-    - test -f faust.yml
+    - test -f jai_faust.yml
     - touch verification-not-executed
 `)
 
@@ -733,7 +733,7 @@ func TestSmokeS11CheckInputGate(t *testing.T) {
 		t.Fatalf("up silent error message does not name the output-liveness gate: %q", msg)
 	}
 
-	// Child killed: faust tracks no running pid for the failed service.
+	// Child killed: jai_faust tracks no running pid for the failed service.
 	stEnv := requireEnvelope(t, runFaustEnv(t, bin, repo, grantEnv, "status", "--json"), "status")
 	stData, _ := stEnv["data"].(map[string]any)
 	svcs, _ := stData["services"].([]any)
@@ -782,7 +782,7 @@ func TestSmokeS11CheckInputGate(t *testing.T) {
 func TestSmokeS11RegistrySignatureRoundTrip(t *testing.T) {
 	repo := copyFixture(t)
 	bin := faustBin(t)
-	manifestPath := filepath.Join(repo, "faust.yml")
+	manifestPath := filepath.Join(repo, "jai_faust.yml")
 
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -867,7 +867,7 @@ func TestSmokeS11RegistrySignatureRoundTrip(t *testing.T) {
 // t63Fixture is one disposable copy prepared for the attribution flow: a copy
 // of the committed fixture with a manifest that declares the checks the flow
 // measures, committed so the measurement identity is clean, plus machine state
-// (state dir, grants file, run marker) that lives OUTSIDE the tree so no faust
+// (state dir, grants file, run marker) that lives OUTSIDE the tree so no jai_faust
 // invocation moves the identity it just measured.
 type t63Fixture struct {
 	repo   string
@@ -961,7 +961,7 @@ func t63FixtureRepo(t *testing.T, manifest func(marker string) string) *t63Fixtu
 			"FAUST_GRANTS":    filepath.Join(state, "grants.yml"),
 		},
 	}
-	if err := os.WriteFile(filepath.Join(repo, "faust.yml"), []byte(manifest(f.marker)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "jai_faust.yml"), []byte(manifest(f.marker)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "attribution.txt"), []byte("greetings-ok\n"), 0o644); err != nil {
@@ -972,7 +972,7 @@ func t63FixtureRepo(t *testing.T, manifest func(marker string) string) *t63Fixtu
 	return f
 }
 
-// run invokes faust with the pinned state dir and grants file.
+// run invokes jai_faust with the pinned state dir and grants file.
 func (f *t63Fixture) run(t *testing.T, bin string, args ...string) runResult {
 	t.Helper()
 	return runFaustEnv(t, bin, f.repo, f.env, args...)
@@ -1002,7 +1002,7 @@ func TestSmokeT63AgentsMDNamesAttributionCommands(t *testing.T) {
 		t.Fatalf("show --agents-md exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
 	for _, want := range []string{
-		"Attribution:\n- baseline: `faust baseline` records what each declared check returned at this tree.\n- delta: `faust delta` names the declared checks that newly fail against that record.\n- check: `faust check` measures the declared checks and attributes them against that record in one invocation.\n",
+		"Attribution:\n- baseline: `jai_faust baseline` records what each declared check returned at this tree.\n- delta: `jai_faust delta` names the declared checks that newly fail against that record.\n- check: `jai_faust check` measures the declared checks and attributes them against that record in one invocation.\n",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Fatalf("agents-md block does not name attribution as S23/S28.8 require:\n%s", r.stdout)
@@ -1013,8 +1013,8 @@ func TestSmokeT63AgentsMDNamesAttributionCommands(t *testing.T) {
 		t.Fatalf("the block still carries its overview sentence, which states no behaviour:\n%s", r.stdout)
 	}
 	// Factual, not imperative: the block never tells the reader to run anything.
-	if strings.Contains(r.stdout, "run `faust baseline`") || strings.Contains(r.stdout, "run `faust delta`") ||
-		strings.Contains(r.stdout, "run `faust check`") {
+	if strings.Contains(r.stdout, "run `jai_faust baseline`") || strings.Contains(r.stdout, "run `jai_faust delta`") ||
+		strings.Contains(r.stdout, "run `jai_faust check`") {
 		t.Fatalf("attribution lines must state what the commands answer, not issue an imperative:\n%s", r.stdout)
 	}
 }
@@ -1031,7 +1031,7 @@ func TestSmokeT63GrantGateAndDrift(t *testing.T) {
 	if r.exit != 5 {
 		t.Fatalf("baseline without a grant exit = %d, want 5 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "capability_not_granted") || !strings.Contains(r.stdout, "faust grant --allow checks/declared") {
+	if !strings.Contains(r.stdout, "capability_not_granted") || !strings.Contains(r.stdout, "jai_faust grant --allow checks/declared") {
 		t.Fatalf("exit-5 message must name the narrow granting command: %q", r.stdout)
 	}
 	if n := f.runs(t); n != 0 {
@@ -1086,7 +1086,7 @@ func TestSmokeT63GrantGateAndDrift(t *testing.T) {
 
 	// Drift: one byte of one granted check changes the resolved set, so the
 	// grant no longer matches. Exit 5 again, and nothing ran this time either.
-	manifestPath := filepath.Join(f.repo, "faust.yml")
+	manifestPath := filepath.Join(f.repo, "jai_faust.yml")
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1102,7 +1102,7 @@ func TestSmokeT63GrantGateAndDrift(t *testing.T) {
 	if dr.exit != 5 {
 		t.Fatalf("delta after one-byte drift exit = %d, want 5 (stdout: %q)", dr.exit, dr.stdout)
 	}
-	if !strings.Contains(dr.stdout, "capability_not_granted") || !strings.Contains(dr.stdout, "faust grant --allow checks/declared") {
+	if !strings.Contains(dr.stdout, "capability_not_granted") || !strings.Contains(dr.stdout, "jai_faust grant --allow checks/declared") {
 		t.Fatalf("drift message must name the narrow granting command: %q", dr.stdout)
 	}
 	if n := f.runs(t); n != 1 {
@@ -1127,7 +1127,7 @@ func TestSmokeT63DeltaWithoutBaselineRegistersAndSaysSo(t *testing.T) {
 		t.Fatalf("delta with no baseline exit = %d, want 3 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
 	if !strings.Contains(r.stdout, "no baseline recorded for this identity") ||
-		!strings.Contains(r.stdout, "Re-run `faust delta` to compare against it") {
+		!strings.Contains(r.stdout, "Re-run `jai_faust delta` to compare against it") {
 		t.Fatalf("exit-3 output must name the command to repeat: %q", r.stdout)
 	}
 	if n := f.runs(t); n != 1 {
@@ -1224,7 +1224,7 @@ func TestSmokeT63NotMeasuredIsNeverGreen(t *testing.T) {
 // t67GrantLine is the one factual line S27.2 adds to `show`: when the manifest
 // declares at least one check and this machine has not granted checks/declared,
 // the reader is told so and told which command grants it.
-const t67GrantLine = "declared checks: not granted on this machine (checks/declared); `faust grant --allow checks/declared` grants them"
+const t67GrantLine = "declared checks: not granted on this machine (checks/declared); `jai_faust grant --allow checks/declared` grants them"
 
 // t67NoChecksManifest declares no check at all — no verification.checks[] and
 // no commands.* — so the S27.2 line must never appear and the delivery block
@@ -1310,7 +1310,7 @@ func t67Warnings(t *testing.T, env map[string]any) []string {
 
 // TestSmokeT67CheckMeasuresAndAttributesInOneInvocation: S27.1. One verb
 // measures the declared check set and attributes it against the recorded base:
-// no base means register and exit 3 naming `faust check`; a replay is not a
+// no base means register and exit 3 naming `jai_faust check`; a replay is not a
 // green (exit 4, `--remeasure`); exit 0 only when every declared check was
 // measured now, passed and compared; an unmeasured check is a hole, never a
 // pass.
@@ -1348,8 +1348,8 @@ func TestSmokeT67CheckMeasuresAndAttributesInOneInvocation(t *testing.T) {
 		}
 	}
 	errObj, _ := firstEnv["error"].(map[string]any)
-	if msg, _ := errObj["message"].(string); !strings.Contains(msg, "Re-run `faust check`") {
-		t.Fatalf("exit-3 message must name `faust check` as the command to repeat: %q", msg)
+	if msg, _ := errObj["message"].(string); !strings.Contains(msg, "Re-run `jai_faust check`") {
+		t.Fatalf("exit-3 message must name `jai_faust check` as the command to repeat: %q", msg)
 	}
 	if n := f.runs(t); n != 1 {
 		t.Fatalf("the registering check measured the marker %d time(s), want 1", n)
@@ -1524,7 +1524,7 @@ func TestSmokeT67ShowDeclaresUngrantedChecks(t *testing.T) {
 	if !strings.Contains(agentsBefore.stdout, t67GrantLine) {
 		t.Fatalf("show --agents-md must carry the not-granted line:\n%s", agentsBefore.stdout)
 	}
-	if strings.Index(agentsBefore.stdout, t67GrantLine) < strings.Index(agentsBefore.stdout, "<!-- faust:end -->") {
+	if strings.Index(agentsBefore.stdout, t67GrantLine) < strings.Index(agentsBefore.stdout, "<!-- jai_faust:end -->") {
 		t.Fatalf("the not-granted line must follow the block: it states machine state and the committed block must not:\n%s", agentsBefore.stdout)
 	}
 
@@ -1546,7 +1546,7 @@ func TestSmokeT67ShowDeclaresUngrantedChecks(t *testing.T) {
 	if agentsAfter.stdout != textAgentsBlock(agentsBefore.stdout) {
 		t.Fatalf("a granted machine must render the block byte-identically:\ngot:\n%s\nwant:\n%s", agentsAfter.stdout, textAgentsBlock(agentsBefore.stdout))
 	}
-	if !strings.HasSuffix(agentsAfter.stdout, "<!-- faust:end -->\n") {
+	if !strings.HasSuffix(agentsAfter.stdout, "<!-- jai_faust:end -->\n") {
 		t.Fatalf("the granted --agents-md output is the block and nothing else: %q", agentsAfter.stdout)
 	}
 	// And the block it prints is the block init installs for the same manifest.
@@ -1647,7 +1647,7 @@ func TestSmokeT67RefusalNamesCapabilityNotFingerprint(t *testing.T) {
 		if strings.Contains(r.stdout, "sha256:") {
 			t.Fatalf("%s exit-5 text must not carry the fingerprint: %q", cmd, r.stdout)
 		}
-		if !strings.Contains(r.stdout, "faust grant --allow checks/declared") {
+		if !strings.Contains(r.stdout, "jai_faust grant --allow checks/declared") {
 			t.Fatalf("%s exit-5 text must name the narrow granting command: %q", cmd, r.stdout)
 		}
 	}
@@ -1686,10 +1686,10 @@ func TestSmokeT67RefusalNamesCapabilityNotFingerprint(t *testing.T) {
 // the marker file only an executed check writes.
 
 // namesGrantAll reports whether s names the blanket grant command. It is not a
-// plain substring test: `faust grant --allow <capability>` starts with the same
+// plain substring test: `jai_faust grant --allow <capability>` starts with the same
 // bytes and is exactly the narrow command S28.1 requires.
 func namesGrantAll(s string) bool {
-	const blanket = "faust grant --all"
+	const blanket = "jai_faust grant --all"
 	for i := 0; ; {
 		j := strings.Index(s[i:], blanket)
 		if j < 0 {
@@ -1715,16 +1715,16 @@ func TestSmokeT68RefusalOffersNoRunnableGrant(t *testing.T) {
 	if text.exit != 5 {
 		t.Fatalf("check without a grant exit = %d, want 5 (stdout: %q stderr: %q)", text.exit, text.stdout, text.stderr)
 	}
-	if !strings.Contains(text.stdout, "`faust grant --allow checks/declared`") {
+	if !strings.Contains(text.stdout, "`jai_faust grant --allow checks/declared`") {
 		t.Fatalf("the refusal must name the narrow command: %q", text.stdout)
 	}
 	if namesGrantAll(text.stdout) {
-		t.Fatalf("the refusal names `faust grant --all`, which grants every capability the repository resolves: %q", text.stdout)
+		t.Fatalf("the refusal names `jai_faust grant --all`, which grants every capability the repository resolves: %q", text.stdout)
 	}
 
 	doc := decodeEnvelope(t, f.run(t, bin, "check", "--json"))
 	if namesGrantAll(f.run(t, bin, "check", "--json").stdout) {
-		t.Fatal("the refusal document names `faust grant --all`")
+		t.Fatal("the refusal document names `jai_faust grant --all`")
 	}
 	next, _ := doc["next"].([]any)
 	if len(next) != 1 {

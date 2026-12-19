@@ -49,7 +49,7 @@ func gitCommitFixture(t *testing.T, dir string) {
 		}
 	}
 	run("init", "-q")
-	run("add", "faust.yml")
+	run("add", "jai_faust.yml")
 	run("-c", "user.name=faust-test", "-c", "user.email=faust-test@example.com", "commit", "-q", "-m", "fixture")
 }
 
@@ -76,10 +76,10 @@ func TestGrantsModeRefusalGolden(t *testing.T) {
 			return []string{"grant", "--list", "--json"}
 		}, false},
 		{"up", "up", func(repo string) []string {
-			return []string{"up", "--json", "--manifest", filepath.Join(repo, "faust.yml")}
+			return []string{"up", "--json", "--manifest", filepath.Join(repo, "jai_faust.yml")}
 		}, false},
 		{"check", "check", func(repo string) []string {
-			return []string{"check", "--json", "--manifest", filepath.Join(repo, "faust.yml")}
+			return []string{"check", "--json", "--manifest", filepath.Join(repo, "jai_faust.yml")}
 		}, true},
 	}
 	for _, tc := range cases {

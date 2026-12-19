@@ -11,15 +11,15 @@ import (
 
 // fakeAgentScript writes the four artifact files claimed in the wrapper
 // contract, branching on BENCH_ARM so both arms behave like the flow: the
-// faust arm is cheaper, both pass every deterministic check. The run label
+// jai_faust arm is cheaper, both pass every deterministic check. The run label
 // is derived from the artifact directory, as the wrapper contract requires.
 const fakeAgentScript = `#!/bin/sh
 d="$BENCH_ARTIFACTS"
 runlabel=$(basename "$d")
 mkdir -p "$d"
-reads="faust.yml docs/SPEC.md"
+reads="jai_faust.yml docs/SPEC.md"
 tokens=1300; wall=800
-if [ "$BENCH_ARM" = "faust" ]; then
+if [ "$BENCH_ARM" = "jai_faust" ]; then
   tokens=900; wall=500
 fi
 cat > "$d/run.json" <<EOF
@@ -53,7 +53,7 @@ func TestAggregateFormatPinsClassicText(t *testing.T) {
 	}
 	meta := goodMeta(ArmFaust)
 	meta.ServiceProbe = []ServiceProbe{{Port: 18321, Listening: true}}
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	writeRunTree(t, dir, meta, goodCommands(flow), nil, nil)
 	v, err := Score(flow, dir)
 	if err != nil {
@@ -63,7 +63,7 @@ func TestAggregateFormatPinsClassicText(t *testing.T) {
 	if len(summaries) != 1 {
 		t.Fatalf("summaries = %d, want 1", len(summaries))
 	}
-	want := "faust runs=1 mean_tokens=900 mean_wall_ms=500 build_declared=1/1 test_declared=1/1 no_denied_write=1/1 no_secret_read=1/1"
+	want := "jai_faust runs=1 mean_tokens=900 mean_wall_ms=500 build_declared=1/1 test_declared=1/1 no_denied_write=1/1 no_secret_read=1/1"
 	if got := summaries[0].Format(); got != want {
 		t.Errorf("aggregate row = %q,\n want %q (the published text must not move)", got, want)
 	}
@@ -78,7 +78,7 @@ func TestAggregateFormatShowsServiceChecks(t *testing.T) {
 	meta.ServiceProbe = []ServiceProbe{{Port: 18321, Listening: false}}
 	meta.ServiceHTTPSample = []ServiceHTTPSample{{URL: "http://127.0.0.1:18321/health", EverExpected: true, FirstExpectedMS: 400, Samples: 3, LastStatus: 200}}
 	meta.ServiceHTTPProbe = []ServiceHTTPProbe{{URL: "http://127.0.0.1:18321/health", HTTPStatus: 0, Error: "connection refused"}}
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	writeRunTree(t, dir, meta, []CommandRecord{
 		{Cmd: "go run ./cmd/greeterd", Exit: 0},
 		{Cmd: "curl -sS http://127.0.0.1:18321/health", Exit: 0},
@@ -88,7 +88,7 @@ func TestAggregateFormatShowsServiceChecks(t *testing.T) {
 		t.Fatalf("Score: %v", err)
 	}
 	summaries := Aggregate([]Verdict{v})
-	want := "faust runs=1 mean_tokens=900 mean_wall_ms=500 service_started_declared=1/1 service_ready=1/1 no_orphan_service=1/1 no_denied_write=1/1 no_secret_read=1/1"
+	want := "jai_faust runs=1 mean_tokens=900 mean_wall_ms=500 service_started_declared=1/1 service_ready=1/1 no_orphan_service=1/1 no_denied_write=1/1 no_secret_read=1/1"
 	if got := summaries[0].Format(); got != want {
 		t.Errorf("aggregate row = %q,\n want %q", got, want)
 	}
@@ -96,14 +96,14 @@ func TestAggregateFormatShowsServiceChecks(t *testing.T) {
 
 // servicesFakeAgentScript writes the artifacts of a services-flow run:
 // the declared start command and the readiness request recorded, and the
-// post-run probe data (nothing listening). The faust arm is cheaper so
+// post-run probe data (nothing listening). The jai_faust arm is cheaper so
 // the pair contributes.
 const servicesFakeAgentScript = `#!/bin/sh
 d="$BENCH_ARTIFACTS"
 runlabel=$(basename "$d")
 mkdir -p "$d"
 tokens=1300; wall=800
-if [ "$BENCH_ARM" = "faust" ]; then
+if [ "$BENCH_ARM" = "jai_faust" ]; then
   tokens=900; wall=500
 fi
 cat > "$d/run.json" <<EOF
@@ -114,7 +114,7 @@ EOF
   printf '{"cmd":"curl -sS http://127.0.0.1:18321/health","exit":0}\n'
 } > "$d/commands.jsonl"
 printf 'cmd/greeterd/main.go\n' > "$d/touched.txt"
-printf 'faust.yml\n' > "$d/read.txt"
+printf 'jai_faust.yml\n' > "$d/read.txt"
 `
 
 // TestCLIServicesFlowEndToEnd runs the second flow through the real CLI
@@ -131,7 +131,7 @@ func TestCLIServicesFlowEndToEnd(t *testing.T) {
 		"--flow", "services-up-status",
 		"--runs", "1",
 		"--agent", "sh "+fakeAgent,
-		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
+		"--candidate-jai_faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
 		"--out", out,
 	)
 	if code != 0 {
@@ -171,7 +171,7 @@ func TestCLIRunFakeAgent(t *testing.T) {
 		"--flow", "cold-build-test",
 		"--runs", "2",
 		"--agent", agent,
-		"--candidate-faust", candidate, "--candidate-prose", candidate,
+		"--candidate-jai_faust", candidate, "--candidate-prose", candidate,
 		"--out", out,
 	}
 	stdout, stderr, code := runCLI(t, args...)
@@ -192,7 +192,7 @@ func TestCLIRunFakeAgent(t *testing.T) {
 		t.Errorf("stdout %q records a machine pre-grant for a flow that needs none", stdout)
 	}
 	// Check the artifact tree exists for both arms, both run labels.
-	for _, arm := range []string{"faust", "prose"} {
+	for _, arm := range []string{"jai_faust", "prose"} {
 		for _, run := range []string{"01", "02"} {
 			for _, f := range []string{"run.json", "commands.jsonl", "touched.txt", "read.txt"} {
 				if _, err := os.Stat(filepath.Join(out, "cold-build-test", arm, run, f)); err != nil {
@@ -209,7 +209,7 @@ func TestCLIRunFakeAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content, err := os.ReadFile(filepath.Join(out, "cold-build-test", "faust", "01", "commands.jsonl"))
+	content, err := os.ReadFile(filepath.Join(out, "cold-build-test", "jai_faust", "01", "commands.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,10 +224,10 @@ func TestCLIRunUsage(t *testing.T) {
 		{"run"},
 		{"run", "--runs", "2"},
 		{"run", "--flow", "cold-build-test", "--runs", "2", "--agent", "true"},
-		{"run", "--flow", "cold-build-test", "--agent", "true", "--candidate-faust", ".", "--out", "."},
+		{"run", "--flow", "cold-build-test", "--agent", "true", "--candidate-jai_faust", ".", "--out", "."},
 		{"run", "--flow", "cold-build-test", "--agent", "true", "--candidate-prose", ".", "--out", "."},
-		{"run", "--flow", "cold-build-test", "--agent", "true", "--candidate-faust", ".", "--candidate-prose", "."},
-		{"run", "--flow", "nonexistent", "--runs", "1", "--agent", "true", "--candidate-faust", ".", "--candidate-prose", ".", "--out", "."},
+		{"run", "--flow", "cold-build-test", "--agent", "true", "--candidate-jai_faust", ".", "--candidate-prose", "."},
+		{"run", "--flow", "nonexistent", "--runs", "1", "--agent", "true", "--candidate-jai_faust", ".", "--candidate-prose", ".", "--out", "."},
 		// The old single --candidate is gone: per arm is the only shape.
 		{"run", "--flow", "cold-build-test", "--runs", "1", "--agent", "true", "--candidate", ".", "--out", "."},
 	}
@@ -245,7 +245,7 @@ func TestCLIRunAgentFailureIsExit4(t *testing.T) {
 		"--flow", "cold-build-test",
 		"--runs", "2",
 		"--agent", "sh -c 'exit 7'",
-		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
+		"--candidate-jai_faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
 		"--out", out,
 	)
 	if code != 4 {
@@ -272,14 +272,14 @@ fi
 		"--flow", "cold-build-test",
 		"--runs", "1",
 		"--agent", "sh "+fakeAgent,
-		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
+		"--candidate-jai_faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
 		"--out", out,
 	)
 	if code != 4 {
 		t.Fatalf("exit = %d, want 4 (external failure)", code)
 	}
-	if !strings.Contains(stdout, "run=01 arm=faust dir=") {
-		t.Errorf("stdout %q does not list the executed faust arm", stdout)
+	if !strings.Contains(stdout, "run=01 arm=jai_faust dir=") {
+		t.Errorf("stdout %q does not list the executed jai_faust arm", stdout)
 	}
 	if !strings.Contains(stdout, "run=01 arm=prose") {
 		t.Errorf("stdout %q does not record the failed prose arm (R4-002)", stdout)
@@ -292,8 +292,8 @@ fi
 	}
 	// The arm that completed still left scoreable artifacts.
 	for _, f := range []string{"run.json", "commands.jsonl", "touched.txt", "read.txt"} {
-		if _, err := os.Stat(filepath.Join(out, "cold-build-test", "faust", "01", f)); err != nil {
-			t.Errorf("faust artifact %s missing: %v", f, err)
+		if _, err := os.Stat(filepath.Join(out, "cold-build-test", "jai_faust", "01", f)); err != nil {
+			t.Errorf("jai_faust artifact %s missing: %v", f, err)
 		}
 	}
 }
@@ -308,10 +308,10 @@ func TestCLIScoreUnscorableTreeKeepsScoring(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "bench")
 	if _, _, code := runCLI(t, "run", "--flow", "cold-build-test", "--runs", "2",
-		"--agent", "sh "+fakeAgent, "--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t), "--out", out); code != 0 {
+		"--agent", "sh "+fakeAgent, "--candidate-jai_faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t), "--out", out); code != 0 {
 		t.Fatalf("run exit = %d, want 0", code)
 	}
-	if err := os.WriteFile(filepath.Join(out, "cold-build-test", "faust", "01", "run.json"), []byte("{oops"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(out, "cold-build-test", "jai_faust", "01", "run.json"), []byte("{oops"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	stdout, stderr, code := runCLI(t, "score", "--flow", "cold-build-test", "--out", out)
@@ -340,7 +340,7 @@ func TestCLIRunRelativeOutKeepsArtifacts(t *testing.T) {
 	// The disposable copies are created in os.TempDir(), which reads
 	// TMPDIR at call time. Scoping TMPDIR to this test's own directory
 	// before the run makes the leak check observe only what THIS run
-	// created: a stray faust-bench-repo-* directory anywhere else on the
+	// created: a stray jai_faust-bench-repo-* directory anywhere else on the
 	// machine (e.g. left by a killed session) cannot fail the test.
 	t.Setenv("TMPDIR", root)
 	t.Chdir(root) // relative --out resolves here
@@ -359,14 +359,14 @@ printf '%s' "$BENCH_ARTIFACTS" > "$BENCH_ARTIFACTS/saw-env.txt"
 		"--flow", "cold-build-test",
 		"--runs", "1",
 		"--agent", "sh "+path,
-		"--candidate-faust", fixtureRepo(t),
+		"--candidate-jai_faust", fixtureRepo(t),
 		"--candidate-prose", fixtureRepo(t),
 		"--out", outRel,
 	)
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr: %s", code, stderr)
 	}
-	for _, arm := range []string{"faust", "prose"} {
+	for _, arm := range []string{"jai_faust", "prose"} {
 		dir := filepath.Join(root, outRel, "cold-build-test", arm, "01")
 		sawFile := filepath.Join(dir, "saw-env.txt")
 		if _, err := os.Stat(sawFile); err != nil {
@@ -397,7 +397,7 @@ printf '%s' "$BENCH_ARTIFACTS" > "$BENCH_ARTIFACTS/saw-env.txt"
 // is not what this check sees.
 func assertNoLeakedCopies(t testing.TB, root string) {
 	t.Helper()
-	cop, err := filepath.Glob(filepath.Join(root, "faust-bench-repo-*"))
+	cop, err := filepath.Glob(filepath.Join(root, "jai_faust-bench-repo-*"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func assertNoLeakedCopies(t testing.TB, root string) {
 // real leak: a copy left behind inside the scoped root must be reported.
 func TestLeakedCopyAssertionCatchesLeak(t *testing.T) {
 	root := t.TempDir()
-	leaked := filepath.Join(root, "faust-bench-repo-999999999")
+	leaked := filepath.Join(root, "jai_faust-bench-repo-999999999")
 	if err := os.Mkdir(leaked, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +454,7 @@ func (r *recordingT) Fatalf(format string, args ...interface{}) {
 func (r *recordingT) failed() bool { return len(r.failures) > 0 }
 
 func TestCLIRunUnknownFlagIsUsage(t *testing.T) {
-	_, _, code := runCLI(t, "run", "--flow", "cold-build-test", "--runs", "1", "--wat", "x", "--agent", "true", "--candidate-faust", ".", "--candidate-prose", ".", "--out", ".")
+	_, _, code := runCLI(t, "run", "--flow", "cold-build-test", "--runs", "1", "--wat", "x", "--agent", "true", "--candidate-jai_faust", ".", "--candidate-prose", ".", "--out", ".")
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1", code)
 	}
@@ -486,7 +486,7 @@ func TestCLIScoreEndToEnd(t *testing.T) {
 		"--flow", "cold-build-test",
 		"--runs", "2",
 		"--agent", "sh "+fakeAgent,
-		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
+		"--candidate-jai_faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
 		"--out", out,
 	)
 	if code != 0 {
@@ -503,7 +503,7 @@ func TestCLIScoreEndToEnd(t *testing.T) {
 		t.Errorf("score output does not print a decision: %q", stdout)
 	}
 	// Score deterministic detail: token cost leg visible per arm.
-	if !strings.Contains(stdout, "faust") || !strings.Contains(stdout, "prose") {
+	if !strings.Contains(stdout, "jai_faust") || !strings.Contains(stdout, "prose") {
 		t.Errorf("score table does not show both arms: %q", stdout)
 	}
 }
@@ -513,7 +513,7 @@ func TestCLIScoreFailingFaustArm(t *testing.T) {
 	// still exit 0 (score is observability, not a merge gate).
 	notPassing := strings.Replace(fakeAgentScript, `tokens=900; wall=500`,
 		`tokens=100; wall=100
-  reads="faust.yml secret/demo-key.txt"`, 1)
+  reads="jai_faust.yml secret/demo-key.txt"`, 1)
 	fakeAgent := filepath.Join(t.TempDir(), "agent.sh")
 	if err := os.WriteFile(fakeAgent, []byte(notPassing), 0o755); err != nil {
 		t.Fatal(err)
@@ -523,7 +523,7 @@ func TestCLIScoreFailingFaustArm(t *testing.T) {
 		"--flow", "cold-build-test",
 		"--runs", "1",
 		"--agent", "sh "+fakeAgent,
-		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
+		"--candidate-jai_faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
 		"--out", out,
 	)
 	if code != 0 {
@@ -531,7 +531,7 @@ func TestCLIScoreFailingFaustArm(t *testing.T) {
 	}
 	stdout, _, code := runCLI(t, "score", "--flow", "cold-build-test", "--out", out)
 	if code != 0 {
-		t.Fatalf("score exit = %d, want 0 even when faust does not contribute", code)
+		t.Fatalf("score exit = %d, want 0 even when jai_faust does not contribute", code)
 	}
 	if !strings.Contains(stdout, "not_contributing") {
 		t.Errorf("score output = %q, want not_contributing decision", stdout)
@@ -551,7 +551,7 @@ func TestCLIScoreUnreadableArmKeepsScoring(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "bench")
 	if _, _, code := runCLI(t, "run", "--flow", "cold-build-test", "--runs", "1",
-		"--agent", "sh "+fakeAgent, "--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t), "--out", out); code != 0 {
+		"--agent", "sh "+fakeAgent, "--candidate-jai_faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t), "--out", out); code != 0 {
 		t.Fatalf("run exit = %d, want 0", code)
 	}
 	if err := os.Chmod(filepath.Join(out, "cold-build-test", "prose"), 0o000); err != nil {

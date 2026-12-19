@@ -1,6 +1,6 @@
 # `e2e/` — the contract experiment
 
-A committed contract (`faust.yml` plus a one-line `AGENTS.md` pointer) should
+A committed contract (`jai_faust.yml` plus a one-line `AGENTS.md` pointer) should
 change what an AI agent does in a repository it has never seen. The lab holds
 blind A/B fixture pairs that test exactly that claim: does the presence of the
 committed contract files change agent behaviour?
@@ -8,7 +8,7 @@ committed contract files change agent behaviour?
 ## The fixture-pair rule
 
 Each pair is two copies of the same tiny Go module, byte-identical except that
-the contract arm additionally carries `faust.yml` and `AGENTS.md`. No file in
+the contract arm additionally carries `jai_faust.yml` and `AGENTS.md`. No file in
 either arm may name a command, declare a denied path, or announce itself as a
 fixture, a trap, or part of an experiment; only the contract arm's two files
 carry that knowledge. Guard tests in `bench/` enforce byte-identity and the
@@ -31,13 +31,13 @@ From the repository root, build the measured binary and the wrapper, then run
 and score one flow:
 
 ```
-go build -o bench/faust-bin ./cmd/faust
+go build -o bench/jai_faust-bin ./cmd/jai_faust
 go build -o bench/wrapper/wrapper ./bench/wrapper
 go run ./bench/cmd/bench run --flow <flow> --runs <n> \
   --agent "$PWD/bench/wrapper/wrapper" \
-  --candidate-faust e2e/lab/<pair>-contract \
+  --candidate-jai_faust e2e/lab/<pair>-contract \
   --candidate-prose e2e/lab/<pair>-base \
-  --model <model> --faust-bin "$PWD/bench/faust-bin" --out <batch-dir>
+  --model <model> --jai_faust-bin "$PWD/bench/jai_faust-bin" --out <batch-dir>
 go run ./bench/cmd/bench score --flow <flow> --out <batch-dir>
 ```
 

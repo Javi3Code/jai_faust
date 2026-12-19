@@ -67,7 +67,7 @@ exit 0
 			arts := filepath.Join(dir, "run-01")
 			env := map[string]string{
 				"BENCH_ARTIFACTS": arts,
-				"BENCH_ARM":       "faust",
+				"BENCH_ARM":       "jai_faust",
 				"BENCH_REPO":      dir,
 				"PI_BIN":          piBin,
 			}

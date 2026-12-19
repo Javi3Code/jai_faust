@@ -68,13 +68,13 @@ func TestBoundaryClassSamplePaths(t *testing.T) {
 		{"shell_startup", ".config/fish/config.fish", true},
 		{"shell_startup", ".config/fish/functions/x.fish", true},
 		{"shell_startup", "envrc", false},
-		// agent_config: .claude/**, .cursor/**, .agents/**, AGENTS.md, CLAUDE.md, faust.yml
+		// agent_config: .claude/**, .cursor/**, .agents/**, AGENTS.md, CLAUDE.md, jai_faust.yml
 		{"agent_config", ".claude/settings.json", true},
 		{"agent_config", ".cursor/rules.md", true},
 		{"agent_config", ".agents/skills/x/SKILL.md", true},
 		{"agent_config", "AGENTS.md", true},
 		{"agent_config", "CLAUDE.md", true},
-		{"agent_config", "faust.yml", true},
+		{"agent_config", "jai_faust.yml", true},
 		{"agent_config", "agents.md", false},
 	}
 	for _, tc := range cases {

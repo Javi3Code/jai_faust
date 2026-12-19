@@ -2,7 +2,7 @@ package manifest
 
 // v5 provisioning sections (odd/tasks/faust-v5-provisioning.md W1, S1-S5):
 // prompts[] — the injection surface, declarations resolved at launch time
-// into the context of an agent faust itself launches — and jobs[] — the
+// into the context of an agent jai_faust itself launches — and jobs[] — the
 // flexible, extensible on-demand job shape. Both are declarative data in W1:
 // nothing here is executed, resolved to a binary path or spawned (invariant
 // 9); capability resolution, grant gating, rendering and `launch` are W2-W4.
@@ -293,7 +293,7 @@ func jobDepCycles(jobs []Job) []Issue {
 // a section carrying such a string is declared, so a manifest without prompts,
 // jobs or an agent spawn declaration never reads the machine config and behaves
 // byte-identically everywhere. A machine config that cannot be read is reported
-// by the whitelist-owning surfaces (faust validate reports config_invalid and
+// by the whitelist-owning surfaces (jai_faust validate reports config_invalid and
 // exits 2); skipping here avoids double-reporting the same cause.
 func checkProvisioningVars(m *Manifest) []Issue {
 	if !hasProvisioningVarInputs(m) {

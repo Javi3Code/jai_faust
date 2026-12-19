@@ -7,7 +7,7 @@ package baseline
 //
 // Everything here is state and classification, so it is tested here rather than
 // through the binary; the CLI-level shape (samples in the JSON row, the text
-// line, the exit code) is pinned in cmd/faust/t68_test.go.
+// line, the exit code) is pinned in cmd/jai_faust/t68_test.go.
 
 import (
 	"encoding/json"

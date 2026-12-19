@@ -2,7 +2,7 @@ package receipt
 
 // Unit tests of the receipt contract: strict parse (unknown fields are
 // errors), required fields, the proof status enum, and the manifest
-// cross-check. Behavior-level tests through `faust receipt verify` live in
+// cross-check. Behavior-level tests through `jai_faust receipt verify` live in
 // internal/cli/receipt_test.go.
 
 import (

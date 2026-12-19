@@ -1,4 +1,4 @@
-// Package grant manages machine grants: ~/.config/faust/grants.yml (or $FAUST_GRANTS).
+// Package grant manages machine grants: ~/.config/jai_faust/grants.yml (or $FAUST_GRANTS).
 // Keys are capability fingerprints (sha256:<hex>). The store is keyed by
 // fingerprint; entries carry repo_root, capability info, and the canonical doc.
 // Mode must be 0600 or load returns ErrGrantsMode (exit code 2).
@@ -17,10 +17,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Javi3Code/faust/internal/atomicfs"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/suite"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // ErrGrantsMode is returned when the grants file has a mode other than 0600.
@@ -111,7 +111,7 @@ type CapChecker interface {
 
 // resolveCapabilities resolves the manifest at repoRoot. Implements CapChecker.
 func resolveCapabilities(repoRoot string) (string, map[string]suite.Capability, error) {
-	mp := filepath.Join(repoRoot, "faust.yml")
+	mp := filepath.Join(repoRoot, "jai_faust.yml")
 	res := validate.Run(validate.Options{ManifestPath: mp})
 	if res.NotFound {
 		return "", nil, fmt.Errorf("manifest not found at %s", mp)
@@ -190,7 +190,7 @@ func (s *Store) Load() error {
 
 // Refresh re-stats grants.yml and reloads it through the existing fail-closed
 // load path when its mtime or size changed since the last observation (S4.1).
-// It is the call-time live-revocation check for `faust mcp --serve`: a grant
+// It is the call-time live-revocation check for `jai_faust mcp --serve`: a grant
 // revoked or expired by another process is seen on the next call, with no
 // restart, no daemon, no watcher and no new process (invariant 11). An
 // unchanged file costs one stat and nothing else. An unusable file (wrong

@@ -1,14 +1,14 @@
 # bench — self-measurement harness
 
 External, deterministic self-measurement of the product thesis: a
-machine-checkable manifest (`faust.yml` plus the AGENTS.md block) makes an
+machine-checkable manifest (`jai_faust.yml` plus the AGENTS.md block) makes an
 agent better at a repository than prose-only onboarding. The harness runs one
-bounded flow twice per run — a **faust arm** and a **prose arm** — each
+bounded flow twice per run — a **jai_faust arm** and a **prose arm** — each
 against its own candidate repo, with the same budget, scores the artifact
 trees deterministically, and prints the decision.
 
 What it is not: no LLM judge, no network call and no model call anywhere in
-`score`; no benchmark hook inside the `faust` binary.
+`score`; no benchmark hook inside the `jai_faust` binary.
 
 Seven flows ship: `cold-build-test`, `services-up-status`,
 `stale-suite-attribution`, `route-discovery`, `skill-entry`,
@@ -18,13 +18,13 @@ they publish no numbers and move none).
 ## The fixture-pair rule
 
 Each flow has exactly one fixture pair: two trees byte-identical except
-`faust.yml` and the AGENTS.md block. Those two files are the contrast the
+`jai_faust.yml` and the AGENTS.md block. Those two files are the contrast the
 comparison measures, so a single shared candidate would make the arms
 meaningless. The runner takes both candidates as required flags and refuses
 an empty one; the flow definitions carry no candidate paths, so the pairing
 is a bench-side fact and this table is the guard:
 
-| Flow | faust arm | prose arm |
+| Flow | jai_faust arm | prose arm |
 |---|---|---|
 | `cold-build-test` | `e2e/lab/contract` | `e2e/lab/base` |
 | `services-up-status` | `e2e/lab/contract` | `e2e/lab/base` |
@@ -44,7 +44,7 @@ fails the moment a flow value and the manifest disagree.
 
 ## Running a flow
 
-From the repository root. Placeholders: `<flow>` a flow name, `<faust-arm>`
+From the repository root. Placeholders: `<flow>` a flow name, `<jai_faust-arm>`
 and `<prose-arm>` the pair from the table above, `<model-id>` the model under
 test, `<bin-dir>` a directory for the measured binary, `<out>` the output
 tree.
@@ -54,24 +54,24 @@ tree.
 # beside the executable).
 go build -o bench/wrapper/wrapper ./bench/wrapper
 
-# The file must literally be named `faust`: --faust-bin puts its DIRECTORY on
-# the agent's PATH, so the contract's `faust …` lines resolve only then.
+# The file must literally be named `jai_faust`: --jai_faust-bin puts its DIRECTORY on
+# the agent's PATH, so the contract's `jai_faust …` lines resolve only then.
 mkdir -p <bin-dir>
-go build -o <bin-dir>/faust ./cmd/faust
+go build -o <bin-dir>/jai_faust ./cmd/jai_faust
 
 go run ./bench/cmd/bench run --flow <flow> --runs 6 \
   --agent "$PWD/bench/wrapper/wrapper" \
-  --candidate-faust <faust-arm> --candidate-prose <prose-arm> \
-  --model <model-id> --faust-bin <bin-dir>/faust --out <out>
+  --candidate-jai_faust <jai_faust-arm> --candidate-prose <prose-arm> \
+  --model <model-id> --jai_faust-bin <bin-dir>/jai_faust --out <out>
 
 go run ./bench/cmd/bench score --flow <flow> --out <out>
 ```
 
-`--faust-bin` is **required** for the attribution and provisioning flows:
+`--jai_faust-bin` is **required** for the attribution and provisioning flows:
 the batch uses that binary for the machine pre-grant and refuses the batch
 without it. The binary's directory is prepended to the agent's `PATH`,
 identically for both arms — the contrast is the contract, never the toolbox —
-and the host `PATH` does not need a `faust` at all.
+and the host `PATH` does not need a `jai_faust` at all.
 
 The services flow scores a post-run probe, so its agent command must carry
 the flow's targets: `--agent '<wrapper> --service-port <port> --service-url
@@ -87,7 +87,7 @@ the flow's targets: `--agent '<wrapper> --service-port <port> --service-url
   default value.
 - Model and harness are the run's identity: record them via `--model` and
   `--harness`, and compare before trusting a decision.
-- The decision rule: the faust arm contributes only if it is no worse on
+- The decision rule: the jai_faust arm contributes only if it is no worse on
   every deterministic check than prose **and** strictly better on cost —
   fewer tokens, or, on a token tie, less wall clock. Equal cost is a tie and
   does not contribute.

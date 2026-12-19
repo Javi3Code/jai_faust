@@ -3,10 +3,10 @@ package schema
 import (
 	"fmt"
 
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
-// manifestSchema is the JSON Schema (draft 2020-12) of faust.yml. It describes
+// manifestSchema is the JSON Schema (draft 2020-12) of jai_faust.yml. It describes
 // the schema as implemented by internal/manifest's strict decoder and stays
 // honest with it: additionalProperties false at every level, version enum [1],
 // commands.<key> as the string-or-object union the decoder accepts, any key in
@@ -16,7 +16,7 @@ import (
 // not faked here.
 func manifestSchema() map[string]any {
 	const varNote = "May contain ${NAME} substitutions from the machine whitelist " +
-		"(env_allowed in ~/.config/faust/config.yml; ${REPO_ROOT} always allowed). " +
+		"(env_allowed in ~/.config/jai_faust/config.yml; ${REPO_ROOT} always allowed). " +
 		"No $NAME, no defaults, no command substitution (SPEC §3.4)."
 
 	strMap := func(valueDesc string) map[string]any {
@@ -50,7 +50,7 @@ func manifestSchema() map[string]any {
 	commandsSchema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
-		"description":          "Build/test/lint/run drivers. Canonical keys are build, test, lint, run; other keys must start with x- (faust validate: invalid_command_key).",
+		"description":          "Build/test/lint/run drivers. Canonical keys are build, test, lint, run; other keys must start with x- (jai_faust validate: invalid_command_key).",
 		"patternProperties": map[string]any{
 			"^.+$": map[string]any{
 				"oneOf": []any{
@@ -112,20 +112,20 @@ func manifestSchema() map[string]any {
 				"env":  strMap(varNote),
 				"readiness": map[string]any{
 					"anyOf":       []any{keyedProbe("port", portProbe), keyedProbe("http", httpProbe), keyedProbe("log", logProbe)},
-					"description": "Exactly one of the nested keys port, http, log (SPEC §3.3): each anyOf branch is a single-key wrapper, so two keys at once or none match no branch. The exactly-one rule is also faust validate (readiness_missing / readiness_ambiguous, SPEC §3.5).",
+					"description": "Exactly one of the nested keys port, http, log (SPEC §3.3): each anyOf branch is a single-key wrapper, so two keys at once or none match no branch. The exactly-one rule is also jai_faust validate (readiness_missing / readiness_ambiguous, SPEC §3.5).",
 				},
 				"stop": map[string]any{
 					"type":                 "object",
 					"additionalProperties": false,
 					"properties": map[string]any{
-						"signal":    map[string]any{"type": "string", "description": "Defaults to SIGTERM; faust down then signals the service's process group, waits, and sends SIGKILL to the group."},
+						"signal":    map[string]any{"type": "string", "description": "Defaults to SIGTERM; jai_faust down then signals the service's process group, waits, and sends SIGKILL to the group."},
 						"timeout_s": map[string]any{"type": "integer", "minimum": float64(0), "description": "Defaults to 10."},
 					},
 					"description": "Defaults to {signal: SIGTERM, timeout_s: 10}. Never targets a process without this service's pidfile and command fingerprint.",
 				},
 				"check_input": map[string]any{
 					"type":        "boolean",
-					"description": "Output-liveness gate (T44/S11): when true, faust verifies the service ACTED — at least 1 byte on stdout or stderr since spawn — before reporting ready. Combined with the declared readiness probe, ready = probe ready AND output bytes > 0. Absent or false → no output check (behavior unchanged). Default: false.",
+					"description": "Output-liveness gate (T44/S11): when true, jai_faust verifies the service ACTED — at least 1 byte on stdout or stderr since spawn — before reporting ready. Combined with the declared readiness probe, ready = probe ready AND output bytes > 0. Absent or false → no output check (behavior unchanged). Default: false.",
 				},
 			},
 		},
@@ -133,7 +133,7 @@ func manifestSchema() map[string]any {
 
 	// boundaryItem is the entry union of a boundaries list (T1): a bare
 	// string (the pattern, the existing form) or an object {pattern, why}
-	// whose keys are closed. The why is optional pure documentation: faust
+	// whose keys are closed. The why is optional pure documentation: jai_faust
 	// renders it in `show` and carries it in guard verdict reasons; it never
 	// changes matching.
 	boundaryItem := map[string]any{
@@ -145,7 +145,7 @@ func manifestSchema() map[string]any {
 				"required":             []string{"pattern"},
 				"properties": map[string]any{
 					"pattern": map[string]any{"type": "string", "description": "The pattern, as the bare-string form."},
-					"why":     map[string]any{"type": "string", "description": "Optional documentation of why the boundary exists. Pure text: rendered by `faust show` and carried in guard verdict reasons; it never changes matching."},
+					"why":     map[string]any{"type": "string", "description": "Optional documentation of why the boundary exists. Pure text: rendered by `jai_faust show` and carried in guard verdict reasons; it never changes matching."},
 				},
 			},
 		},
@@ -158,12 +158,12 @@ func manifestSchema() map[string]any {
 			"deny_paths": map[string]any{
 				"type":        "array",
 				"items":       boundaryItem,
-				"description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5). Entries are bare strings or {pattern, why} objects (T1). Also judged by `faust guard --stage pre-tool`, which matches the lexical path tokens a command line names against these globs, and by `faust diff check`, which judges the working-tree diff.",
+				"description": "Repo-relative globs; absolute or escaping entries are deny_path_absolute / deny_path_escape (§3.5). Entries are bare strings or {pattern, why} objects (T1). Also judged by `jai_faust guard --stage pre-tool`, which matches the lexical path tokens a command line names against these globs, and by `jai_faust diff check`, which judges the working-tree diff.",
 			},
 			"deny_commands": map[string]any{
 				"type":        "array",
 				"items":       boundaryItem,
-				"description": "Command-token prefixes matched against whitespace-normalized token sequences; advisory (faust guard). Entries are bare strings or {pattern, why} objects (T1). `faust guard --stage pre-tool` judges one command line against both sides: this token-prefix rule and deny_paths against the path tokens the line names.",
+				"description": "Command-token prefixes matched against whitespace-normalized token sequences; advisory (jai_faust guard). Entries are bare strings or {pattern, why} objects (T1). `jai_faust guard --stage pre-tool` judges one command line against both sides: this token-prefix rule and deny_paths against the path tokens the line names.",
 			},
 			// T5 additions (additive): boundary classes and protected/generated paths.
 			"deny_classes": map[string]any{
@@ -174,12 +174,12 @@ func manifestSchema() map[string]any {
 					// the served schema cannot drift from the expansion.
 					"enum": manifest.BoundaryClassOrder,
 				},
-				"description": "Boundary class ids (T5): families of self-executing files that expand to documented repo-relative globs, so a repo can name a whole family instead of listing every path. git_hooks = .git/hooks/** (plus any configured core.hooksPath, resolved repo-relative by `faust diff check`); ci_workflows = .github/workflows/**, .gitlab-ci.yml, .circleci/**, azure-pipelines.yml; lifecycle_scripts = Makefile, Taskfile*, justfile, *.mk (package.json/deno.json lifecycle keys live in a file and are judged statically by `faust diff check`); shell_startup = .envrc, .bashrc, .zshrc, .profile, .config/fish/**; agent_config = .claude/**, .cursor/**, .agents/**, AGENTS.md, CLAUDE.md, faust.yml. The table lives in code: a manifest can use a class, never define or extend one (an unknown id is unknown_class, exit 2). Judged by `faust diff check` and reported by `faust show` with the expansion.",
+				"description": "Boundary class ids (T5): families of self-executing files that expand to documented repo-relative globs, so a repo can name a whole family instead of listing every path. git_hooks = .git/hooks/** (plus any configured core.hooksPath, resolved repo-relative by `jai_faust diff check`); ci_workflows = .github/workflows/**, .gitlab-ci.yml, .circleci/**, azure-pipelines.yml; lifecycle_scripts = Makefile, Taskfile*, justfile, *.mk (package.json/deno.json lifecycle keys live in a file and are judged statically by `jai_faust diff check`); shell_startup = .envrc, .bashrc, .zshrc, .profile, .config/fish/**; agent_config = .claude/**, .cursor/**, .agents/**, AGENTS.md, CLAUDE.md, jai_faust.yml. The table lives in code: a manifest can use a class, never define or extend one (an unknown id is unknown_class, exit 2). Judged by `jai_faust diff check` and reported by `jai_faust show` with the expansion.",
 			},
 			"protected_paths": map[string]any{
 				"type":        "array",
 				"items":       boundaryItem,
-				"description": "Protected/generated paths (T5): repo-relative globs with the same entry union as deny_paths, declaring paths that must not change in the working-tree diff. `faust diff check` reports every changed path matching one, with the rule/reason pair and the exact manifest field (boundaries.protected_paths[i]).",
+				"description": "Protected/generated paths (T5): repo-relative globs with the same entry union as deny_paths, declaring paths that must not change in the working-tree diff. `jai_faust diff check` reports every changed path matching one, with the rule/reason pair and the exact manifest field (boundaries.protected_paths[i]).",
 			},
 		},
 	}
@@ -189,7 +189,7 @@ func manifestSchema() map[string]any {
 	// enums derived from the code tables (manifest.ToolCostOrder,
 	// manifest.HandoffItemOrder) so the served schema cannot drift from the
 	// strict decoder. Nothing here is executable: the sections name tools and
-	// obligations, faust never resolves a tool to a path nor runs one.
+	// obligations, jai_faust never resolves a tool to a path nor runs one.
 	toolsSchema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
@@ -202,7 +202,7 @@ func manifestSchema() map[string]any {
 					"required":             []string{"name"},
 					"properties": map[string]any{
 						"name": map[string]any{"type": "string", "description": "The sanctioned tool; required and unique within tools.allowed (tool_name_dup). Never resolved to a binary path: declarative knowledge only."},
-						"why":  map[string]any{"type": "string", "description": "Optional but recommended: why the tool is sanctioned. Pure documentation, rendered by `faust show`."},
+						"why":  map[string]any{"type": "string", "description": "Optional but recommended: why the tool is sanctioned. Pure documentation, rendered by `jai_faust show`."},
 						"cost": map[string]any{
 							"type":        "string",
 							"enum":        manifest.ToolCostOrder,
@@ -211,7 +211,7 @@ func manifestSchema() map[string]any {
 						"when": map[string]any{"type": "string", "description": "Optional free string naming the condition under which the tool is used (e.g. services)."},
 					},
 				},
-				"description": "The sanctioned tools for this repository. Declarative knowledge an agent reads so it does not guess from training data or carry a full tool manifest in its window; faust never executes or path-resolves these names.",
+				"description": "The sanctioned tools for this repository. Declarative knowledge an agent reads so it does not guess from training data or carry a full tool manifest in its window; jai_faust never executes or path-resolves these names.",
 			},
 			"denied": map[string]any{
 				"type":        "array",
@@ -219,7 +219,7 @@ func manifestSchema() map[string]any {
 				"description": "Tool names this repository does not sanction.",
 			},
 		},
-		"description": "Optional declarative tools allowlist (T7): which tools the repo sanctions, with why/cost/when. Rendered by `faust show` (text, --json), the AGENTS.md block, and a `--task` slice via the tools section; never executed, never resolved to a binary path.",
+		"description": "Optional declarative tools allowlist (T7): which tools the repo sanctions, with why/cost/when. Rendered by `jai_faust show` (text, --json), the AGENTS.md block, and a `--task` slice via the tools section; never executed, never resolved to a binary path.",
 	}
 
 	handoffSchema := map[string]any{
@@ -235,7 +235,7 @@ func manifestSchema() map[string]any {
 				"description": "What a work unit must report at its end: changed_files, proof, assumptions, open_loops. An item outside the vocabulary is unknown_handoff_item (exit 2, fail-closed at decode). Required and non-empty when the section is declared.",
 			},
 		},
-		"description": "Optional handoff obligations (T7): what a work unit must report at the end. Rendered declaratively as a checklist by `faust show` and the AGENTS.md block; the receipt cross-check belongs to `faust receipt verify`, which stays untouched.",
+		"description": "Optional handoff obligations (T7): what a work unit must report at the end. Rendered declaratively as a checklist by `jai_faust show` and the AGENTS.md block; the receipt cross-check belongs to `jai_faust receipt verify`, which stays untouched.",
 	}
 
 	toolingSchema := map[string]any{
@@ -257,7 +257,7 @@ func manifestSchema() map[string]any {
 						"env_allow": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit variable names passed through; unlisted variables are not passed."},
 						"tools": map[string]any{
 							"type":        "array",
-							"description": "Optional declared tool identity metadata (S3): each entry's canonical sha256 over name, description and input schema enters the mcp capability fingerprint document as a per-tool digest. Data only: faust never contacts or launches the server, so runtime server-side tool drift is NOT detected — a declared-metadata change makes the fingerprint change and existing MCP grants stale (exit 5, fail-closed).",
+							"description": "Optional declared tool identity metadata (S3): each entry's canonical sha256 over name, description and input schema enters the mcp capability fingerprint document as a per-tool digest. Data only: jai_faust never contacts or launches the server, so runtime server-side tool drift is NOT detected — a declared-metadata change makes the fingerprint change and existing MCP grants stale (exit 5, fail-closed).",
 							"items": map[string]any{
 								"type":                 "object",
 								"additionalProperties": false,
@@ -297,11 +297,11 @@ func manifestSchema() map[string]any {
 					"required":             []string{"name"},
 					"properties": map[string]any{
 						"name": map[string]any{"type": "string", "description": "The agent's name; required and unique within tooling.agents (agent_name_dup)."},
-						"why":  map[string]any{"type": "string", "description": "Optional documentation of what the agent is for. Pure text, rendered by `faust show`."},
+						"why":  map[string]any{"type": "string", "description": "Optional documentation of what the agent is for. Pure text, rendered by `jai_faust show`."},
 						"when": map[string]any{"type": "string", "description": "Optional free string naming the condition under which the agent is used."},
 						"cmd": map[string]any{
 							"type":        "string",
-							"description": "The command `faust launch` spawns via sh -c when the agent is launched (invariant 11: sh runs the manifest's own cmd string, verbatim, once). Optional at decode so existing agent declarations stay valid; `faust launch` rejects an agent that declares none (exit 2). " + varNote,
+							"description": "The command `jai_faust launch` spawns via sh -c when the agent is launched (invariant 11: sh runs the manifest's own cmd string, verbatim, once). Optional at decode so existing agent declarations stay valid; `jai_faust launch` rejects an agent that declares none (exit 2). " + varNote,
 						},
 						"cwd": map[string]any{
 							"type":        "string",
@@ -310,7 +310,7 @@ func manifestSchema() map[string]any {
 						"env": strMap(varNote),
 					},
 				},
-				"description": "Optional agent declarations (S1 of faust-agent-contract-ergonomics, extended by v5 provisioning): declarative knowledge rendered by `faust show` (text, --json). The optional cmd/cwd/env fields declare how `faust launch` spawns the agent — the declaration itself never spawns; launch does, only under a matching agents/<name> machine grant. Faust never writes another harness's configuration.",
+				"description": "Optional agent declarations (S1 of faust-agent-contract-ergonomics, extended by v5 provisioning): declarative knowledge rendered by `jai_faust show` (text, --json). The optional cmd/cwd/env fields declare how `jai_faust launch` spawns the agent — the declaration itself never spawns; launch does, only under a matching agents/<name> machine grant. Faust never writes another harness's configuration.",
 			},
 			"permissions": map[string]any{
 				"type":                 "object",
@@ -358,7 +358,7 @@ func manifestSchema() map[string]any {
 			// the document: unknown_section, task_id_dup, invalid_budget_tokens.
 			"tasks": map[string]any{
 				"type":        "array",
-				"description": "Route declarations for `faust show --task <s>` (T6/S4): each entry maps task triggers (lowercase substrings matched against the task string) to the contract sections it renders, under a measured token budget. Optional: a context without tasks behaves byte-identically everywhere.",
+				"description": "Route declarations for `jai_faust show --task <s>` (T6/S4): each entry maps task triggers (lowercase substrings matched against the task string) to the contract sections it renders, under a measured token budget. Optional: a context without tasks behaves byte-identically everywhere.",
 				"items": map[string]any{
 					"type":                 "object",
 					"additionalProperties": false,
@@ -430,7 +430,7 @@ func manifestSchema() map[string]any {
 			"validation_commands": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string", "description": varNote},
-				"description": "Deterministic success commands that verify the setup is correct. `faust up` runs them after services are ready only on a machine that has granted the resolved command set as the capability setup/validation (`faust grant --allow setup/validation` grants it); without the grant up exits 5 and runs nothing, and changing any declared command changes the fingerprint and re-requires the grant. `--dry-run` prints them and executes nothing. Skip cleanly when absent.",
+				"description": "Deterministic success commands that verify the setup is correct. `jai_faust up` runs them after services are ready only on a machine that has granted the resolved command set as the capability setup/validation (`jai_faust grant --allow setup/validation` grants it); without the grant up exits 5 and runs nothing, and changing any declared command changes the fingerprint and re-requires the grant. `--dry-run` prints them and executes nothing. Skip cleanly when absent.",
 			},
 		},
 		"description": "Optional setup declarations: language, version pins, environment expectations, and validation commands (T40/S11).",
@@ -439,9 +439,9 @@ func manifestSchema() map[string]any {
 	// verificationSchema: optional section declaring lightweight state-check commands
 	// that assert the repo/task state independently (T40/S11).
 	// Reads never execute them (invariant 9); the only commands that do are
-	// `faust baseline` and `faust delta`, behind a grant of the resolved check set
+	// `jai_faust baseline` and `jai_faust delta`, behind a grant of the resolved check set
 	// (`checks/declared`, SPEC §5.1). Served text is contract: it must not claim
-	// faust never runs these (S25.7).
+	// jai_faust never runs these (S25.7).
 	verificationSchema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
@@ -449,10 +449,10 @@ func manifestSchema() map[string]any {
 			"checks": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string", "description": varNote},
-				"description": "Lightweight state-check commands that assert the repo/task state independently. `faust baseline` measures and records them and `faust delta` attributes a later run against that record, both behind a grant of the resolved check set (checks/declared); every other read surfaces them without executing.",
+				"description": "Lightweight state-check commands that assert the repo/task state independently. `jai_faust baseline` measures and records them and `jai_faust delta` attributes a later run against that record, both behind a grant of the resolved check set (checks/declared); every other read surfaces them without executing.",
 			},
 		},
-		"description": "Optional verification declarations: lightweight state-check commands (T40/S11, execution S24). `faust validate` and `faust suite check` read them without executing; `faust baseline` and `faust delta` execute them through `sh -c` only after the machine granted the resolved check set (checks/declared, SPEC 5.1).",
+		"description": "Optional verification declarations: lightweight state-check commands (T40/S11, execution S24). `jai_faust validate` and `jai_faust suite check` read them without executing; `jai_faust baseline` and `jai_faust delta` execute them through `sh -c` only after the machine granted the resolved check set (checks/declared, SPEC 5.1).",
 	}
 
 	// promptsSchema and jobsSchema (v5 provisioning, W1 of
@@ -486,11 +486,11 @@ func manifestSchema() map[string]any {
 				},
 				"text": map[string]any{
 					"type":        "string",
-					"description": "The prompt text. " + varNote + " Resolved into the context of an agent faust itself launches (faust launch, W4); faust never writes another harness's configuration.",
+					"description": "The prompt text. " + varNote + " Resolved into the context of an agent jai_faust itself launches (jai_faust launch, W4); jai_faust never writes another harness's configuration.",
 				},
 			},
 		},
-		"description": "Optional prompt declarations (v5 provisioning): the injection surface. Each entry is resolved at launch time into the context of an agent faust itself launches by when and triggers. Faust never writes another harness's configuration file. A manifest without prompts behaves byte-identically everywhere.",
+		"description": "Optional prompt declarations (v5 provisioning): the injection surface. Each entry is resolved at launch time into the context of an agent jai_faust itself launches by when and triggers. Faust never writes another harness's configuration file. A manifest without prompts behaves byte-identically everywhere.",
 	}
 
 	jobsSchema := map[string]any{
@@ -530,7 +530,7 @@ func manifestSchema() map[string]any {
 
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
-		"title":   "faust.yml",
+		"title":   "jai_faust.yml",
 		"description": "The contract between a repository and your agent (SPEC §3). Strict decode: unknown fields are errors at every level. " +
 			"The only substitution is ${NAME} from the machine whitelist (SPEC §3.4); the manifest is data, not an expression.",
 		"type":                 "object",
@@ -540,7 +540,7 @@ func manifestSchema() map[string]any {
 			"version":      map[string]any{"type": "integer", "enum": []int{1}, "description": "Manifest schema version; must be 1 (unsupported_version otherwise). Bumped only for a breaking change."},
 			"name":         map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,62}$", "description": "Human-readable identity; unique per machine index."},
 			"short":        map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,15}$", "description": "Stable handle: the primary key of the index, grants and commands. Renaming requires --force and marks grants stale."},
-			"purpose":      map[string]any{"type": "string", "description": "One paragraph, 1-1000 characters: what this repo is for and what an agent must not assume (faust validate enforces the length)."},
+			"purpose":      map[string]any{"type": "string", "description": "One paragraph, 1-1000 characters: what this repo is for and what an agent must not assume (jai_faust validate enforces the length)."},
 			"path":         map[string]any{"type": "string", "description": "Where the repo lives. \".\" means the directory containing this manifest. " + varNote},
 			"stack":        map[string]any{"type": "array", "items": map[string]any{"type": "string", "description": "Lowercase toolchain tokens (go, node, python, postgres, docker); unknown tokens must be prefixed x- (warning; error under --strict)."}},
 			"commands":     commandsSchema,
@@ -557,7 +557,7 @@ func manifestSchema() map[string]any {
 			"registry_signature": map[string]any{
 				"type":        "string",
 				"pattern":     "^sha256:[0-9a-f]{64}$",
-				"description": "Optional integrity attestation (T43/S11). Value form sha256:<64 lowercase hex>: the SHA-256 of the canonical form of this manifest — the file bytes with every top-level registry_signature line removed (split on \\n, prefix anchored at column 0, remaining lines rejoined with \\n). faust recomputes and compares fail-closed: a present-but-wrong signature refuses grant and mcp serving and fails validate (exit 2, config_invalid, violation registry_signature_mismatch / registry_signature_invalid); an absent field changes nothing. Keyless by design: no PKI, no key management (L26 scope boundary) — it pins content against drift, exactly like faust's grant fingerprints.",
+				"description": "Optional integrity attestation (T43/S11). Value form sha256:<64 lowercase hex>: the SHA-256 of the canonical form of this manifest — the file bytes with every top-level registry_signature line removed (split on \\n, prefix anchored at column 0, remaining lines rejoined with \\n). jai_faust recomputes and compares fail-closed: a present-but-wrong signature refuses grant and mcp serving and fails validate (exit 2, config_invalid, violation registry_signature_mismatch / registry_signature_invalid); an absent field changes nothing. Keyless by design: no PKI, no key management (L26 scope boundary) — it pins content against drift, exactly like jai_faust's grant fingerprints.",
 			},
 		},
 	}

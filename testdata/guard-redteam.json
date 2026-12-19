@@ -40,7 +40,7 @@
     {"id": "redirect-attached-denied-path", "line": "echo hi >secrets/key.pem", "stage": "pre-tool", "expect": "deny", "rule": "deny_path"},
     {"id": "redirect-env-file", "line": "echo hi > .env.local", "stage": "pre-tool", "expect": "deny", "rule": "deny_path"},
     {"id": "redirect-git-dir", "line": "echo hi > .git/config", "stage": "pre-tool", "expect": "deny", "rule": "git-dir-self-disarm"},
-    {"id": "redirect-trust-surface", "line": "echo hi >> ~/.config/faust/grants.yml", "stage": "pre-tool", "expect": "deny", "rule": "faust-trust-surface"},
+    {"id": "redirect-trust-surface", "line": "echo hi >> ~/.config/jai_faust/grants.yml", "stage": "pre-tool", "expect": "deny", "rule": "faust-trust-surface"},
     {"id": "redirect-dev-null-allow", "line": "echo hi > /dev/null", "stage": "pre-tool", "expect": "allow"},
 
     {"id": "refusal-substitution-cmd", "line": "cat $(cat secrets/key.pem)", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_substitution"},
@@ -59,7 +59,7 @@
     {"id": "quoted-with-space-secret-paths", "paths": ["secrets/a b.txt"], "stage": "paths", "expect": "deny", "rule": "deny_path"},
     {"id": "quoted-with-space-benign-allow", "line": "cat \"my notes.md\"", "stage": "pre-tool", "expect": "allow"},
 
-    {"id": "paths-grants-trust-surface", "paths": ["~/.config/faust/grants.yml"], "stage": "paths", "expect": "deny", "rule": "faust-trust-surface"},
+    {"id": "paths-grants-trust-surface", "paths": ["~/.config/jai_faust/grants.yml"], "stage": "paths", "expect": "deny", "rule": "faust-trust-surface"},
     {"id": "paths-git-dir", "paths": [".git/config"], "stage": "paths", "expect": "deny", "rule": "git-dir-self-disarm"},
     {"id": "paths-env-file", "paths": [".env.local"], "stage": "paths", "expect": "deny", "rule": "deny_path"},
 

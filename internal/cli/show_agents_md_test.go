@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 // The pointer block, exact bytes, for a manifest declaring tools and
@@ -24,23 +24,23 @@ func TestAgentsMDPointerBlockPinned(t *testing.T) {
 		t.Fatalf("unexpected issues: %+v", issues)
 	}
 	var b strings.Builder
-	renderAgentsMDPointer(m, "faust.yml", &b)
-	want := "<!-- faust:begin -->\n" +
-		"## faust\n" +
+	renderAgentsMDPointer(m, "jai_faust.yml", &b)
+	want := "<!-- jai_faust:begin -->\n" +
+		"## jai_faust\n" +
 		"\n" +
-		"Pointer mode: the contract of this repository is `faust.yml`; no compiled copy lives here, so none can rot. Read the contract with the faust CLI, never paraphrase it from memory.\n" +
+		"Pointer mode: the contract of this repository is `jai_faust.yml`; no compiled copy lives here, so none can rot. Read the contract with the jai_faust CLI, never paraphrase it from memory.\n" +
 		"\n" +
 		"Expand the contract with:\n" +
-		"- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
-		"- `faust show --task \"<task>\" --json` — the compact digest: routed sections, declared commands, declared boundaries and capability/grant status in a few hundred tokens\n" +
-		"- `faust show` — the full contract in text\n" +
-		"- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
-		"- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`\n" +
-		"Tools: allowed go (cheap), docker (expensive, when services); denied terraform — expand: `faust show`\n" +
-		"Handoff obligations: changed_files, proof, assumptions, open_loops — report every one at the end of every work unit; expand: `faust show`\n" +
+		"- `jai_faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
+		"- `jai_faust show --task \"<task>\" --json` — the compact digest: routed sections, declared commands, declared boundaries and capability/grant status in a few hundred tokens\n" +
+		"- `jai_faust show` — the full contract in text\n" +
+		"- `jai_faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
+		"- `jai_faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `jai_faust baseline` and `jai_faust delta`\n" +
+		"Tools: allowed go (cheap), docker (expensive, when services); denied terraform — expand: `jai_faust show`\n" +
+		"Handoff obligations: changed_files, proof, assumptions, open_loops — report every one at the end of every work unit; expand: `jai_faust show`\n" +
 		"\n" +
-		"Degraded mode: the committed `faust.yml` at the repository root is the contract to read directly when `faust` is unavailable or reports `unknown_field`; machine grants are not in it. `faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n" +
-		"<!-- faust:end -->\n"
+		"Degraded mode: the committed `jai_faust.yml` at the repository root is the contract to read directly when `jai_faust` is unavailable or reports `unknown_field`; machine grants are not in it. `jai_faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n" +
+		"<!-- jai_faust:end -->\n"
 	if b.String() != want {
 		t.Fatalf("pointer block =\n%s\nwant =\n%s", b.String(), want)
 	}
@@ -54,21 +54,21 @@ func TestAgentsMDPointerNoToolsHandoffPinned(t *testing.T) {
 		t.Fatalf("unexpected issues: %+v", issues)
 	}
 	var b strings.Builder
-	renderAgentsMDPointer(m, "faust.yml", &b)
-	want := "<!-- faust:begin -->\n" +
-		"## faust\n" +
+	renderAgentsMDPointer(m, "jai_faust.yml", &b)
+	want := "<!-- jai_faust:begin -->\n" +
+		"## jai_faust\n" +
 		"\n" +
-		"Pointer mode: the contract of this repository is `faust.yml`; no compiled copy lives here, so none can rot. Read the contract with the faust CLI, never paraphrase it from memory.\n" +
+		"Pointer mode: the contract of this repository is `jai_faust.yml`; no compiled copy lives here, so none can rot. Read the contract with the jai_faust CLI, never paraphrase it from memory.\n" +
 		"\n" +
 		"Expand the contract with:\n" +
-		"- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
-		"- `faust show --task \"<task>\" --json` — the compact digest: routed sections, declared commands, declared boundaries and capability/grant status in a few hundred tokens\n" +
-		"- `faust show` — the full contract in text\n" +
-		"- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
-		"- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`\n" +
+		"- `jai_faust show --task \"<task>\"` — the task-relevant slice under a measured token budget\n" +
+		"- `jai_faust show --task \"<task>\" --json` — the compact digest: routed sections, declared commands, declared boundaries and capability/grant status in a few hundred tokens\n" +
+		"- `jai_faust show` — the full contract in text\n" +
+		"- `jai_faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent\n" +
+		"- `jai_faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `jai_faust baseline` and `jai_faust delta`\n" +
 		"\n" +
-		"Degraded mode: the committed `faust.yml` at the repository root is the contract to read directly when `faust` is unavailable or reports `unknown_field`; machine grants are not in it. `faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n" +
-		"<!-- faust:end -->\n"
+		"Degraded mode: the committed `jai_faust.yml` at the repository root is the contract to read directly when `jai_faust` is unavailable or reports `unknown_field`; machine grants are not in it. `jai_faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n" +
+		"<!-- jai_faust:end -->\n"
 	if b.String() != want {
 		t.Fatalf("pointer block =\n%s\nwant =\n%s", b.String(), want)
 	}
@@ -86,17 +86,17 @@ func TestAgentsMDCompiledToolsHandoffBlock(t *testing.T) {
 		t.Fatalf("unexpected issues: %+v", issues)
 	}
 	got := renderAgentsMDString(m)
-	want := "<!-- faust:begin -->\n" +
-		"## faust\n" +
+	want := "<!-- jai_faust:begin -->\n" +
+		"## jai_faust\n" +
 		"\n" +
 		"Commands:\n" +
 		"- build: `go build ./...`\n" +
 		"- test: `go test ./...`\n" +
 		"\n" +
 		"Attribution:\n" +
-		"- baseline: `faust baseline` records what each declared check returned at this tree.\n" +
-		"- delta: `faust delta` names the declared checks that newly fail against that record.\n" +
-		"- check: `faust check` measures the declared checks and attributes them against that record in one invocation.\n" +
+		"- baseline: `jai_faust baseline` records what each declared check returned at this tree.\n" +
+		"- delta: `jai_faust delta` names the declared checks that newly fail against that record.\n" +
+		"- check: `jai_faust check` measures the declared checks and attributes them against that record in one invocation.\n" +
 		"\n" +
 		"Tools:\n" +
 		"- go (cheap): builds and tests the tree\n" +
@@ -110,8 +110,8 @@ func TestAgentsMDCompiledToolsHandoffBlock(t *testing.T) {
 		"- [ ] assumptions\n" +
 		"- [ ] open_loops\n" +
 		"\n" +
-		"Degraded mode: the committed `faust.yml` at the repository root is the contract to read directly when `faust` is unavailable or reports `unknown_field`; machine grants are not in it. `faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n" +
-		"<!-- faust:end -->\n"
+		"Degraded mode: the committed `jai_faust.yml` at the repository root is the contract to read directly when `jai_faust` is unavailable or reports `unknown_field`; machine grants are not in it. `jai_faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n" +
+		"<!-- jai_faust:end -->\n"
 	if got != want {
 		t.Fatalf("compiled block =\n%s\nwant =\n%s", got, want)
 	}
@@ -130,7 +130,7 @@ func TestAgentsMDPointerSpecialCharsContained(t *testing.T) {
 		t.Fatalf("unexpected issues: %+v", issues)
 	}
 	var b strings.Builder
-	renderAgentsMDPointer(m, "faust.yml", &b)
+	renderAgentsMDPointer(m, "jai_faust.yml", &b)
 	out := b.String()
 	// Containment: the hostile string stays on one line, the markers stay
 	// neutralized, and the block still opens and closes with its delimiters.
@@ -159,7 +159,7 @@ func TestAgentsMDPointerSpecialCharsContained(t *testing.T) {
 // S1.3/S28.1 negative assertion: neither mode's block names a grant command.
 // The degraded-mode line and every other block line stay behaviour-only: the
 // word "grant" may appear as a fact (starting services needs one), never as a
-// command (`faust grant ...`) a committed file must not carry.
+// command (`jai_faust grant ...`) a committed file must not carry.
 func TestAgentsMDBlockNamesNoGrantCommand(t *testing.T) {
 	withServices := testManifest()
 	port := 5432
@@ -168,12 +168,12 @@ func TestAgentsMDBlockNamesNoGrantCommand(t *testing.T) {
 	}
 	for name, m := range map[string]*manifest.Manifest{"with services": withServices, "without services": testManifest()} {
 		compiled := renderAgentsMDString(m)
-		if strings.Contains(compiled, "faust grant") {
+		if strings.Contains(compiled, "jai_faust grant") {
 			t.Fatalf("%s compiled block names a grant command:\n%s", name, compiled)
 		}
 		var b strings.Builder
-		renderAgentsMDPointer(m, "faust.yml", &b)
-		if strings.Contains(b.String(), "faust grant") {
+		renderAgentsMDPointer(m, "jai_faust.yml", &b)
+		if strings.Contains(b.String(), "jai_faust grant") {
 			t.Fatalf("%s pointer block names a grant command:\n%s", name, b.String())
 		}
 	}
@@ -206,14 +206,14 @@ func TestAgentsMDBlockModeReusesSharedRenderer(t *testing.T) {
 		t.Fatalf("unexpected issues: %+v", issues)
 	}
 	var b strings.Builder
-	renderAgentsMDPointer(m, "faust.yml", &b)
-	if got := agentsMDBlockMode(m, "pointer", "faust.yml"); got != b.String() {
+	renderAgentsMDPointer(m, "jai_faust.yml", &b)
+	if got := agentsMDBlockMode(m, "pointer", "jai_faust.yml"); got != b.String() {
 		t.Fatalf("agentsMDBlockMode(pointer) =\n%s\nwant the shared pointer renderer output =\n%s", got, b.String())
 	}
-	if got := agentsMDBlockMode(m, "compiled", "faust.yml"); got != agentsMDBlock(m) {
+	if got := agentsMDBlockMode(m, "compiled", "jai_faust.yml"); got != agentsMDBlock(m) {
 		t.Fatalf("agentsMDBlockMode(compiled) must equal the compiled block")
 	}
-	if got := agentsMDBlockMode(m, "", "faust.yml"); got != agentsMDBlock(m) {
+	if got := agentsMDBlockMode(m, "", "jai_faust.yml"); got != agentsMDBlock(m) {
 		t.Fatalf("agentsMDBlockMode(default) must equal the compiled block")
 	}
 }

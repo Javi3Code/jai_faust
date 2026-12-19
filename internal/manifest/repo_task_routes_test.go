@@ -1,11 +1,11 @@
 package manifest
 
 // Pins this repository's own context.tasks routes (faust-ontology-fixes T2,
-// S2.1-S2.3): faust.yml must declare 3-5 routes over the repo's real task
+// S2.1-S2.3): jai_faust.yml must declare 3-5 routes over the repo's real task
 // vocabulary, each with an id, non-empty lowercase triggers, sections from the
 // declared vocabulary and a budget at or above the floor, and each example
 // task phrase must select its intended route. The existing context.docs entry
-// stays declared. Manifest-only: this test reads the committed faust.yml and
+// stays declared. Manifest-only: this test reads the committed jai_faust.yml and
 // the selector; it changes no code path.
 
 import (
@@ -17,13 +17,13 @@ import (
 
 func loadRepoManifest(t *testing.T) *Manifest {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "faust.yml"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "jai_faust.yml"))
 	if err != nil {
-		t.Fatalf("read the repository's own faust.yml: %v", err)
+		t.Fatalf("read the repository's own jai_faust.yml: %v", err)
 	}
 	m, issues := Parse(data)
 	if len(issues) != 0 {
-		t.Fatalf("the repository's faust.yml must validate cleanly: %+v", issues)
+		t.Fatalf("the repository's jai_faust.yml must validate cleanly: %+v", issues)
 	}
 	return m
 }

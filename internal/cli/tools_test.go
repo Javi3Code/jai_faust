@@ -163,7 +163,7 @@ func TestShowUndeclaredToolsPreserved(t *testing.T) {
 		t.Fatalf("undeclared-manifest text changed:\ngot:\n%s\nwant:\n%s", got, wantText)
 	}
 
-	wantAgents := "<!-- faust:begin -->\n## faust\n\nDegraded mode: the committed `faust.yml` at the repository root is the contract to read directly when `faust` is unavailable or reports `unknown_field`; machine grants are not in it. `faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n<!-- faust:end -->\n"
+	wantAgents := "<!-- jai_faust:begin -->\n## jai_faust\n\nDegraded mode: the committed `jai_faust.yml` at the repository root is the contract to read directly when `jai_faust` is unavailable or reports `unknown_field`; machine grants are not in it. `jai_faust show --task \"<task>\"` with a task matching no route renders the whole contract.\n<!-- jai_faust:end -->\n"
 	code, gotAgents := runCLI(t, "show", "--agents-md", repo)
 	if code != 0 {
 		t.Fatalf("exit = %d\n%s", code, gotAgents)

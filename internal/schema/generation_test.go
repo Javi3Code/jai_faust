@@ -1,7 +1,7 @@
 package schema
 
 // Tests for the additive contract-generation marker (S1.1/S1.4): the
-// deterministic identifier of the contract generation `faust schema --json`
+// deterministic identifier of the contract generation `jai_faust schema --json`
 // serves. The marker is computed by the binary, never hand-maintained:
 // byte-identical across reruns of the same binary (invariant 5), well-formed
 // as a sha256 digest, and purely additive — every existing member of the

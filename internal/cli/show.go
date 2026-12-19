@@ -11,12 +11,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Javi3Code/faust/internal/baseline"
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/schema"
-	"github.com/Javi3Code/faust/internal/suite"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/baseline"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 type showData struct {
@@ -180,7 +180,7 @@ type showLink struct {
 
 // showPrompt is the JSON face of one prompts[] entry (v5 provisioning, W3):
 // declarative knowledge. The injection surface is resolved at launch time
-// into the context of an agent faust itself launches (W4); faust never
+// into the context of an agent jai_faust itself launches (W4); jai_faust never
 // writes another harness's configuration.
 type showPrompt struct {
 	ID       string   `json:"id"`
@@ -207,11 +207,11 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	// outside the documented pair, is exit 1 — never a guess.
 	if f.HasMode {
 		if !f.AgentsMD {
-			fmt.Fprintf(stderr, "faust: --mode applies to --agents-md only\n")
+			fmt.Fprintf(stderr, "jai_faust: --mode applies to --agents-md only\n")
 			return 1
 		}
 		if f.Mode != "pointer" && f.Mode != "compiled" {
-			fmt.Fprintf(stderr, "faust: --mode must be pointer or compiled, got %q\n", f.Mode)
+			fmt.Fprintf(stderr, "jai_faust: --mode must be pointer or compiled, got %q\n", f.Mode)
 			return 1
 		}
 	}
@@ -222,11 +222,11 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	// new error code. --cost without the block it governs is a usage error too.
 	if f.Cost {
 		if f.JSON {
-			fmt.Fprintf(stderr, "faust: --cost is text-only: --json is a usage error, no JSON document is emitted\n")
+			fmt.Fprintf(stderr, "jai_faust: --cost is text-only: --json is a usage error, no JSON document is emitted\n")
 			return 1
 		}
 		if !f.AgentsMD {
-			fmt.Fprintf(stderr, "faust: --cost applies to --agents-md only\n")
+			fmt.Fprintf(stderr, "jai_faust: --cost applies to --agents-md only\n")
 			return 1
 		}
 	}
@@ -246,7 +246,7 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	if f.Toolkit {
 		renderToolkitBlock(m, showRepoRoot(res), stdout)
 		for _, wmsg := range res.Warnings {
-			fmt.Fprintf(stderr, "faust: warning: %s\n", wmsg)
+			fmt.Fprintf(stderr, "jai_faust: warning: %s\n", wmsg)
 		}
 		return 0
 	}
@@ -291,7 +291,7 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "tokens_estimate: %d (mode: %s)\n", estimateTokens(block), mode)
 		}
 		for _, wmsg := range res.Warnings {
-			fmt.Fprintf(stderr, "faust: warning: %s\n", wmsg)
+			fmt.Fprintf(stderr, "jai_faust: warning: %s\n", wmsg)
 		}
 		return 0
 	case f.JSON:
@@ -375,7 +375,7 @@ func checksGrantNote(m *manifest.Manifest, repoRoot string) string {
 			return fmt.Sprintf("declared checks: grant expired on this machine (%s, expired %s); a human must re-grant", capabilityRef(checkSet), store.Expiry(checkSet.Fingerprint))
 		}
 	}
-	return fmt.Sprintf("declared checks: not granted on this machine (%s); `faust grant --allow %s` grants them", capabilityRef(checkSet), baseline.CheckSetID)
+	return fmt.Sprintf("declared checks: not granted on this machine (%s); `jai_faust grant --allow %s` grants them", capabilityRef(checkSet), baseline.CheckSetID)
 }
 
 func buildShowData(res *validate.Result) showData {
@@ -973,7 +973,7 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 		// R5 (W3, v5 provisioning): compose the matching prompts[] text for
 		// the matched route — the prompts whose triggers match the task
 		// string, in declaration order, one flattened line each. Rendering
-		// only: no process spawn, no prompt to faust itself, no write into
+		// only: no process spawn, no prompt to jai_faust itself, no write into
 		// another harness's configuration; trigger and when resolution here
 		// is rendering, the launch-time assembly belongs to W4.
 		for _, line := range composePromptLines(m.Prompts, task) {
@@ -1150,7 +1150,7 @@ func jobLine(j manifest.Job) string {
 // context.tasks triggers use — one line `prompt: <id> (when: <when>):
 // <text>` in declaration order, every declared value flattened by
 // agentsLineSafe so one entry stays one line. Rendering only: it composes
-// text for the reader, it never spawns a process, never prompts faust
+// text for the reader, it never spawns a process, never prompts jai_faust
 // itself and never writes another harness's configuration; the launch-time
 // assembly by when and triggers belongs to W4.
 func composePromptLines(prompts []manifest.Prompt, task string) []string {
@@ -1397,12 +1397,12 @@ func renderListLine(b *strings.Builder, label string, items []string) {
 // show --toolkit renders one compact, deterministic pseudo-language block of
 // the declared toolkit: tools, denied tools, MCP servers, skills, subagents,
 // permissions and the model hint, each with its declared purpose/cost/when
-// and its computed grant status. It is a pure rendering of faust.yml plus
+// and its computed grant status. It is a pure rendering of jai_faust.yml plus
 // machine grant state — never a loader, never policy, and it executes
 // nothing (S2): no fingerprints in text (they stay in plan --json), no `how`
-// for tooling types (faust has no loader semantics), no invocation recipes
+// for tooling types (jai_faust has no loader semantics), no invocation recipes
 // that imply execution, no environment expansion, no LLM judgement, no
-// relevance scoring. The block is never authoritative policy: faust.yml,
+// relevance scoring. The block is never authoritative policy: jai_faust.yml,
 // guard verdicts and grants remain the contract.
 
 // renderToolkitBlock writes the block: the header line always, then one
@@ -1494,7 +1494,7 @@ func toolkitGrantOf(statuses map[string]string, id string) string {
 }
 
 // estimateTokens approximates a token count as one token per four characters
-// (runes): deterministic, dependency-free and stable across faust versions —
+// (runes): deterministic, dependency-free and stable across jai_faust versions —
 // the documented approximation the budget is measured against (SPEC §3.3).
 func estimateTokens(s string) int {
 	return (utf8.RuneCountInString(s) + 3) / 4
@@ -1518,12 +1518,12 @@ func truncateToBudget(s string, budget int) string {
 	return string(runes[:cut])
 }
 
-// agentsBeginMarker / agentsEndMarker delimit the faust delivery block inside
+// agentsBeginMarker / agentsEndMarker delimit the jai_faust delivery block inside
 // AGENTS.md (SPEC §4.3.1). init --agents-md installs exactly this block; show
 // --agents-md renders it.
 const (
-	agentsBeginMarker = "<!-- faust:begin -->"
-	agentsEndMarker   = "<!-- faust:end -->"
+	agentsBeginMarker = "<!-- jai_faust:begin -->"
+	agentsEndMarker   = "<!-- jai_faust:end -->"
 )
 
 // agentsDegradedModeLine is the one factual line both delivery modes carry
@@ -1535,7 +1535,7 @@ const (
 // `show --agents-md` and the pointer's fallback needs no second wording.
 // Behaviour-only: it names no grant command (S28.1), no service env values,
 // no readiness URLs and no manifest command strings.
-const agentsDegradedModeLine = "Degraded mode: the committed `faust.yml` at the repository root is the contract to read directly when `faust` is unavailable or reports `unknown_field`; machine grants are not in it. `faust show --task \"<task>\"` with a task matching no route renders the whole contract."
+const agentsDegradedModeLine = "Degraded mode: the committed `jai_faust.yml` at the repository root is the contract to read directly when `jai_faust` is unavailable or reports `unknown_field`; machine grants are not in it. `jai_faust show --task \"<task>\"` with a task matching no route renders the whole contract."
 
 // agentsMDBlock renders the AGENTS.md delivery block as a string. init
 // --agents-md installs it through this same rendering so the installed block
@@ -1565,7 +1565,7 @@ func agentsMDBlockMode(m *manifest.Manifest, mode, contractPath string) string {
 
 func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 	fmt.Fprintln(w, agentsBeginMarker)
-	fmt.Fprintln(w, "## faust")
+	fmt.Fprintln(w, "## jai_faust")
 	// S28.8: the block opens with behaviour, not with a provenance sentence.
 	// Every section below brings its own leading blank line, so the header is
 	// separated from the first one and no section is doubled.
@@ -1592,9 +1592,9 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 	if declaresChecks(m) {
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Attribution:")
-		fmt.Fprintln(w, "- baseline: `faust baseline` records what each declared check returned at this tree.")
-		fmt.Fprintln(w, "- delta: `faust delta` names the declared checks that newly fail against that record.")
-		fmt.Fprintln(w, "- check: `faust check` measures the declared checks and attributes them against that record in one invocation.")
+		fmt.Fprintln(w, "- baseline: `jai_faust baseline` records what each declared check returned at this tree.")
+		fmt.Fprintln(w, "- delta: `jai_faust delta` names the declared checks that newly fail against that record.")
+		fmt.Fprintln(w, "- check: `jai_faust check` measures the declared checks and attributes them against that record in one invocation.")
 	}
 	if len(m.Services) > 0 {
 		fmt.Fprintln(w)
@@ -1610,7 +1610,7 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 			}
 		}
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "`faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `faust up` exits 4. `faust down [service...]` stops them together with the processes they started. Starting them requires a grant; without one `faust up` exits 5 (`capability_not_granted`).")
+		fmt.Fprintln(w, "`jai_faust up [service...]` starts the named services (all when none are named) and returns only once the declared readiness passes; a service that fails readiness is killed and `jai_faust up` exits 4. `jai_faust down [service...]` stops them together with the processes they started. Starting them requires a grant; without one `jai_faust up` exits 5 (`capability_not_granted`).")
 	}
 	// v5 provisioning (W3, R3): the declared agents, prompts and jobs render
 	// as declarative knowledge — never a grant, never an activation — with
@@ -1705,24 +1705,24 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 // relative to the repository root when that resolves cleanly.
 func renderAgentsMDPointer(m *manifest.Manifest, contractPath string, w io.Writer) {
 	fmt.Fprintln(w, agentsBeginMarker)
-	fmt.Fprintln(w, "## faust")
+	fmt.Fprintln(w, "## jai_faust")
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "Pointer mode: the contract of this repository is `%s`; no compiled copy lives here, so none can rot. Read the contract with the faust CLI, never paraphrase it from memory.\n",
+	fmt.Fprintf(w, "Pointer mode: the contract of this repository is `%s`; no compiled copy lives here, so none can rot. Read the contract with the jai_faust CLI, never paraphrase it from memory.\n",
 		agentsLineSafe(contractPath))
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Expand the contract with:")
-	fmt.Fprintln(w, "- `faust show --task \"<task>\"` — the task-relevant slice under a measured token budget")
-	fmt.Fprintln(w, "- `faust show --task \"<task>\" --json` — the compact digest: routed sections, declared commands, declared boundaries and capability/grant status in a few hundred tokens")
-	fmt.Fprintln(w, "- `faust show` — the full contract in text")
+	fmt.Fprintln(w, "- `jai_faust show --task \"<task>\"` — the task-relevant slice under a measured token budget")
+	fmt.Fprintln(w, "- `jai_faust show --task \"<task>\" --json` — the compact digest: routed sections, declared commands, declared boundaries and capability/grant status in a few hundred tokens")
+	fmt.Fprintln(w, "- `jai_faust show` — the full contract in text")
 	// `plan` is named in the pointer itself: the block carries the reason to
 	// call it, and `plan --json` is where the orientation envelope is served.
-	fmt.Fprintln(w, "- `faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent")
+	fmt.Fprintln(w, "- `jai_faust plan --json` — what is granted here, what is next, and the orientation prompt for an agent")
 	// The attribution verbs ride in the pointer too: `check` is the one-shot
 	// form, and `baseline`/`delta` are named as its siblings, so the agent
 	// reading this block knows the verb that attributes a failure to the base
 	// instead of guessing at it. Unconditional: the pointer names the verbs,
 	// the manifest's declared checks decide what they measure (SPEC 4.3.1).
-	fmt.Fprintln(w, "- `faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `faust baseline` and `faust delta`")
+	fmt.Fprintln(w, "- `jai_faust check` — record the declared checks at this tree and attribute failures against the recorded base; siblings: `jai_faust baseline` and `jai_faust delta`")
 	if t := m.Tools; t != nil && (len(t.Allowed) > 0 || len(t.Denied) > 0) {
 		var parts []string
 		if len(t.Allowed) > 0 {
@@ -1750,10 +1750,10 @@ func renderAgentsMDPointer(m *manifest.Manifest, contractPath string, w io.Write
 			}
 			parts = append(parts, "denied "+strings.Join(denied, ", "))
 		}
-		fmt.Fprintf(w, "Tools: %s — expand: `faust show`\n", strings.Join(parts, "; "))
+		fmt.Fprintf(w, "Tools: %s — expand: `jai_faust show`\n", strings.Join(parts, "; "))
 	}
 	if h := m.Handoff; h != nil && len(h.MustReport) > 0 {
-		fmt.Fprintf(w, "Handoff obligations: %s — report every one at the end of every work unit; expand: `faust show`\n",
+		fmt.Fprintf(w, "Handoff obligations: %s — report every one at the end of every work unit; expand: `jai_faust show`\n",
 			strings.Join(h.MustReport, ", "))
 	}
 	// Same degraded-mode fallback line as the compiled block, same bytes
@@ -1764,12 +1764,12 @@ func renderAgentsMDPointer(m *manifest.Manifest, contractPath string, w io.Write
 	fmt.Fprintln(w, agentsEndMarker)
 }
 
-// declaresChecks reports whether faust.yml declares at least one check, as S16
+// declaresChecks reports whether jai_faust.yml declares at least one check, as S16
 // defines the set: verification.checks[] and commands.*. The block names
 // baseline and delta only then (S23): with nothing declared there is nothing to
 // attribute, and a manifest without checks keeps the block it had before them.
 //
-// The enumeration is the same one `faust baseline` and the checks/declared
+// The enumeration is the same one `jai_faust baseline` and the checks/declared
 // capability use, so the block advertises attribution exactly when the pair can
 // measure something. Only the number of checks is read, and the repository root
 // decides nothing but each check's resolved cwd, so the empty root is not a
@@ -1784,8 +1784,8 @@ func declaresChecks(m *manifest.Manifest) bool {
 func agentsLineSafe(s string) string {
 	return strings.NewReplacer(
 		"\r", " ", "\n", " ",
-		agentsBeginMarker, "[faust:begin]",
-		agentsEndMarker, "[faust:end]",
+		agentsBeginMarker, "[jai_faust:begin]",
+		agentsEndMarker, "[jai_faust:end]",
 	).Replace(s)
 }
 

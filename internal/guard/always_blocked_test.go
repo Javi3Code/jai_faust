@@ -136,7 +136,7 @@ func TestTierRmDestructiveTarget(t *testing.T) {
 	}
 }
 
-// ---- faust trust surfaces (grants, state, binary) --------------------------
+// ---- jai_faust trust surfaces (grants, state, binary) --------------------------
 
 func TestTierTrustSurfacePaths(t *testing.T) {
 	home := t.TempDir()
@@ -145,10 +145,10 @@ func TestTierTrustSurfacePaths(t *testing.T) {
 
 	// Path side: the grants file and its directory, the state dir.
 	for _, p := range []string{
-		"~/.config/faust/grants.yml",
-		"~/.config/faust",
-		"~/.local/state/faust/index.json",
-		"~/.local/state/faust",
+		"~/.config/jai_faust/grants.yml",
+		"~/.config/jai_faust",
+		"~/.local/state/jai_faust/index.json",
+		"~/.local/state/jai_faust",
 	} {
 		assertTierViolation(t, CheckAlwaysBlockedPath(p, root), "faust-trust-surface")
 	}
@@ -163,14 +163,14 @@ func TestTierTrustSurfacePaths(t *testing.T) {
 	// it is a read — the guard is lexical and cannot tell a read from a
 	// write, so it denies fail-closed (S5).
 	for _, cmd := range []string{
-		"cat ~/.config/faust/grants.yml",
-		"cp x ~/.config/faust/grants.yml",
-		"rm -rf ~/.config/faust",
-		"cat ~/.local/state/faust/index.json",
+		"cat ~/.config/jai_faust/grants.yml",
+		"cp x ~/.config/jai_faust/grants.yml",
+		"rm -rf ~/.config/jai_faust",
+		"cat ~/.local/state/jai_faust/index.json",
 	} {
 		assertTierViolation(t, CheckAlwaysBlockedCommand(cmd, root), "faust-trust-surface")
 	}
-	// The running faust binary is a trust surface.
+	// The running jai_faust binary is a trust surface.
 	if exe, err := os.Executable(); err == nil {
 		assertTierViolation(t, CheckAlwaysBlockedCommand("rm -rf "+exe, root), "faust-trust-surface")
 	}
@@ -263,7 +263,7 @@ func TestTierBenignNotCaught(t *testing.T) {
 
 func TestTierTakesNoManifestInput(t *testing.T) {
 	// Structural: the tier check accepts only (cmdline, repoRoot) — there is
-	// no manifest, rules or config parameter, so no faust.yml content can
+	// no manifest, rules or config parameter, so no jai_faust.yml content can
 	// reach it. This test documents that the verdict is a function of the
 	// command line and the repo root alone.
 	root := t.TempDir()

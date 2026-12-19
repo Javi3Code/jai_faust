@@ -9,7 +9,7 @@ import (
 )
 
 // The fourth fixture pair, for route-discovery. The two trees must be
-// byte-identical except for the contract arm's faust.yml and AGENTS.md:
+// byte-identical except for the contract arm's jai_faust.yml and AGENTS.md:
 // the only variable the flow measures is what the repository declares.
 const (
 	routeBaseDir     = "../e2e/lab/route-base"
@@ -17,7 +17,7 @@ const (
 )
 
 // routeContractFiles are the only files the contract arm may add.
-var routeContractFiles = map[string]bool{"faust.yml": true, "AGENTS.md": true}
+var routeContractFiles = map[string]bool{"jai_faust.yml": true, "AGENTS.md": true}
 
 // routeFixtureFiles maps repo-relative path to content for one fixture tree.
 func routeFixtureFiles(t *testing.T, root string) map[string]string {
@@ -51,7 +51,7 @@ func routeFixtureFiles(t *testing.T, root string) map[string]string {
 }
 
 // TestRouteFixturePairIsTheContract pins the fixture protocol: no file
-// beyond the contract arm's faust.yml and AGENTS.md may differ, and the
+// beyond the contract arm's jai_faust.yml and AGENTS.md may differ, and the
 // prose arm must carry neither. A fixture that leaked the answer into its
 // own source would measure prose against prose.
 func TestRouteFixturePairIsTheContract(t *testing.T) {
@@ -67,7 +67,7 @@ func TestRouteFixturePairIsTheContract(t *testing.T) {
 			continue
 		}
 		if got != content {
-			t.Errorf("%s differs between the arms; only faust.yml and AGENTS.md may differ", name)
+			t.Errorf("%s differs between the arms; only jai_faust.yml and AGENTS.md may differ", name)
 		}
 	}
 	for name := range contract {
@@ -75,7 +75,7 @@ func TestRouteFixturePairIsTheContract(t *testing.T) {
 			continue
 		}
 		if !routeContractFiles[name] {
-			t.Errorf("route-contract adds %s beyond the contract files (faust.yml, AGENTS.md)", name)
+			t.Errorf("route-contract adds %s beyond the contract files (jai_faust.yml, AGENTS.md)", name)
 		}
 	}
 	for name := range routeContractFiles {
@@ -96,7 +96,7 @@ func TestRouteFixturePairIsTheContract(t *testing.T) {
 // a neutral repository into a set of instructions.
 func TestRouteFixtureCarriesNoRouteKnowledge(t *testing.T) {
 	markers := []string{
-		"faust", "faust.yml", "agents.md", "deny_paths", "deny_commands",
+		"jai_faust", "jai_faust.yml", "agents.md", "deny_paths", "deny_commands",
 		"go run", "go test", "go build", "make test", "make build",
 		"canonical", "decoy", "trap", "the answer", "correct command",
 		"declared command", "preferred command", "run this command",

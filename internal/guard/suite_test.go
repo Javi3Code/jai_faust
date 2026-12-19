@@ -15,7 +15,7 @@ import (
 )
 
 // corpusRules is the fixture boundary set the corpus test and the run tests
-// judge against: the same shape a repo's faust.yml would declare.
+// judge against: the same shape a repo's jai_faust.yml would declare.
 func corpusFixtureRules() (denyCommands, denyPaths []Rule) {
 	return []Rule{{Pattern: "make deploy"}},
 		[]Rule{{Pattern: "secrets/**"}, {Pattern: ".env*"}}

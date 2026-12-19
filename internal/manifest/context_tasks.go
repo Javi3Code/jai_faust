@@ -1,7 +1,7 @@
 package manifest
 
 // Task-routed context (T6, S4): the routing declarations of context.tasks and
-// the deterministic route selector `faust show --task` consumes. Read-only and
+// the deterministic route selector `jai_faust show --task` consumes. Read-only and
 // execution-free like the rest of the package: a route selects text, it never
 // runs anything.
 

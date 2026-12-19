@@ -5,16 +5,16 @@ package cli
 // other indexed manifests and report name_not_unique / short_not_unique
 // (SPEC §3.5). The index is a cache (invariant 10): when it is absent — or
 // unreadable, in which case a warning is reported — the checks are skipped
-// and the manifest is judged on its own. short_changed belongs to `faust
+// and the manifest is judged on its own. short_changed belongs to `jai_faust
 // edit --force` (T33) and is not emitted here.
 
 import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/Javi3Code/faust/internal/index"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/index"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // applyIndexUniqueness appends index-level uniqueness violations to res and

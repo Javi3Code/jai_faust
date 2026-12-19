@@ -10,7 +10,7 @@ import (
 // repo can name instead of listing every path. A class id resolves to a
 // documented set of repo-relative globs; a class declared in
 // boundaries.deny_classes denies any path that matches one of its globs,
-// and `faust diff check` judges the working-tree diff against the
+// and `jai_faust diff check` judges the working-tree diff against the
 // expansion. The table is fixed in code (like the always-blocked tier):
 // a manifest can USE a class, never define or extend one, so the class set
 // cannot be edited through the manifest that relies on it.
@@ -33,10 +33,10 @@ var BoundaryClassOrder = []string{
 //     .circleci/**, azure-pipelines.yml
 //   - lifecycle_scripts: Makefile, Taskfile*, justfile, *.mk — the scripts a
 //     task runner executes; package.json/deno.json lifecycle keys live in a
-//     file and are judged statically by `faust diff check`, not by this class.
+//     file and are judged statically by `jai_faust diff check`, not by this class.
 //   - shell_startup:    .envrc, .bashrc, .zshrc, .profile, .config/fish/**
 //   - agent_config:     .claude/**, .cursor/**, .agents/**, AGENTS.md,
-//     CLAUDE.md, faust.yml — the files an agent reads as instruction.
+//     CLAUDE.md, jai_faust.yml — the files an agent reads as instruction.
 var boundaryClassGlobs = map[string][]string{
 	"git_hooks": {".git/hooks/**"},
 	"ci_workflows": {
@@ -64,7 +64,7 @@ var boundaryClassGlobs = map[string][]string{
 		".agents/**",
 		"AGENTS.md",
 		"CLAUDE.md",
-		"faust.yml",
+		"jai_faust.yml",
 	},
 }
 

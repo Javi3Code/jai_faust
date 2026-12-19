@@ -1,8 +1,8 @@
 package cli
 
-// suite implements faust suite plan|check|lock|apply (SPEC §4.3, §5, v3
+// suite implements jai_faust suite plan|check|lock|apply (SPEC §4.3, §5, v3
 // acceptance criteria). A plan is the deterministic diff between the
-// declared capabilities of faust.yml, the lockfile faust.lock, and the
+// declared capabilities of jai_faust.yml, the lockfile faust.lock, and the
 // resolved identities (fingerprints) — computed here in internal/suite.
 //
 // Reads never execute (invariant 9): plan and check spawn nothing and make no
@@ -23,11 +23,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/index"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/suite"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/index"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // runSuite dispatches the suite subcommand. positional[0] is "suite".
@@ -162,7 +162,7 @@ type suiteCheckData struct {
 }
 
 // verificationSummary declares the verification section for suite check surfacing.
-// faust does NOT execute these checks — reads never execute (invariant 9).
+// jai_faust does NOT execute these checks — reads never execute (invariant 9).
 // Execution belongs to the consumer/harness.
 type verificationSummary struct {
 	Declared bool `json:"declared"`
@@ -197,7 +197,7 @@ func runSuiteCheck(f flags, prog string, stdout, stderr io.Writer) int {
 		if !plan.HasLock {
 			drift = append(drift, manifest.Issue{
 				Code:    "lock_drift",
-				Message: "faust.lock not found; run faust suite lock",
+				Message: "faust.lock not found; run jai_faust suite lock",
 				Field:   ctx.lockPath,
 			})
 		}
@@ -234,7 +234,7 @@ func runSuiteCheck(f flags, prog string, stdout, stderr io.Writer) int {
 				},
 				Meta: Meta{ExitCode: 2},
 				Next: []NextEntry{{
-					By: "user", Command: strPtr("faust suite lock"),
+					By: "user", Command: strPtr("jai_faust suite lock"),
 					Description: "regenerate faust.lock from the current manifest",
 				}},
 			})
@@ -244,7 +244,7 @@ func runSuiteCheck(f flags, prog string, stdout, stderr io.Writer) int {
 		for _, d := range drift {
 			fmt.Fprintf(stdout, "  lock_drift: %s\n", d.Message)
 		}
-		fmt.Fprintln(stdout, "run faust suite lock to regenerate faust.lock")
+		fmt.Fprintln(stdout, "run jai_faust suite lock to regenerate faust.lock")
 		return 2
 	}
 
@@ -257,7 +257,7 @@ func runSuiteCheck(f flags, prog string, stdout, stderr io.Writer) int {
 	}
 
 	// Surface verification declarations (T40/S11): declarative surfacing only.
-	// faust does NOT execute verification commands in suite check — reads never
+	// jai_faust does NOT execute verification commands in suite check — reads never
 	// execute (invariant 9). Execution belongs to the consumer/harness.
 	if ctx.m.Verification != nil {
 		data.Verification = &verificationSummary{
@@ -287,7 +287,7 @@ func suiteLockfileFailure(f flags, cmdName string, err error, stdout io.Writer) 
 			Error: &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
 			Meta:  Meta{ExitCode: 2},
 			Next: []NextEntry{{
-				By: "user", Command: strPtr("faust suite lock"),
+				By: "user", Command: strPtr("jai_faust suite lock"),
 				Description: "regenerate faust.lock from the current manifest",
 			}},
 		})
@@ -437,7 +437,7 @@ func suiteApplyRefusal(f flags, ctx *suiteContext, ae *suite.ApplyError, stdout 
 			},
 			Meta: Meta{ExitCode: 2},
 			Next: []NextEntry{{
-				By: "user", Command: strPtr("faust suite lock"),
+				By: "user", Command: strPtr("jai_faust suite lock"),
 				Description: "regenerate faust.lock from the current manifest, then apply",
 			}},
 		})
@@ -511,7 +511,7 @@ func checkGrantsForSuite(f flags, ctx *suiteContext, plan *suite.Plan, stdout io
 		// a refusal must not hand the agent a grant it was just refused.
 		next := make([]NextEntry, 0, len(missing))
 		for _, m := range missing {
-			desc := "a human has to grant " + m.id + " on this machine before `faust suite check --require-grants` can pass"
+			desc := "a human has to grant " + m.id + " on this machine before `jai_faust suite check --require-grants` can pass"
 			if len(m.changedTools) > 0 {
 				desc += " (changed tools: " + strings.Join(m.changedTools, ", ") + ")"
 			}

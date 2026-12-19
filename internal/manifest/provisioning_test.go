@@ -16,7 +16,7 @@ import (
 const v5PromptsDoc = `version: 1
 name: demo
 short: demo
-purpose: A demo repository used by faust tests.
+purpose: A demo repository used by jai_faust tests.
 path: "."
 prompts:
   - id: deploy-help
@@ -29,7 +29,7 @@ prompts:
 const v5JobsDoc = `version: 1
 name: demo
 short: demo
-purpose: A demo repository used by faust tests.
+purpose: A demo repository used by jai_faust tests.
 path: "."
 jobs:
   - id: lint
@@ -314,7 +314,7 @@ func TestProvisioningAbsentNoConfigRead(t *testing.T) {
 const v5BaseDoc = `version: 1
 name: demo
 short: demo
-purpose: A demo repository used by faust tests.
+purpose: A demo repository used by jai_faust tests.
 path: "."
 `
 
@@ -328,7 +328,7 @@ func TestProvisioningCanonicalOrder(t *testing.T) {
 	canonicalA := `version: 1
 name: demo
 short: demo
-purpose: A demo repository used by faust tests.
+purpose: A demo repository used by jai_faust tests.
 path: .
 context:
   links:
@@ -366,7 +366,7 @@ setup:
 	reordered := `version: 1
 name: demo
 short: demo
-purpose: A demo repository used by faust tests.
+purpose: A demo repository used by jai_faust tests.
 path: "."
 setup:
   dependencies:
@@ -424,7 +424,7 @@ context:
 		t.Fatalf("reordered YAML produced different canonical bytes:\n--- A ---\n%s\n--- B ---\n%s", encA, encB)
 	}
 	// Round trip: the canonical form re-parses clean and re-encodes
-	// byte-identically (the form faust writes survives tool rewrites).
+	// byte-identically (the form jai_faust writes survives tool rewrites).
 	mA2, issues := Parse(encA)
 	if len(issues) != 0 {
 		t.Fatalf("canonical re-parse: %v", issues)
@@ -460,7 +460,7 @@ func TestEncodeOmitsPromptsJobsWhenAbsent(t *testing.T) {
 
 // ---- v5 W1b: the agent spawn declaration (tooling.agents[].cmd/cwd/env) ----
 //
-// The three optional fields declare how `faust launch` (a later unit) spawns
+// The three optional fields declare how `jai_faust launch` (a later unit) spawns
 // the agent: cmd is run via sh -c (invariant 11), cwd is repo-relative under
 // the same lexical containment rule jobs use, and env is subject to the
 // ${VAR} whitelist. cmd stays optional at decode so existing agent
@@ -470,7 +470,7 @@ func TestEncodeOmitsPromptsJobsWhenAbsent(t *testing.T) {
 const v5AgentSpawnDoc = `version: 1
 name: demo
 short: demo
-purpose: A demo repository used by faust tests.
+purpose: A demo repository used by jai_faust tests.
 path: "."
 tooling:
   agents:

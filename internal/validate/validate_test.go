@@ -15,7 +15,7 @@ path: "."
 `
 
 // fixtureRepo creates a hermetic repo directory (with .git so path checks
-// pass) and writes faust.yml with the given content.
+// pass) and writes jai_faust.yml with the given content.
 func fixtureRepo(t *testing.T, manifestYaml string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -23,7 +23,7 @@ func fixtureRepo(t *testing.T, manifestYaml string) string {
 		t.Fatal(err)
 	}
 	if manifestYaml != "" {
-		if err := os.WriteFile(filepath.Join(dir, "faust.yml"), []byte(manifestYaml), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "jai_faust.yml"), []byte(manifestYaml), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,7 +66,7 @@ func warnPrefixes(res *Result) []string {
 
 func runOn(t *testing.T, dir string, strict bool) *Result {
 	t.Helper()
-	return Run(Options{ManifestPath: filepath.Join(dir, "faust.yml"), Strict: strict})
+	return Run(Options{ManifestPath: filepath.Join(dir, "jai_faust.yml"), Strict: strict})
 }
 
 func TestValidateBaseOK(t *testing.T) {
@@ -100,7 +100,7 @@ func TestValidateSymlinkedManifest(t *testing.T) {
 	if err := os.WriteFile(real, []byte(baseManifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(dir, "faust.yml")
+	link := filepath.Join(dir, "jai_faust.yml")
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ path: "."
 		},
 		{
 			name:      "path_not_dir",
-			manifest:  strings.Replace(baseManifest, `path: "."`, `path: "faust.yml"`, 1),
+			manifest:  strings.Replace(baseManifest, `path: "."`, `path: "jai_faust.yml"`, 1),
 			wantCodes: []string{"path_not_dir"},
 		},
 		{

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/faust/internal/guard"
-	"github.com/Javi3Code/faust/internal/receipt"
+	"github.com/Javi3Code/jai_faust/internal/guard"
+	"github.com/Javi3Code/jai_faust/internal/receipt"
 )
 
 // TestProvenanceVocabularyExact pins the three emittable class strings.
@@ -141,7 +141,7 @@ func TestGuardVerdictTypesProvenanceIsLastKey(t *testing.T) {
 		t.Fatalf("preToolData JSON = %s, want provenance as the last key", pre)
 	}
 	adv, err := json.Marshal(guardData{
-		Path: "faust.yml", Violations: []guard.Violation{},
+		Path: "jai_faust.yml", Violations: []guard.Violation{},
 		Provenance: provenanceDeclared,
 	})
 	if err != nil {

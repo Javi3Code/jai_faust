@@ -1,7 +1,7 @@
 package cli
 
-// grant implements `faust grant`: manage machine grants (T37/S10, v4).
-// Writes ~/.config/faust/grants.yml (or $FAUST_GRANTS), mode 0600.
+// grant implements `jai_faust grant`: manage machine grants (T37/S10, v4).
+// Writes ~/.config/jai_faust/grants.yml (or $FAUST_GRANTS), mode 0600.
 // Grant is machine-owned, uncommitted. The repo requests, the machine grants.
 //
 // Modes: --list (audit), --add (present/confirm), --allow (explicit grant),
@@ -19,9 +19,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/suite"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // runGrant dispatches the grant command.
@@ -215,7 +215,7 @@ func runGrantAdd(f flags, prog string, stdout, stderr io.Writer, positional []st
 			Schema: "faust/v1", Command: "grant --add", OK: true,
 			Data: map[string]any{"changed": false, "capabilities": capsToJSON(caps)},
 			Warnings: []string{}, Meta: Meta{ExitCode: 0},
-			Next: []NextEntry{{By: "user", Command: strPtr("faust grant --add --confirm"), Description: "write grants"}},
+			Next: []NextEntry{{By: "user", Command: strPtr("jai_faust grant --add --confirm"), Description: "write grants"}},
 		})
 		return 0
 	}
@@ -272,7 +272,7 @@ func runGrantAllow(f flags, prog string, stdout, stderr io.Writer, positional []
 		for _, id := range ids {
 			prop, ok := pstore.Get(id)
 			if !ok {
-				return notFoundErrorExit(f, "grant --allow", fmt.Sprintf("no pending proposal for %s; an agent can request one with `faust grant --propose %s`", id, id), stdout)
+				return notFoundErrorExit(f, "grant --allow", fmt.Sprintf("no pending proposal for %s; an agent can request one with `jai_faust grant --propose %s`", id, id), stdout)
 			}
 			cap, ok := capMap[id]
 			if ok && prop.Fingerprint != cap.Fingerprint {
@@ -285,7 +285,7 @@ func runGrantAllow(f flags, prog string, stdout, stderr io.Writer, positional []
 	for _, id := range ids {
 		cap, ok := capMap[id]
 		if !ok {
-			return notFoundErrorExit(f, "grant --allow", fmt.Sprintf("capability %s is not declared in faust.yml", id), stdout)
+			return notFoundErrorExit(f, "grant --allow", fmt.Sprintf("capability %s is not declared in jai_faust.yml", id), stdout)
 		}
 		if store.Add(cap.Fingerprint, repoRoot, cap.Type, cap.Name, cap.Doc, res.Manifest.Short, expiresAt, f.GrantedBy) {
 			changed = true
@@ -355,7 +355,7 @@ func runGrantPropose(f flags, prog string, stdout, stderr io.Writer, positional 
 	for _, id := range f.GrantPropose {
 		cap, ok := capMap[id]
 		if !ok {
-			return notFoundErrorExit(f, "grant --propose", fmt.Sprintf("capability %s is not declared in faust.yml", id), stdout)
+			return notFoundErrorExit(f, "grant --propose", fmt.Sprintf("capability %s is not declared in jai_faust.yml", id), stdout)
 		}
 		p := &grant.Proposal{
 			Capability:     cap.ID,
@@ -663,7 +663,7 @@ func grantExpiredExit(f flags, cmd string, items []expiredGrantItem, stdout io.W
 	} else {
 		fmt.Fprintf(stdout, "%s: grant_expired: %s\n", cmd, msg)
 		for _, id := range ids {
-			fmt.Fprintf(stdout, "run `faust grant --allow %s` to grant it again\n", id)
+			fmt.Fprintf(stdout, "run `jai_faust grant --allow %s` to grant it again\n", id)
 		}
 	}
 	return 5

@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/schema"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // Envelope is the faust/v1 document. Every member is always present; the
@@ -173,18 +173,18 @@ var contractCommands = map[string]bool{
 	"detect": true,
 }
 
-const helpText = `faust — the pact between a repo and your agent
+const helpText = `jai_faust — the pact between a repo and your agent
 
 Usage:
-  faust <command> [flags] [path]
+  jai_faust <command> [flags] [path]
 
 Commands:
-  validate [path]              check faust.yml against the contract (exit 0/2/3)
-  schema                       serve the contract as JSON: command tree, exit/error codes, faust.yml schema (--json mandatory)
+  validate [path]              check jai_faust.yml against the contract (exit 0/2/3)
+  schema                       serve the contract as JSON: command tree, exit/error codes, jai_faust.yml schema (--json mandatory)
   detect [path]                print an inferred boundaries candidate list with the evidence behind each row. A DRAFT for a human, never authority: every row carries provenance "inferred", nothing is written, granted or locked, and no code path reaches manifest edit/save, the lockfile or grants. Read-only, --json mandatory (as on schema), byte-identical on repeat; exit 0 ok, 1 usage, 2 config_invalid, 3 not_found. The manifest is never modified by this command.
-  ls                           list the contract surfaces of faust.yml
-  show [path]                  render faust.yml (text, --json, --agents-md, or the --toolkit block)
-  init                         create faust.yml (and the AGENTS.md block) in this repository
+  ls                           list the contract surfaces of jai_faust.yml
+  show [path]                  render jai_faust.yml (text, --json, --agents-md, or the --toolkit block)
+  init                         create jai_faust.yml (and the AGENTS.md block) in this repository
   add <section> ...            add an entry to the manifest
   edit <key> --set k=v         edit a manifest key
   rm <section>[.<name>]        remove an entry from the manifest
@@ -199,7 +199,7 @@ Commands:
   diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
                                deny_paths, deny_classes, protected_paths and lifecycle script keys (read-only)
   receipt verify [path]        validate a committed work-unit receipt (read-only; exit 0/2/3)
-  baseline                     measure and record every check faust.yml already declares
+  baseline                     measure and record every check jai_faust.yml already declares
                                (identity: the base commit, or a content identity where none resolves)
   check                        measure the declared checks now and attribute them in one invocation
   delta                        attribute the current tree against the recorded baseline
@@ -211,7 +211,7 @@ Commands:
 Global flags:
   --json             stdout becomes one JSON envelope (faust/v1)
   --dry-run          no state change; print the effect that would apply
-  --manifest <path>  manifest location (default ./faust.yml)
+  --manifest <path>  manifest location (default ./jai_faust.yml)
   --index <path>     index location (read commands; scan writes the index there)
   --config <path>    machine config location
   --state <path>     state directory (runtime commands)
@@ -252,7 +252,7 @@ Show flags:
                      text-only: --cost with --json, or without --agents-md, is exit 1 (usage)
   --toolkit          show: render the deterministic toolkit pseudo-language block — one record per line
                      (toolkit: v1 header, then tool/denied/mcp/skill/subagent/perm/model/report) derived
-                     only from faust.yml and computed grant state (granted|not_granted|expired); values
+                     only from jai_faust.yml and computed grant state (granted|not_granted|expired); values
                      verbatim with newlines flattened, missing values as -, empty sections omitted;
                      text-only: --toolkit with --json, --agents-md or --task is exit 1 (usage);
                      no new exit code, error code, manifest field or JSON key
@@ -284,7 +284,7 @@ Guard flags:
                      pre-tool judges both boundary sides for one command line from stdin,
                      of the manifest discovered from the working directory only
                      (--manifest elsewhere is exit 1 usage; unreadable input fails closed)
-  --hook <kind>      guard: print an integration script wiring faust guard into git or CI
+  --hook <kind>      guard: print an integration script wiring jai_faust guard into git or CI
                      (kind: git = POSIX sh pre-commit hook, ci = CI pre-job fragment).
                      Read-only generator: the script is the entire stdout in text mode;
                      --json wraps it in the envelope (data.hook, data.kind, data.body).
@@ -369,7 +369,7 @@ exit 1 (usage).
 `
 
 // Main runs the CLI and returns the process exit code. prog is the invoked
-// binary name (faust or ws — the alias is the same binary, SPEC §1.1).
+// binary name (jai_faust or ws — the alias is the same binary, SPEC §1.1).
 func Main(args []string, prog string, stdout, stderr io.Writer, version string) int {
 	cmdName := commandToken(args)
 	f, positional, err := parseFlags(cmdName, args)
@@ -431,7 +431,7 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		// document — so the refusal goes to stderr before the envelope-writing
 		// usageError below can fire: exit 1, no new exit code, no new error code.
 		if f.Cost && f.JSON {
-			fmt.Fprintf(stderr, "faust: --cost is text-only: --json is a usage error, no JSON document is emitted\n")
+			fmt.Fprintf(stderr, "jai_faust: --cost is text-only: --json is a usage error, no JSON document is emitted\n")
 			return 1
 		}
 		// faust-toolkit-language S1.3: --toolkit is text-only and renders
@@ -442,7 +442,7 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		// more than the one block on stdout, so it is mutually exclusive with
 		// both (the existing show-flag mutual-exclusion pattern).
 		if f.Toolkit && f.JSON {
-			fmt.Fprintf(stderr, "faust: --toolkit is text-only: --json is a usage error, no JSON document is emitted\n")
+			fmt.Fprintf(stderr, "jai_faust: --toolkit is text-only: --json is a usage error, no JSON document is emitted\n")
 			return 1
 		}
 		if f.Toolkit && f.AgentsMD {
@@ -530,7 +530,7 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 func declaredCommandCorrection(f flags, cmdName string) (string, bool) {
 	mp := f.Manifest
 	if mp == "" {
-		mp = "faust.yml"
+		mp = "jai_faust.yml"
 	}
 	res := validate.Run(validate.Options{ManifestPath: mp, Strict: f.Strict, ConfigPath: f.Config})
 	if res.NotFound || res.Manifest == nil || len(res.Violations) > 0 {
@@ -539,8 +539,8 @@ func declaredCommandCorrection(f flags, cmdName string) (string, bool) {
 	if _, ok := res.Manifest.Commands[cmdName]; !ok {
 		return "", false
 	}
-	return fmt.Sprintf("unknown command %q: %s declares commands.%s; faust expands contracts "+
-		"(faust show, faust plan, faust check) rather than exposing manifest commands as subcommands",
+	return fmt.Sprintf("unknown command %q: %s declares commands.%s; jai_faust expands contracts "+
+		"(jai_faust show, jai_faust plan, jai_faust check) rather than exposing manifest commands as subcommands",
 		cmdName, mp, cmdName), true
 }
 
@@ -557,7 +557,7 @@ var valueFlagNames = map[string]bool{
 
 // commandToken returns the first positional argument (the command name),
 // skipping flags and their values. Flags may precede the command name
-// (faust --json init ...).
+// (jai_faust --json init ...).
 func commandToken(args []string) string {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -1012,11 +1012,11 @@ func resolveManifestPath(f flags, positional []string) string {
 	if len(positional) > 0 {
 		p := positional[0]
 		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
-			return filepath.Join(p, "faust.yml")
+			return filepath.Join(p, "jai_faust.yml")
 		}
 		return p
 	}
-	return "faust.yml"
+	return "jai_faust.yml"
 }
 
 // manifestFailure returns the exit code for not_found (3) or config_invalid
@@ -1025,7 +1025,7 @@ func resolveManifestPath(f flags, positional []string) string {
 func manifestFailure(cmdName string, f flags, res *validate.Result, stdout io.Writer) int {
 	switch {
 	case res.NotFound:
-		msg := fmt.Sprintf("faust.yml not found at %s", res.ManifestPath)
+		msg := fmt.Sprintf("jai_faust.yml not found at %s", res.ManifestPath)
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema:   "faust/v1",
@@ -1042,8 +1042,8 @@ func manifestFailure(cmdName string, f flags, res *validate.Result, stdout io.Wr
 				Meta: Meta{ExitCode: 3},
 				Next: []NextEntry{{
 					By:          "user",
-					Command:     strPtr("faust init"),
-					Description: "create faust.yml at the repository root",
+					Command:     strPtr("jai_faust init"),
+					Description: "create jai_faust.yml at the repository root",
 				}},
 			})
 		} else {
@@ -1080,11 +1080,11 @@ func manifestFailure(cmdName string, f flags, res *validate.Result, stdout io.Wr
 				Next: []NextEntry{{
 					By:          "user",
 					Command:     nil,
-					Description: "fix the violations in faust.yml, then re-run faust validate",
+					Description: "fix the violations in jai_faust.yml, then re-run jai_faust validate",
 				}},
 			})
 		} else {
-			fmt.Fprintln(stdout, "faust.yml: INVALID")
+			fmt.Fprintln(stdout, "jai_faust.yml: INVALID")
 			for _, v := range res.Violations {
 				if v.Field != "" {
 					fmt.Fprintf(stdout, "%s: %s (field: %s)\n", v.Code, v.Message, v.Field)
@@ -1119,14 +1119,14 @@ func hasUnknownFieldViolation(violations []manifest.Issue) bool {
 }
 
 // schemaSkewHint is the additive hint (JSON `error.hint`, text `hint:` line)
-// that names the schema-skew cause: the manifest declares fields this faust
+// that names the schema-skew cause: the manifest declares fields this jai_faust
 // build does not know and this binary may be older than the manifest. It
-// points at `faust schema --json`, which serves the contract generation this
+// points at `jai_faust schema --json`, which serves the contract generation this
 // binary computes (contract_generation, S1).
 func schemaSkewHint() string {
-	return fmt.Sprintf("schema skew: the manifest declares fields this faust build "+
+	return fmt.Sprintf("schema skew: the manifest declares fields this jai_faust build "+
 		"does not know; this binary may be older than the manifest — run "+
-		"`faust schema --json` to see the contract this binary serves "+
+		"`jai_faust schema --json` to see the contract this binary serves "+
 		"(contract_generation %s)", schema.ContractGeneration())
 }
 
@@ -1154,7 +1154,7 @@ func runValidate(f flags, positional []string, stdout io.Writer) int {
 			Next:     []NextEntry{},
 		})
 	} else {
-		fmt.Fprintln(stdout, "faust.yml: OK")
+		fmt.Fprintln(stdout, "jai_faust.yml: OK")
 		for _, w := range res.Warnings {
 			fmt.Fprintf(stdout, "warning: %s\n", w)
 		}
@@ -1167,7 +1167,7 @@ func writeJSON(w io.Writer, env Envelope) {
 	if err != nil {
 		// The envelope is built from plain data; this cannot happen in
 		// practice. If it does, stdout stays empty and stderr carries it.
-		fmt.Fprintf(os.Stderr, "faust: internal envelope error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "jai_faust: internal envelope error: %v\n", err)
 		return
 	}
 	b = append(b, '\n')

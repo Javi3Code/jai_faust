@@ -16,8 +16,8 @@ import (
 	"testing"
 )
 
-// grantAllRe matches the literal `faust grant --all` at a word boundary, so
-// it does not fire on `faust grant --allow <cap>` (S28.1: a refusal never
+// grantAllRe matches the literal `jai_faust grant --all` at a word boundary, so
+// it does not fire on `jai_faust grant --allow <cap>` (S28.1: a refusal never
 // names --all).
 var grantAllRe = regexp.MustCompile(`grant --all(\s|"|$)`)
 
@@ -41,7 +41,7 @@ func suiteGrantsEnv(t *testing.T) (repo, grantsPath, stateDir string) {
 	stateDir = filepath.Join(t.TempDir(), "state")
 	t.Setenv("FAUST_STATE_DIR", stateDir)
 	repo = envelopeFixtureRepo(t, suiteGrantsManifest)
-	if code, out := runCLI(t, "suite", "lock", "--manifest", filepath.Join(repo, "faust.yml")); code != 0 {
+	if code, out := runCLI(t, "suite", "lock", "--manifest", filepath.Join(repo, "jai_faust.yml")); code != 0 {
 		t.Fatalf("suite lock: exit %d\n%s", code, out)
 	}
 	return repo, grantsPath, stateDir
@@ -62,7 +62,7 @@ func TestSuiteCheckUnparseableExpiresAtGolden(t *testing.T) {
 	}
 
 	code, stdout, stderr := runCLIWithStderr(t, "suite", "check", "--require-grants", "--json",
-		"--manifest", filepath.Join(repo, "faust.yml"))
+		"--manifest", filepath.Join(repo, "jai_faust.yml"))
 	want := `{"schema":"faust/v1","command":"suite check","ok":false,"data":null,"warnings":[],` +
 		`"error":{"code":"config_invalid","message":"cannot load grants: cannot parse grants file ` + grantsPath +
 		`: grant sha256:deadbeef has invalid expires_at \"not-a-time\" (want RFC3339)","retryable":false},` +
@@ -89,7 +89,7 @@ func TestSuiteCheckMissingGrantsFileExit5(t *testing.T) {
 	repo, _, _ := suiteGrantsEnv(t)
 
 	code, stdout := runCLI(t, "suite", "check", "--require-grants", "--json",
-		"--manifest", filepath.Join(repo, "faust.yml"))
+		"--manifest", filepath.Join(repo, "jai_faust.yml"))
 	if code != 5 {
 		t.Fatalf("exit=%d want 5 (SPEC §5.4)\n%s", code, stdout)
 	}
@@ -110,19 +110,19 @@ func TestSuiteCheckMissingGrantsFileExit5(t *testing.T) {
 // TestSuiteCheckRequireGrantsRefusalNextCarriesNoCommand pins S28.1 for the
 // `suite check --require-grants` refusal: the JSON next[] asks the human with
 // by:"user", command:null and the capability named in description — never a
-// runnable grant command, never `faust grant --all`.
+// runnable grant command, never `jai_faust grant --all`.
 func TestSuiteCheckRequireGrantsRefusalNextCarriesNoCommand(t *testing.T) {
 	repo, _, _ := suiteGrantsEnv(t)
 
 	code, stdout := runCLI(t, "suite", "check", "--require-grants", "--json",
-		"--manifest", filepath.Join(repo, "faust.yml"))
+		"--manifest", filepath.Join(repo, "jai_faust.yml"))
 	if code != 5 {
 		t.Fatalf("exit=%d want 5 (SPEC §5.4)\n%s", code, stdout)
 	}
 	if grantAllRe.MatchString(stdout) {
-		t.Fatalf("refusal names `faust grant --all`: %s", stdout)
+		t.Fatalf("refusal names `jai_faust grant --all`: %s", stdout)
 	}
-	if strings.Contains(stdout, "faust grant --allow") {
+	if strings.Contains(stdout, "jai_faust grant --allow") {
 		t.Fatalf("refusal JSON carries a runnable grant command: %s", stdout)
 	}
 	var doc struct {

@@ -1,6 +1,6 @@
 package cli
 
-// add / edit / rm mutate the committed faust.yml (SPEC §4.3 rows, T33/S10).
+// add / edit / rm mutate the committed jai_faust.yml (SPEC §4.3 rows, T33/S10).
 // Every mutation goes through internal/atomicfs (invariant 3: temp + fsync +
 // re-read + validate + rename, serialized by an advisory lock) and the staged
 // bytes are re-validated in full before the rename: a mutation that would
@@ -37,10 +37,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/atomicfs"
-	"github.com/Javi3Code/faust/internal/index"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/internal/index"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 	"gopkg.in/yaml.v3"
 )
 
@@ -335,7 +335,7 @@ func mutationNotFound(f flags, cmdName, msg string, stdout io.Writer) int {
 			Next: []NextEntry{{
 				By:          "agent",
 				Command:     nil,
-				Description: "inspect the manifest (faust ls / faust show) to find the right address, or pass --if-exists on rm",
+				Description: "inspect the manifest (jai_faust ls / jai_faust show) to find the right address, or pass --if-exists on rm",
 			}},
 		})
 		return 3
@@ -402,7 +402,7 @@ func detectShortChange(f flags, ctx *mutationCtx, m *manifest.Manifest) *shortCh
 
 // ── add ──────────────────────────────────────────────────────────────────
 
-// runAdd implements `faust add <section> ...` (SPEC §4.3): an entry is
+// runAdd implements `jai_faust add <section> ...` (SPEC §4.3): an entry is
 // addressed by section and name/short/key/token, never by list position.
 // Adding an entry identical to an existing one is a no-op (changed:false,
 // exit 0). Structured entries (services, mcp, subagents, links) take one
@@ -457,7 +457,7 @@ func runAdd(f flags, prog string, stdout, stderr io.Writer, positional []string)
 
 // addCommand adds commands.<key> as a shorthand command. A key that already
 // exists with the same value is a no-op; with a different value the add is
-// refused (use faust edit) — overwriting a command silently is destructive.
+// refused (use jai_faust edit) — overwriting a command silently is destructive.
 func addCommand(m *manifest.Manifest, rest []string) (field, detail string, err error) {
 	if len(rest) == 0 {
 		return "", "", &usageErrorValue{msg: "add commands: the command key is required"}
@@ -480,7 +480,7 @@ func addCommand(m *manifest.Manifest, rest []string) (field, detail string, err 
 		if commandValue(existing) == value {
 			return "commands." + key, "", nil // identical entry: no-op
 		}
-		return "", "", &usageErrorValue{msg: fmt.Sprintf("add commands: commands.%s already exists with a different value; use faust edit to change it", key)}
+		return "", "", &usageErrorValue{msg: fmt.Sprintf("add commands: commands.%s already exists with a different value; use jai_faust edit to change it", key)}
 	}
 	m.Commands[key] = &manifest.Command{Shorthand: value}
 	return "commands." + key, "", nil
@@ -624,7 +624,7 @@ func addTooling(m *manifest.Manifest, rest []string) (field, detail string, err 
 			if existing.Name == sa.Name {
 				// No §3.5 duplicate code exists for subagents: refuse instead
 				// of creating a silent duplicate (recorded in T33).
-				return "", "", &usageErrorValue{msg: fmt.Sprintf("add tooling subagents: subagent %q already exists; use faust rm to replace it", sa.Name)}
+				return "", "", &usageErrorValue{msg: fmt.Sprintf("add tooling subagents: subagent %q already exists; use jai_faust rm to replace it", sa.Name)}
 			}
 		}
 		m.Tooling.Subagents = append(m.Tooling.Subagents, sa)
@@ -701,7 +701,7 @@ func addContext(m *manifest.Manifest, rest []string) (field, detail string, err 
 					return "context.links", "", nil
 				}
 				// No §3.5 duplicate code for links: refuse (recorded in T33).
-				return "", "", &usageErrorValue{msg: fmt.Sprintf("add context links: link %q already exists with a different url; use faust edit to change it", link.Title)}
+				return "", "", &usageErrorValue{msg: fmt.Sprintf("add context links: link %q already exists with a different url; use jai_faust edit to change it", link.Title)}
 			}
 		}
 		m.Context.Links = append(m.Context.Links, link)
@@ -906,7 +906,7 @@ func parseKey(key string) (keyRef, error) {
 
 func runEdit(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
 	if len(positional) < 2 {
-		return usageError(prog, f, "edit: the key is required (faust edit <key> --set k=v / --unset k)", "edit", stdout, stderr)
+		return usageError(prog, f, "edit: the key is required (jai_faust edit <key> --set k=v / --unset k)", "edit", stdout, stderr)
 	}
 	key := positional[1]
 	ref, perr := parseKey(key)
@@ -1642,7 +1642,7 @@ func splitList(v string) []string {
 
 // ── rm ───────────────────────────────────────────────────────────────────
 
-// runRm implements `faust rm <section>[.<name>]` (SPEC §4.3): removing an
+// runRm implements `jai_faust rm <section>[.<name>]` (SPEC §4.3): removing an
 // absent key writes nothing (exit 3, or 0 with --if-exists); the manifest
 // itself is never deleted; removing a whole section requires --yes.
 func runRm(f flags, prog string, stdout, stderr io.Writer, positional []string) int {

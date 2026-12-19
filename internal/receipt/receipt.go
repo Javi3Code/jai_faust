@@ -1,6 +1,6 @@
 // Package receipt owns the work-unit receipt document (T2 of the
 // agent-toolbox batch): the JSON document an agent fills at the end of a
-// work unit and commits, and the strict validation `faust receipt verify`
+// work unit and commits, and the strict validation `jai_faust receipt verify`
 // serves. The package parses and validates only — it never executes
 // anything recorded in a receipt (invariant 9: reads never execute) and
 // writes nothing.
@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 // SchemaVersion is the receipt contract version this build serves. A
@@ -115,7 +115,7 @@ func Validate(r *Receipt) []manifest.Issue {
 }
 
 // CrossCheck reports proof_not_passed for every proof entry whose command
-// is declared in faust.yml (a key of commands) but does not record status
+// is declared in jai_faust.yml (a key of commands) but does not record status
 // passed. Proof entries for commands the manifest does not declare are
 // recorded facts and are never cross-checked.
 func CrossCheck(r *Receipt, declared []string) []manifest.Issue {

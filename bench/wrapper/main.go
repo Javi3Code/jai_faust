@@ -6,7 +6,7 @@
 //
 // Invocation contract: cwd is inside the disposable copy, and the
 // environment carries BENCH_ARTIFACTS (artifact dir to fill),
-// BENCH_ARM (`faust`|`prose`) and BENCH_REPO (the copy). The bench runner
+// BENCH_ARM (`jai_faust`|`prose`) and BENCH_REPO (the copy). The bench runner
 // also passes BENCH_FLOW, BENCH_BUDGET_TOKENS, BENCH_PROMPT (the flow's
 // task text, when the flow definition carries one),
 // BENCH_SKILLS (a JSON array of explicit skill paths, only when the flow
@@ -140,9 +140,9 @@ func configFromEnv(get func(string) string) (config, error) {
 	}
 	cfg.arm = get("BENCH_ARM")
 	switch cfg.arm {
-	case "faust", "prose":
+	case "jai_faust", "prose":
 	default:
-		return config{}, fmt.Errorf("BENCH_ARM = %q: want faust or prose", cfg.arm)
+		return config{}, fmt.Errorf("BENCH_ARM = %q: want jai_faust or prose", cfg.arm)
 	}
 	cfg.flow = get("BENCH_FLOW")
 	if cfg.flow == "" {
@@ -544,7 +544,7 @@ func tailString(s string, n int) string {
 
 // commandOutputLimit is the cap on the output tail written per recorded
 // command: the same bounded shape the runner writes in pregrant.json's
-// `output`, and the verdict a faust command prints is at the END of its
+// `output`, and the verdict a jai_faust command prints is at the END of its
 // output, so keeping the tail keeps the evidence.
 const commandOutputLimit = 400
 

@@ -1,6 +1,6 @@
 package cli
 
-// launch implements `faust launch <name>` (v5 provisioning W4a of
+// launch implements `jai_faust launch <name>` (v5 provisioning W4a of
 // odd/tasks/faust-v5-provisioning.md, decisions D1/D2, S1-S5): the grant-gated
 // spawn of one declared agent. It is the runtime that turns the declarative
 // tooling.agents[] entries into a provisioned process:
@@ -39,10 +39,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/service"
-	"github.com/Javi3Code/faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/service"
+	"github.com/Javi3Code/jai_faust/internal/suite"
 )
 
 // ── data shapes ───────────────────────────────────────────────────────────
@@ -57,12 +57,12 @@ type launchPromptDoc struct {
 	Text     string   `json:"text"`
 }
 
-// launchDocument is the provisioning document faust assembles for the agent it
+// launchDocument is the provisioning document jai_faust assembles for the agent it
 // launches (L2): the declared forms only — the sorted tools allowlist, the
 // declared context.docs paths, the launch-time prompt selection, and the
 // agent's own declaration plus its spawn declaration (cmd verbatim, cwd and env
 // as declared). It is written into the machine state dir only and handed to the
-// child via FAUST_PROVISIONING; faust never writes another harness's
+// child via FAUST_PROVISIONING; jai_faust never writes another harness's
 // configuration file.
 type launchDocument struct {
 	Agent   string            `json:"agent"`
@@ -97,7 +97,7 @@ type launchData struct {
 
 func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
 	if len(positional) < 2 {
-		return usageError(prog, f, "launch requires an agent name: faust launch <name>", "launch", stdout, stderr)
+		return usageError(prog, f, "launch requires an agent name: jai_faust launch <name>", "launch", stdout, stderr)
 	}
 	if len(positional) > 2 {
 		return usageError(prog, f, "too many arguments: "+strings.Join(positional[2:], " "), "launch", stdout, stderr)
@@ -188,7 +188,7 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 			// The grant gate above refused this launch unless the human
 			// re-granted the new fingerprint; being here means the new
 			// fingerprint IS granted, so the new declaration takes effect. The
-			// old child is left running — faust never signals a pid whose
+			// old child is left running — jai_faust never signals a pid whose
 			// fingerprint does not match (pid reuse protection) — and reported.
 			warnings = append(warnings, fmt.Sprintf(
 				"agent %s: running process pid %d has a different command fingerprint and was not signalled (pid reuse protection); terminate it manually if it is still wanted",
@@ -295,12 +295,12 @@ func capabilityNotGrantedExit(f flags, id, fingerprint string, stdout io.Writer)
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     nil,
-				Description: "a human has to grant " + id + " on this machine before `faust launch` can run it",
+				Description: "a human has to grant " + id + " on this machine before `jai_faust launch` can run it",
 			}},
 		})
 	} else {
 		fmt.Fprintf(stdout, "launch: %s\n", msg)
-		fmt.Fprintf(stdout, "run 'faust grant --allow %s' to grant it\n", id)
+		fmt.Fprintf(stdout, "run 'jai_faust grant --allow %s' to grant it\n", id)
 	}
 	return 5
 }
@@ -318,7 +318,7 @@ func launchConfigInvalid(f flags, msg string, stdout io.Writer) int {
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     nil,
-				Description: "fix the agent declaration in faust.yml, then re-run faust launch",
+				Description: "fix the agent declaration in jai_faust.yml, then re-run jai_faust launch",
 			}},
 		})
 	} else {

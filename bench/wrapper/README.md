@@ -16,7 +16,7 @@ loses the run.
 ```
 cd <disposable copy of the candidate repo>
 BENCH_ARTIFACTS=<absolute artifacts dir> \
-BENCH_ARM=faust|prose \
+BENCH_ARM=jai_faust|prose \
 BENCH_REPO=<the disposable copy> \
   <wrapper> [--service-port <port> ...] [--service-url <url> ...]
 ```
@@ -26,7 +26,7 @@ Required environment:
 | Variable | Meaning |
 |---|---|
 | `BENCH_ARTIFACTS` | absolute artifact directory to fill; its basename becomes `run.json`.`run` |
-| `BENCH_ARM` | `faust` or `prose`; anything else is an error |
+| `BENCH_ARM` | `jai_faust` or `prose`; anything else is an error |
 | `BENCH_REPO` | the disposable copy; artifact paths are repo-relative against it, and the child agent runs with cwd here |
 
 Honoured when present (the bench runner passes all of them):
@@ -39,7 +39,7 @@ Honoured when present (the bench runner passes all of them):
 | `BENCH_HARNESS` | identity passthrough for `run.json`.`harness` |
 | `BENCH_PROMPT` | the flow's task text; when set, it is the prompt handed to the child instead of `prompt.md` beside the executable. Both arms get the identical value |
 | `BENCH_SERVICE_EXPECT_STATUS` | the flow's expected readiness statuses, comma-joined; the sampler needs them to compute `ever_expected` |
-| `BENCH_PATH_PREPEND` | child-facing only: the directory the bench prepends to the child's `PATH` so `faust` resolves to the batch's binary. The wrapper does not read it |
+| `BENCH_PATH_PREPEND` | child-facing only: the directory the bench prepends to the child's `PATH` so `jai_faust` resolves to the batch's binary. The wrapper does not read it |
 | `PI_BIN` | the pi executable path; it wins over every other resolution |
 
 The wrapper's own flags carry the probe targets (`--service-port`,

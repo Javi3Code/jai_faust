@@ -1,9 +1,9 @@
 package cli
 
-// Behavior-level tests of `faust receipt verify` (T2): the read-only
+// Behavior-level tests of `jai_faust receipt verify` (T2): the read-only
 // validation of a committed work-unit receipt. Pinned here through the
 // public interface (Main): exit codes from the existing six, the faust/v1
-// envelope shape on every path, the proof cross-check against faust.yml,
+// envelope shape on every path, the proof cross-check against jai_faust.yml,
 // strictness (unknown fields are errors), idempotency, and the invariant
 // that verify executes nothing recorded in the receipt.
 
@@ -201,7 +201,7 @@ func TestReceiptVerifyManifestNotFound(t *testing.T) {
 
 	code, _ := runCLI(t, "receipt", "verify", "--json", dir)
 	if code != 3 {
-		t.Fatalf("exit = %d, want 3 (faust.yml missing)", code)
+		t.Fatalf("exit = %d, want 3 (jai_faust.yml missing)", code)
 	}
 }
 
@@ -228,7 +228,7 @@ func TestReceiptVerifyExecutesNothing(t *testing.T) {
 	sentinel1 := filepath.Join(dir, "sentinel1")
 	sentinel2 := filepath.Join(dir, "sentinel2")
 	manifestYAML := "version: 1\nname: demo\nshort: demo\npurpose: A demo repository.\npath: \".\"\ncommands:\n  test: touch " + sentinel1 + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "faust.yml"), []byte(manifestYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "jai_faust.yml"), []byte(manifestYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	receiptJSON := `{"schema":"faust/receipt/v1","task":"x","proof":[
@@ -280,7 +280,7 @@ type runResult3 struct {
 func runCLIFull(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr strings.Builder
-	code := Main(args, "faust", &stdout, &stderr, "test")
+	code := Main(args, "jai_faust", &stdout, &stderr, "test")
 	return code, stdout.String(), stderr.String()
 }
 

@@ -422,7 +422,7 @@ context:
 			t.Fatal(err)
 		}
 		if data, ok := doc["data"].(map[string]any); ok {
-			data["manifest_path"] = "<repo>/faust.yml"
+			data["manifest_path"] = "<repo>/jai_faust.yml"
 		}
 		b, err := json.Marshal(doc)
 		if err != nil {

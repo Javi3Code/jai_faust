@@ -1,4 +1,4 @@
-// Package validate checks faust.yml invariants (SPEC §3.5) on top of strict
+// Package validate checks jai_faust.yml invariants (SPEC §3.5) on top of strict
 // decode. It may import manifest; it imports no other internal package.
 package validate
 
@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 var (
@@ -42,7 +42,7 @@ func Run(opts Options) *Result {
 	res := &Result{}
 	mp := opts.ManifestPath
 	if mp == "" {
-		mp = "faust.yml"
+		mp = "jai_faust.yml"
 	}
 	if p, err := filepath.Abs(mp); err == nil {
 		mp = p
@@ -56,7 +56,7 @@ func Run(opts Options) *Result {
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
 		res.addViolation("symlinked_manifest",
-			"faust.yml is a symlink; the manifest must be a regular file inside the repository", "")
+			"jai_faust.yml is a symlink; the manifest must be a regular file inside the repository", "")
 	}
 	if fi.IsDir() {
 		res.NotFound = true
@@ -79,7 +79,7 @@ func Run(opts Options) *Result {
 	repoRoot := filepath.Dir(mp)
 
 	// Machine config (whitelist). A failure here blocks remaining checks:
-	// the machine config is not faust.yml and must be fixed by the operator.
+	// the machine config is not jai_faust.yml and must be fixed by the operator.
 	allowed, werr := manifest.LoadWhitelist(opts.ConfigPath)
 	if werr != nil {
 		res.addViolation("config_invalid", "machine config: "+werr.Error(), "")
@@ -176,7 +176,7 @@ func Run(opts Options) *Result {
 			default:
 				if !isRepoRootDir(resolved) {
 					res.addViolation("path_not_repo_root",
-						fmt.Sprintf("path does not look like a repository root (no .git, go.mod or faust.yml): %s", resolved),
+						fmt.Sprintf("path does not look like a repository root (no .git, go.mod or jai_faust.yml): %s", resolved),
 						"path")
 				}
 			}
@@ -447,7 +447,7 @@ func (r *Result) addViolation(code, message, field string) {
 }
 
 func isRepoRootDir(dir string) bool {
-	for _, candidate := range []string{".git", "go.mod", "faust.yml"} {
+	for _, candidate := range []string{".git", "go.mod", "jai_faust.yml"} {
 		if _, err := os.Stat(filepath.Join(dir, candidate)); err == nil {
 			return true
 		}

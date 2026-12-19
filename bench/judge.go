@@ -130,10 +130,10 @@ func redactionRules(flowName, run string) []redactionRule {
 		// Candidate directory basenames, including the hyphenated fixture
 		// pairs (attr-contract, route-base, skill-entry's skill-contract).
 		{"candidate_dir", regexp.MustCompile(`(?i)\b(?:attr|route|skill)?-?(?:contract|base)\b`), "<tool>"},
-		// The literal faust becomes <tool>; every other condition marker and
+		// The literal jai_faust becomes <tool>; every other condition marker and
 		// the word "arm" map to the same token, so the two bundles are
 		// byte-identical when the underlying sessions are identical.
-		{"arm_marker", regexp.MustCompile(`(?i)\b(?:faust|prose|arm)\b`), "<tool>"},
+		{"arm_marker", regexp.MustCompile(`(?i)\b(?:jai_faust|prose|arm)\b`), "<tool>"},
 	}
 	if flowName != "" {
 		rules = append(rules, redactionRule{"flow", regexp.MustCompile(`(?i)(^|[^0-9A-Za-z_])` + regexp.QuoteMeta(flowName) + `([^0-9A-Za-z_]|$)`), "${1}<flow>${2}"})

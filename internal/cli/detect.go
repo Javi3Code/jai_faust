@@ -1,6 +1,6 @@
 package cli
 
-// detect implements `faust detect [path]` (S7.1-S7.3, SPEC §4.3/§4.6/§11):
+// detect implements `jai_faust detect [path]` (S7.1-S7.3, SPEC §4.3/§4.6/§11):
 // a READ verb that prints an inferred `boundaries` candidate list for a human
 // to review. Every emitted row carries `provenance: "inferred"` — the S2
 // vocabulary class that until now stayed reserved (SPEC §4.6) — and the
@@ -13,7 +13,7 @@ package cli
 // manifest, the repository tree and `.git/hooks` names are read; nothing is
 // written, spawned or fetched (invariant 9). A test pins that source surface
 // (internal/cli/detect_test.go) and the CLI tests pin byte-identical
-// manifest, grants and state after a run (cmd/faust/detect_test.go).
+// manifest, grants and state after a run (cmd/jai_faust/detect_test.go).
 //
 // `--json` is mandatory as on `schema`: the candidate list is one faust/v1
 // document, byte-identical across repeated invocations (invariant 5).
@@ -31,8 +31,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // provenanceInferred is the S2 vocabulary class (SPEC §4.6) detect is the
@@ -364,7 +364,7 @@ func (c *detectCollector) candidates() []detectCandidate {
 	return out
 }
 
-// runDetect implements `faust detect [path]`. The dispatcher has already
+// runDetect implements `jai_faust detect [path]`. The dispatcher has already
 // enforced --json, so the candidate list is served as one faust/v1 document.
 func runDetect(f flags, positional []string, stdout io.Writer) int {
 	const cmdName = "detect"
@@ -404,7 +404,7 @@ func runDetect(f flags, positional []string, stdout io.Writer) int {
 		Next: []NextEntry{{
 			By:          "user",
 			Command:     nil,
-			Description: "review the inferred candidates (provenance: inferred — a draft, never policy) and declare only the ones you accept in faust.yml; detect writes nothing, grants nothing and locks nothing",
+			Description: "review the inferred candidates (provenance: inferred — a draft, never policy) and declare only the ones you accept in jai_faust.yml; detect writes nothing, grants nothing and locks nothing",
 		}},
 	})
 	return 0
@@ -431,7 +431,7 @@ func detectFailure(f flags, msg, root string, stdout io.Writer) int {
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     nil,
-				Description: "make the repository tree readable, then re-run faust detect",
+				Description: "make the repository tree readable, then re-run jai_faust detect",
 			}},
 		})
 		return 2

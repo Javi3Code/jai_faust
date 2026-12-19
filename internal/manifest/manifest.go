@@ -1,4 +1,4 @@
-// Package manifest models faust.yml: strict decode (unknown fields are
+// Package manifest models jai_faust.yml: strict decode (unknown fields are
 // errors), version enforcement, and the ${VAR} whitelist grammar of SPEC
 // §3.4. It imports no other internal package, so the data layer stays
 // testable without a filesystem graph.
@@ -22,7 +22,7 @@ import (
 )
 
 // Issue is one decode or grammar problem. Code is the stable code reported
-// by faust validate (SPEC §3.5 plus the documented additions); Field is the
+// by jai_faust validate (SPEC §3.5 plus the documented additions); Field is the
 // manifest field path when known.
 type Issue struct {
 	Code    string `json:"code"`
@@ -40,7 +40,7 @@ type Issue struct {
 	Boundary string `json:"boundary,omitempty"`
 }
 
-// Manifest is the decoded faust.yml. Both directions of encode/decode use
+// Manifest is the decoded jai_faust.yml. Both directions of encode/decode use
 // these structs so key order and formatting stay stable.
 type Manifest struct {
 	Version    int                 `yaml:"version"`
@@ -63,7 +63,7 @@ type Manifest struct {
 	// Prompts and Jobs are the additive v5 provisioning sections
 	// (odd/tasks/faust-v5-provisioning.md W1, S1-S5): prompts[] is the
 	// injection surface (declarations resolved at launch time into the
-	// context of an agent faust itself launches — W4) and jobs[] the
+	// context of an agent jai_faust itself launches — W4) and jobs[] the
 	// on-demand job shape (each a jobs/<name> capability — W2). Optional and
 	// omitempty: a manifest without them decodes and encodes exactly as
 	// before. W1 decodes, validates and encodes them; nothing is executed,
@@ -96,8 +96,8 @@ type Dependencies struct {
 
 // Verification declares lightweight state-check commands that assert the
 // repo/task state independently (T40/S11).
-// faust reads them without executing them, and the only commands that do run
-// them are `faust baseline` and `faust delta`, behind a grant of the resolved
+// jai_faust reads them without executing them, and the only commands that do run
+// them are `jai_faust baseline` and `jai_faust delta`, behind a grant of the resolved
 // check set (`checks/declared`, SPEC §5.1): reading stays execution-free
 // (invariant 9), execution is a granted act.
 type Verification struct {
@@ -129,7 +129,7 @@ type Service struct {
 	Stop      *Stop             `yaml:"stop,omitempty"`
 	// CheckInput enables the output-liveness gate (T44/S11, improvement 5
 	// from L26 — RECEIPT arXiv:2611.01930: 11.5% of CLI invocations return
-	// status 0 without performing the requested action). When true, faust
+	// status 0 without performing the requested action). When true, jai_faust
 	// verifies the service ACTED (produced at least 1 byte on stdout or
 	// stderr since spawn) before reporting ready. The concrete mechanism:
 	// require the service's stdout/stderr log files to have received at
@@ -184,7 +184,7 @@ type Boundaries struct {
 	DenyClasses []string `yaml:"-"`
 	// ProtectedPaths declares protected/generated paths (T5, S1): the same
 	// entry union as deny_paths (bare string or {pattern, why}), repo-relative
-	// globs that must not change in the working-tree diff — `faust diff check`
+	// globs that must not change in the working-tree diff — `jai_faust diff check`
 	// reports every changed path matching them. Like DenyClasses it is
 	// additive: a manifest without it decodes and encodes exactly as before.
 	ProtectedPaths    []string          `yaml:"-"`
@@ -199,7 +199,7 @@ type Tooling struct {
 	// declarative knowledge of the agents the project works with, like
 	// tools.allowed. It never creates a grant, never activates an agent,
 	// never spawns a process and never writes another harness's
-	// configuration — faust renders it and nothing more.
+	// configuration — jai_faust renders it and nothing more.
 	Agents      []AgentDecl  `yaml:"agents,omitempty"`
 	Permissions *Permissions `yaml:"permissions,omitempty"`
 	Model       *Model       `yaml:"model,omitempty"`
@@ -220,7 +220,7 @@ type MCPServer struct {
 
 // MCPTool is one optional tool declaration of an MCP server (S3). Its
 // canonical sha256 digest over name, description and input schema enters the
-// MCP capability fingerprint document; faust never contacts the server to
+// MCP capability fingerprint document; jai_faust never contacts the server to
 // verify runtime tool drift.
 type MCPTool struct {
 	Name        string         `yaml:"name"`
@@ -238,20 +238,20 @@ type Subagent struct {
 // faust-agent-contract-ergonomics, extended by v5 provisioning): declarative
 // knowledge of an agent the project works with — name required and unique
 // within the section, why and when optional documentation. The optional
-// cmd/cwd/env fields (v5 W1b) declare how `faust launch` (a later unit)
+// cmd/cwd/env fields (v5 W1b) declare how `jai_faust launch` (a later unit)
 // spawns the agent: cmd is run via sh -c (invariant 11), cwd is repo-relative
 // under the jobs containment rule, and env is subject to the ${VAR} whitelist.
 // A declared agent is the agents/<name> capability (W2): the declaration
 // itself never spawns and never writes another harness's configuration —
 // launch does, only under a matching machine grant. cmd stays optional at
 // decode so existing declarations remain valid; the launch runtime rejects an
-// agent that declares none. faust renders the declaration in `show` (text and
+// agent that declares none. jai_faust renders the declaration in `show` (text and
 // --json).
 type AgentDecl struct {
 	Name string `yaml:"name"`
 	Why  string `yaml:"why,omitempty"`
 	When string `yaml:"when,omitempty"`
-	// Cmd is the command string faust spawns via sh -c when the agent is
+	// Cmd is the command string jai_faust spawns via sh -c when the agent is
 	// launched (invariant 11: sh runs the manifest's own cmd string, verbatim,
 	// once). Subject to the ${VAR} whitelist like every other manifest string.
 	Cmd string `yaml:"cmd,omitempty"`
@@ -278,7 +278,7 @@ type Context struct {
 	Links []Link   `yaml:"links,omitempty"`
 	Docs  []string `yaml:"docs,omitempty"`
 	// Tasks is the additive T6 routing surface: each entry maps task triggers
-	// to the contract sections `faust show --task` must render for them, under
+	// to the contract sections `jai_faust show --task` must render for them, under
 	// a measured token budget. Optional: a context without tasks behaves
 	// byte-identically everywhere.
 	Tasks []ContextTask `yaml:"tasks,omitempty"`
@@ -350,7 +350,7 @@ type rawManifest struct {
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
 
-// Parse strictly decodes faust.yml. It never panics: every problem is
+// Parse strictly decodes jai_faust.yml. It never panics: every problem is
 // returned as an Issue. Decode problems use the stable codes unknown_field
 // (strict decode) and decode_error (syntax/type); version != 1 is
 // unsupported_version. A nil *Manifest is returned only when the document
@@ -824,13 +824,13 @@ func boundaryListNodes(patterns []string, whys map[string]string) *yaml.Node {
 //      the remainder preserved byte-for-byte);
 //   4. expected value = "sha256:" + lowercase hex of sha256(result).
 // Verification recomputes from the raw document and compares in constant
-// time. The pin is byte-exact: any reformatting invalidates it (faust's own
-// Encode canonicalizes, so canonical-form manifests — the ones faust writes
+// time. The pin is byte-exact: any reformatting invalidates it (jai_faust's own
+// Encode canonicalizes, so canonical-form manifests — the ones jai_faust writes
 // — survive tool rewrites byte-identically; hand-formatted files must be
 // re-signed after their first rewrite). This is a keyless integrity pin (no PKI, no key management — L26
 // scope boundary): it detects any content drift that does not update the
 // signature (tampering, stale edits, tool mutations); an attacker with full
-// write access can recompute it, exactly like faust's own grant
+// write access can recompute it, exactly like jai_faust's own grant
 // fingerprints. Enforcement is fail-closed at parse time, so every consumer
 // (validate, grant, mcp, and every other manifest reader) refuses a bad
 // signature with exit 2 config_invalid; an absent field changes nothing.
@@ -857,7 +857,7 @@ func RegistryCanonicalBytes(data []byte) []byte {
 // RegistrySignatureDigest returns the expected registry_signature value for
 // a manifest document: "sha256:" + lowercase hex of the SHA-256 of its
 // canonical form. External tools can reproduce it from the documented
-// canonicalization alone (no faust import needed).
+// canonicalization alone (no jai_faust import needed).
 func RegistrySignatureDigest(data []byte) string {
 	sum := sha256.Sum256(RegistryCanonicalBytes(data))
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -978,14 +978,14 @@ type config struct {
 }
 
 // ConfigDir returns the machine config directory: $FAUST_CONFIG_DIR when
-// set, else $HOME/.config/faust. Tests always override it so they never
+// set, else $HOME/.config/jai_faust. Tests always override it so they never
 // touch the real home dir.
 func ConfigDir() string {
 	if d := os.Getenv("FAUST_CONFIG_DIR"); d != "" {
 		return d
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "faust")
+	return filepath.Join(home, ".config", "jai_faust")
 }
 
 // LoadWhitelist reads env_allowed from configPath when given, else from
@@ -1173,7 +1173,7 @@ func (c *Command) MarshalYAML() (any, error) {
 	return out, nil
 }
 
-// Encode marshals m to faust.yml bytes: stable key order, no timestamps,
+// Encode marshals m to jai_faust.yml bytes: stable key order, no timestamps,
 // 2-space indent, trailing newline. Repeated encodes of equal manifests are
 // byte-identical (SPEC §4.3 init idempotency).
 func Encode(m *Manifest) ([]byte, error) {

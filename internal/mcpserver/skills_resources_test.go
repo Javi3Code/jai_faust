@@ -21,9 +21,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/suite"
 )
 
 // fmManifest declares five skills: one with full frontmatter, one with a
@@ -540,7 +540,7 @@ func TestSkillsStoreSeesGrantsFileRewriteAtNextCall(t *testing.T) {
 	}
 
 	// A real grants file with both skills granted; the server's store is one
-	// Load of it, exactly as `faust mcp --serve` does at start.
+	// Load of it, exactly as `jai_faust mcp --serve` does at start.
 	path := filepath.Join(t.TempDir(), "grants.yml")
 	written := grant.NewStore(path)
 	written.Add(rich.Fingerprint, repo, "skills", rich.Name, rich.Doc, "fmdemo", "", "")

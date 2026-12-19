@@ -40,14 +40,14 @@ const (
 	// statuses (comma-joined): the wrapper's sampler needs them to compute
 	// ever_expected, and both arms must get the same set.
 	envServiceExpectStatus = "BENCH_SERVICE_EXPECT_STATUS"
-	// envGrants is the grants file the agent's faust commands read. The batch
+	// envGrants is the grants file the agent's jai_faust commands read. The batch
 	// sets it to the file it pre-granted into, so the grant the agent finds is
 	// the batch's — never whatever happens to be in the machine's default
 	// grants file — and so a run can state which file it was measured against.
 	// The value is the file path, identical for both arms.
 	envGrants = "FAUST_GRANTS"
-	// envPathPrepend carries the directory that makes `faust` resolvable
-	// to the agent command (bench run --faust-bin). The value is always
+	// envPathPrepend carries the directory that makes `jai_faust` resolvable
+	// to the agent command (bench run --jai_faust-bin). The value is always
 	// the directory itself, never the binary's file path, and it is
 	// child-facing only: the wrapper never reads it. It is a separate
 	// variable, not a PATH rewrite: the runner builds the child's PATH
@@ -66,7 +66,7 @@ type PreGrantFunc func(ctx context.Context, arm Arm, copyDir, artifactDir string
 // before cleanup so diagnostics can name it. Err is the executor failure
 // of this execution, if any: the failure belongs to the run's outcome and
 // the other executions still happen (R4-002). FaustBin is the validated
-// --faust-bin path the batch exposed to the agent (empty when the flag
+// --jai_faust-bin path the batch exposed to the agent (empty when the flag
 // was not given), so a result can state the tool it ran against (SPEC
 // §12.4). Identity is the commit sha of the single pristine commit the
 // disposable copy was given (empty when the flow does not need one): it is
@@ -93,7 +93,7 @@ type RunRecord struct {
 // within-session learning effects are not confounded, and every arm
 // receives the same budget (the caller passes one budget to the executor
 // it injects, never per-arm budgets). Each arm copies its own candidate
-// tree: the two candidates must be identical except for faust.yml and the
+// tree: the two candidates must be identical except for jai_faust.yml and the
 // AGENTS.md block, the exact contrast the comparison measures. RunAll
 // resolves Out to an absolute path before executing: the artifact
 // directories handed to the agent are always absolute, so nothing an
@@ -105,8 +105,8 @@ type Runner struct {
 	CandidateProse string
 	Out            string
 	Exec           Executor
-	// FaustBin is the faust binary the batch makes available to the
-	// agent under that exact name on its PATH (bench run --faust-bin).
+	// FaustBin is the jai_faust binary the batch makes available to the
+	// agent under that exact name on its PATH (bench run --jai_faust-bin).
 	// Empty means the flag was not given. It is validated at batch start
 	// (absolute, executable regular file) and never refreshed at run
 	// time: the binary the caller built is the one used.
@@ -161,9 +161,9 @@ func (r *Runner) RunAll(ctx context.Context) ([]RunRecord, error) {
 		}
 		r.gitBinPath = resolved
 	}
-	// Validate the faust binary once, here, before any execution: a bad
+	// Validate the jai_faust binary once, here, before any execution: a bad
 	// path fails the whole batch with the reason named, never a silent
-	// fallback to whatever faust happens to be on the machine.
+	// fallback to whatever jai_faust happens to be on the machine.
 	if r.FaustBin != "" {
 		resolved, err := validateFaustBin(r.FaustBin)
 		if err != nil {
@@ -246,7 +246,7 @@ func (r *Runner) runOne(ctx context.Context, arm Arm, candidate, label string) (
 	if !isEmpty {
 		return RunRecord{}, fmt.Errorf("artifact directory %s already has content; remove it before rerunning", artifactDir)
 	}
-	copyDir, err := os.MkdirTemp("", "faust-bench-repo-")
+	copyDir, err := os.MkdirTemp("", "jai_faust-bench-repo-")
 	if err != nil {
 		return RunRecord{}, fmt.Errorf("disposable copy dir: %w", err)
 	}
@@ -331,12 +331,12 @@ const preGrantFileName = "grants.yml"
 const preGrantTimeout = 2 * time.Minute
 
 // FaustPreGrant returns the PreGrantFunc the CLI wires for a flow that needs a
-// machine pre-grant. It runs the batch's own faust binary (`grant --all`) in the
+// machine pre-grant. It runs the batch's own jai_faust binary (`grant --all`) in the
 // copy under the agent's exact environment plus FAUST_GRANTS, so the grant and
 // the agent see one world and the grant is identical for both arms.
 //
 // Outcomes: exit 0 is a granted copy (written, or already present); exit 3 in a
-// copy that declares no faust.yml is "nothing to grant here" and is recorded,
+// copy that declares no jai_faust.yml is "nothing to grant here" and is recorded,
 // not failed (the prose arm has no manifest, and that asymmetry is the
 // contrast, not an unfair environment). Any other outcome in a copy that DOES
 // declare a manifest aborts the batch: a copy whose instrument cannot run must
@@ -347,7 +347,7 @@ func FaustPreGrant(flow Flow, budgetTokens, budgetWallMS int64, model, harness, 
 		rec := PreGrantRecord{
 			GrantsPath: grantsPath,
 			FaustBin:   faustBin,
-			Argv:       "faust grant --all",
+			Argv:       "jai_faust grant --all",
 			Exit:       -1,
 			Manifest:   manifestPresent(copyDir),
 		}
@@ -391,7 +391,7 @@ func tailText(s string, n int) string {
 	return "..." + s[len(s)-n:]
 }
 
-// manifestPresent reports whether the copy declares faust.yml at all, at the
+// manifestPresent reports whether the copy declares jai_faust.yml at all, at the
 // product's default location. It is recorded next to the grant so a reader can
 // tell "granted" from "there was nothing to grant here".
 func manifestPresent(copyDir string) bool {
@@ -399,8 +399,8 @@ func manifestPresent(copyDir string) bool {
 	return err == nil
 }
 
-// manifestFileName is faust.yml at the product's default location.
-const manifestFileName = "faust.yml"
+// manifestFileName is jai_faust.yml at the product's default location.
+const manifestFileName = "jai_faust.yml"
 
 // writePreGrant writes pregrant.json with the exact key set the bench's strict
 // decoder reads.
@@ -476,7 +476,7 @@ func writeRunFailure(artifactDir, msg string) error {
 
 // ── the identity commit of a disposable copy ─────────────────────────────
 //
-// faust's identity is (sha, tree_hash, diff_hash, dirty) (S17) and it is
+// jai_faust's identity is (sha, tree_hash, diff_hash, dirty) (S17) and it is
 // derived from a git commit. The disposable copy the agent works in never
 // carries the candidate's own .git (copyTree refuses it, so no history or
 // dirty state can be smuggled in), so a flow whose checks are decided by a
@@ -491,7 +491,7 @@ func writeRunFailure(artifactDir, msg string) error {
 // clock, no machine, no user enters the sha.
 const (
 	identityCommitName  = "faust-bench"
-	identityCommitEmail = "bench@faust.invalid"
+	identityCommitEmail = "bench@jai_faust.invalid"
 	identityCommitMsg   = "bench: pristine candidate tree"
 	identityCommitDate  = "2000-01-01T00:00:00 +0000"
 )
@@ -589,7 +589,7 @@ func initIdentityRepo(dir, gitBin string) (string, error) {
 
 // armOrder alternates per run index (SPEC §12.1): odd runs are
 // faust-first, even runs prose-first, so the pattern over the run
-// sequence is faust, prose, prose, faust, faust, prose, ...
+// sequence is jai_faust, prose, prose, jai_faust, jai_faust, prose, ...
 func armOrder(run int) []Arm {
 	if run%2 == 1 {
 		return []Arm{ArmFaust, ArmProse}
@@ -618,7 +618,7 @@ func ensureFreshDir(dir string) (bool, error) {
 // identical for both arms), and the budget the caller fixed for both arms.
 // Model and harness identity are passed through when set. faustBinDir, when non-empty, is
 // passed as BENCH_PATH_PREPEND: the directory the runner prepends to the
-// child's PATH so `faust` resolves to the batch's binary. The value is
+// child's PATH so `jai_faust` resolves to the batch's binary. The value is
 // the directory itself (callers pass a directory, never a file path),
 // child-facing only, and both arms get the identical value.
 func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, budgetWallMS int64, model, harness, faustBinDir string) []string {
@@ -664,12 +664,12 @@ func AgentEnv(flow Flow, arm Arm, copyDir, artifactDir string, budgetTokens, bud
 // AgentEnv's environment, output passed through, and returns exactly when
 // the process exits. Both arms receive the same budget because one
 // closure is shared, never one budget per arm. faustBin, when non-empty,
-// is the batch's faust binary path; its directory is derived once here —
+// is the batch's jai_faust binary path; its directory is derived once here —
 // the single place that knows the binary path — and that directory is
 // what BENCH_PATH_PREPEND carries and what gets prepended to the child's
 // PATH, identically for both arms: the contrast is the contract, never
 // the toolbox. grantsPath, when non-empty, is the machine grants file the
-// batch pre-granted into: it is passed as FAUST_GRANTS so the agent's faust
+// batch pre-granted into: it is passed as FAUST_GRANTS so the agent's jai_faust
 // commands read that file and nothing else, identically for both arms.
 func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, model, harness, faustBin, grantsPath string) Executor {
 	var binDir string
@@ -681,7 +681,7 @@ func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, mo
 		cmd.Dir = copyDir
 		env := AgentEnv(flow, arm, copyDir, artifactDir, budgetTokens, budgetWallMS, model, harness, binDir)
 		if grantsPath != "" {
-			// The batch pre-granted into this file; the agent's faust commands
+			// The batch pre-granted into this file; the agent's jai_faust commands
 			// must read it (and only it), identically for both arms.
 			env = append(env, envGrants+"="+grantsPath)
 		}
@@ -699,7 +699,7 @@ func AgentExecutor(flow Flow, agent string, budgetTokens, budgetWallMS int64, mo
 }
 
 // prependPath returns environ with dir prepended to PATH, ahead of every
-// other entry, so `faust` resolves to the batch's binary and never to
+// other entry, so `jai_faust` resolves to the batch's binary and never to
 // whatever the host PATH happens to hold. The PATH variable itself is
 // replaced in place (no duplicate), and the result is otherwise the
 // untouched environ.
@@ -723,28 +723,28 @@ func prependPath(environ []string, dir string) []string {
 	return out
 }
 
-// validateFaustBin checks the --faust-bin path at batch start: an
+// validateFaustBin checks the --jai_faust-bin path at batch start: an
 // absolute path to an executable regular file. Every rejection names the
 // reason; there is no fallback to the host PATH.
 func validateFaustBin(path string) (string, error) {
 	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("bench: --faust-bin %q is not an absolute path", path)
+		return "", fmt.Errorf("bench: --jai_faust-bin %q is not an absolute path", path)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("bench: --faust-bin %q not found", path)
+			return "", fmt.Errorf("bench: --jai_faust-bin %q not found", path)
 		}
-		return "", fmt.Errorf("bench: --faust-bin %q: %w", path, err)
+		return "", fmt.Errorf("bench: --jai_faust-bin %q: %w", path, err)
 	}
 	if info.IsDir() {
-		return "", fmt.Errorf("bench: --faust-bin %q is a directory, not an executable file", path)
+		return "", fmt.Errorf("bench: --jai_faust-bin %q is a directory, not an executable file", path)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("bench: --faust-bin %q is not a regular file", path)
+		return "", fmt.Errorf("bench: --jai_faust-bin %q is not a regular file", path)
 	}
 	if info.Mode().Perm()&0o111 == 0 {
-		return "", fmt.Errorf("bench: --faust-bin %q is not executable", path)
+		return "", fmt.Errorf("bench: --jai_faust-bin %q is not executable", path)
 	}
 	return path, nil
 }

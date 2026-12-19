@@ -30,7 +30,7 @@ func entries(t *testing.T, dir string) []string {
 
 func TestWriteSuccess(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "faust.yml")
+	target := filepath.Join(dir, "jai_faust.yml")
 	if err := Write(target, []byte("version: 1\n"), 0o644, nil); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -49,14 +49,14 @@ func TestWriteSuccess(t *testing.T) {
 		t.Fatalf("mode = %v, want 0644", fi.Mode().Perm())
 	}
 	// No lock file, no temp litter after a successful write.
-	if names := entries(t, dir); len(names) != 1 || names[0] != "faust.yml" {
-		t.Fatalf("dir entries = %v, want [faust.yml]", names)
+	if names := entries(t, dir); len(names) != 1 || names[0] != "jai_faust.yml" {
+		t.Fatalf("dir entries = %v, want [jai_faust.yml]", names)
 	}
 }
 
 func TestWriteOverwrite(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "faust.yml")
+	target := filepath.Join(dir, "jai_faust.yml")
 	if err := os.WriteFile(target, []byte("old\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestWriteOverwrite(t *testing.T) {
 // byte-identical and no temp file may be left behind.
 func TestWriteValidateStepFailureInjection(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "faust.yml")
+	target := filepath.Join(dir, "jai_faust.yml")
 	original := "version: 1\nname: original\n"
 	if err := os.WriteFile(target, []byte(original), 0o644); err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestWriteValidateStepFailureInjection(t *testing.T) {
 		if filepath.Dir(path) != dir {
 			return errors.New("temp file not staged in the target directory")
 		}
-		if !strings.HasPrefix(filepath.Base(path), ".faust.yml.tmp") {
+		if !strings.HasPrefix(filepath.Base(path), ".jai_faust.yml.tmp") {
 			return errors.New("temp file not named after the target")
 		}
 		return errors.New("injected validation failure")
@@ -104,7 +104,7 @@ func TestWriteValidateStepFailureInjection(t *testing.T) {
 	if string(got) != original {
 		t.Fatalf("original changed: %q, want %q", got, original)
 	}
-	if names := entries(t, dir); len(names) != 1 || names[0] != "faust.yml" {
+	if names := entries(t, dir); len(names) != 1 || names[0] != "jai_faust.yml" {
 		t.Fatalf("litter left behind: %v", names)
 	}
 }
@@ -114,7 +114,7 @@ func TestWriteValidateStepFailureInjection(t *testing.T) {
 // must be cleaned up and the directory tree untouched.
 func TestWriteRenameStepFailureInjection(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "faust.yml")
+	target := filepath.Join(dir, "jai_faust.yml")
 	if err := os.Mkdir(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestWriteRenameStepFailureInjection(t *testing.T) {
 	if string(inner) != "keep me\n" {
 		t.Fatalf("inner content changed: %q", inner)
 	}
-	if names := entries(t, dir); len(names) != 1 || names[0] != "faust.yml" {
+	if names := entries(t, dir); len(names) != 1 || names[0] != "jai_faust.yml" {
 		t.Fatalf("litter left behind: %v", names)
 	}
 }
@@ -149,7 +149,7 @@ func TestWriteUnwritableDirInjection(t *testing.T) {
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(repo, "faust.yml")
+	target := filepath.Join(repo, "jai_faust.yml")
 	original := "version: 1\nname: original\n"
 	if err := os.WriteFile(target, []byte(original), 0o644); err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestWriteUnwritableDirInjection(t *testing.T) {
 	if string(got) != original {
 		t.Fatalf("original changed: %q", got)
 	}
-	if names := entries(t, repo); len(names) != 1 || names[0] != "faust.yml" {
+	if names := entries(t, repo); len(names) != 1 || names[0] != "jai_faust.yml" {
 		t.Fatalf("litter left behind: %v", names)
 	}
 }
@@ -176,7 +176,7 @@ func TestWriteUnwritableDirInjection(t *testing.T) {
 // never validate a copy of the original after mutating it).
 func TestWriteValidateReceivesStagedBytes(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "faust.yml")
+	target := filepath.Join(dir, "jai_faust.yml")
 	if err := os.WriteFile(target, []byte("original\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

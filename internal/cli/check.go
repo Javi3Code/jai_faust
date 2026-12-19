@@ -14,7 +14,7 @@ package cli
 // Shape of one run (S27.1):
 //   - no base for this identity: measure the declared set, record it as the
 //     base, exit 3 and name both honest continuations — after editing files,
-//     `faust check`; on the unchanged tree, `faust check --remeasure` — so the
+//     `jai_faust check`; on the unchanged tree, `jai_faust check --remeasure` — so the
 //     short path is one invocation (S14) and the base is measured against the
 //     tree the agent was handed, dirty or clean (S17); a plain re-run on the
 //     unchanged tree lands on the replay (honest, S25.2, but a wasted call),
@@ -43,8 +43,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Javi3Code/faust/internal/baseline"
-	"github.com/Javi3Code/faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/internal/baseline"
+	"github.com/Javi3Code/jai_faust/internal/schema"
 )
 
 // data.base values (S27.1): which of the three things this run did with the
@@ -123,7 +123,7 @@ type checkData struct {
 	ContractGeneration string `json:"contract_generation"`
 }
 
-// ── faust check ───────────────────────────────────────────────────────────
+// ── jai_faust check ───────────────────────────────────────────────────────────
 
 func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
 	if len(positional) > 1 {
@@ -173,7 +173,7 @@ func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []strin
 		// Nothing is declared, so there is nothing to measure and nothing to
 		// attribute: check says so and writes no record. It is not a green
 		// either — the warning is the whole answer.
-		ctx.warnings = append(ctx.warnings, "faust.yml declares no checks (verification.checks[] and commands.* are empty)")
+		ctx.warnings = append(ctx.warnings, "jai_faust.yml declares no checks (verification.checks[] and commands.* are empty)")
 		return writeCheckResult(f, data, ctx.warnings, 0, "", stdout)
 	}
 
@@ -220,11 +220,11 @@ func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []strin
 		}
 		data.Base = checkBaseRecordedNow
 		data.Checks = checkRowsRegistered(ctx.all, ctx.checks, records, ctx.only, samplesOf(ctx.store, ctx.identity, ctx.all))
-		msg := fmt.Sprintf("no baseline recorded for this identity (%s); registered it now with %d check(s). Re-run `faust check` after editing files to measure and attribute against it, or `faust check --remeasure` on the unchanged tree for a verdict against this base",
+		msg := fmt.Sprintf("no baseline recorded for this identity (%s); registered it now with %d check(s). Re-run `jai_faust check` after editing files to measure and attribute against it, or `jai_faust check --remeasure` on the unchanged tree for a verdict against this base",
 			ctx.identity.Short(), len(records))
 		code := 3
 		if partial := len(ctx.checks) != len(ctx.all); partial {
-			msg = fmt.Sprintf("no baseline recorded for this identity (%s); registered the %d check(s) `--only %s` selected. A partial record is never used as a base (S25.5): re-run `faust check` without --only to record all %d declared check(s), then `faust check` after editing files, or `faust check --remeasure` on the unchanged tree for a verdict against that base",
+			msg = fmt.Sprintf("no baseline recorded for this identity (%s); registered the %d check(s) `--only %s` selected. A partial record is never used as a base (S25.5): re-run `jai_faust check` without --only to record all %d declared check(s), then `jai_faust check` after editing files, or `jai_faust check --remeasure` on the unchanged tree for a verdict against that base",
 				ctx.identity.Short(), len(records), ctx.only, len(ctx.all))
 		}
 		if holes := unmeasuredRecords(records); holes > 0 {
@@ -232,7 +232,7 @@ func runCheck(f flags, prog string, stdout, stderr io.Writer, positional []strin
 			// this identity attributable, so the exit is 4 and the message says
 			// why instead of inviting another registration.
 			code = 4
-			msg = fmt.Sprintf("%d of %d declared check(s) could not be measured, so this identity has no base for them; fix the cause and run `faust check --remeasure`",
+			msg = fmt.Sprintf("%d of %d declared check(s) could not be measured, so this identity has no base for them; fix the cause and run `jai_faust check --remeasure`",
 				holes, len(ctx.all))
 		}
 		return writeCheckResult(f, data, ctx.warnings, code, msg, stdout)
@@ -300,7 +300,7 @@ func classifyCheck(f flags, ctx *attributionCtx, data checkData, base *baseline.
 	}
 	if replayed {
 		code = 4
-		msg = fmt.Sprintf("nothing was measured now: this is the run recorded for %s. Run `faust check --remeasure` to measure it again",
+		msg = fmt.Sprintf("nothing was measured now: this is the run recorded for %s. Run `jai_faust check --remeasure` to measure it again",
 			ctx.identity.Short())
 	}
 	return writeCheckResult(f, data, ctx.warnings, code, msg, stdout)
@@ -489,19 +489,19 @@ func checkNext(code int, base string) []NextEntry {
 	case base == checkBaseReplayed:
 		return []NextEntry{{
 			By:          "agent",
-			Command:     strPtr("faust check --remeasure"),
+			Command:     strPtr("jai_faust check --remeasure"),
 			Description: "nothing was measured now: --remeasure measures the declared checks against the recorded base instead of replaying the record",
 		}}
 	case code == 3:
 		return []NextEntry{{
 			By:          "agent",
-			Command:     strPtr("faust check"),
-			Description: "a base is now recorded for this identity: after editing files, run `faust check` to measure and attribute in one invocation; on the unchanged tree, run `faust check --remeasure` for a verdict against this base",
+			Command:     strPtr("jai_faust check"),
+			Description: "a base is now recorded for this identity: after editing files, run `jai_faust check` to measure and attribute in one invocation; on the unchanged tree, run `jai_faust check --remeasure` for a verdict against this base",
 		}}
 	case code == 4:
 		return []NextEntry{{
 			By:          "agent",
-			Command:     strPtr("faust check --json"),
+			Command:     strPtr("jai_faust check --json"),
 			Description: "re-run check after the next edit to see whether the failure moved",
 		}}
 	}

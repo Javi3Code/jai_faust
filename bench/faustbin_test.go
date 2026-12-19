@@ -14,7 +14,7 @@ import (
 func fakeFaustBin(t *testing.T, dir, name string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	script := "#!/bin/sh\necho \"fake-faust invoked as $0\"\n"
+	script := "#!/bin/sh\necho \"fake-jai_faust invoked as $0\"\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -24,10 +24,10 @@ func fakeFaustBin(t *testing.T, dir, name string) string {
 // TestValidateFaustBin pins the batch-start validation: an absolute
 // executable regular file passes; a missing path, a directory, a
 // non-executable file and a relative path each fail with an error naming
-// the reason (no silent fallback to whatever faust is on the machine).
+// the reason (no silent fallback to whatever jai_faust is on the machine).
 func TestValidateFaustBin(t *testing.T) {
 	dir := t.TempDir()
-	good := fakeFaustBin(t, dir, "faust")
+	good := fakeFaustBin(t, dir, "jai_faust")
 	notExec := filepath.Join(dir, "plain.sh")
 	if err := os.WriteFile(notExec, []byte("#!/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func TestValidateFaustBin(t *testing.T) {
 		{name: "missing file", path: filepath.Join(dir, "nope"), wantErr: "not found"},
 		{name: "directory", path: dir, wantErr: "not an executable"},
 		{name: "non-executable file", path: notExec, wantErr: "not executable"},
-		{name: "relative path", path: "faust", wantErr: "absolute"},
+		{name: "relative path", path: "jai_faust", wantErr: "absolute"},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -64,7 +64,7 @@ func TestValidateFaustBin(t *testing.T) {
 	}
 }
 
-// TestRunnerFaustBinRejectsBadPathBeforeAnyRun: a bad --faust-bin fails
+// TestRunnerFaustBinRejectsBadPathBeforeAnyRun: a bad --jai_faust-bin fails
 // the batch before any execution starts, with the reason named.
 func TestRunnerFaustBinRejectsBadPathBeforeAnyRun(t *testing.T) {
 	flow, err := LoadFlow("flows/cold-build-test.json")
@@ -80,10 +80,10 @@ func TestRunnerFaustBinRejectsBadPathBeforeAnyRun(t *testing.T) {
 		}}
 	_, err = r.RunAll(context.Background())
 	if err == nil {
-		t.Fatal("RunAll with a missing faust binary succeeded, want a batch-abort error")
+		t.Fatal("RunAll with a missing jai_faust binary succeeded, want a batch-abort error")
 	}
 	if ran {
-		t.Error("an execution ran despite the invalid faust binary")
+		t.Error("an execution ran despite the invalid jai_faust binary")
 	}
 	if !strings.Contains(err.Error(), "not found") {
 		t.Errorf("error %q does not name the missing binary", err)
@@ -91,8 +91,8 @@ func TestRunnerFaustBinRejectsBadPathBeforeAnyRun(t *testing.T) {
 }
 
 // TestRunnerFaustBinPutsFaustOnChildPath is the load-bearing test: with
-// FaustBin set, a child of EITHER arm resolves `faust` to that exact
-// binary (by name, on PATH), the host PATH does not need a faust at all,
+// FaustBin set, a child of EITHER arm resolves `jai_faust` to that exact
+// binary (by name, on PATH), the host PATH does not need a jai_faust at all,
 // and the disposable copy is unchanged — no binary copied into it.
 func TestRunnerFaustBinPutsFaustOnChildPath(t *testing.T) {
 	flow, err := LoadFlow("flows/cold-build-test.json")
@@ -100,14 +100,14 @@ func TestRunnerFaustBinPutsFaustOnChildPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
-	faustBin := fakeFaustBin(t, binDir, "faust")
-	// The host PATH must not contain a faust: the child's resolution can
+	faustBin := fakeFaustBin(t, binDir, "jai_faust")
+	// The host PATH must not contain a jai_faust: the child's resolution can
 	// then only come from the runner's prepended directory.
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+"/usr/bin:/bin")
 
 	agent := `#!/bin/sh
-resolved=$(command -v faust) || { echo "faust not on PATH" >&2; exit 9; }
-out=$(faust --probe)
+resolved=$(command -v jai_faust) || { echo "jai_faust not on PATH" >&2; exit 9; }
+out=$(jai_faust --probe)
 printf 'arm=%s resolved=%s out=%s\n' "$BENCH_ARM" "$resolved" "$out" > "$BENCH_ARTIFACTS/saw.txt"
 `
 	agentPath := filepath.Join(t.TempDir(), "agent.sh")
@@ -129,15 +129,15 @@ printf 'arm=%s resolved=%s out=%s\n' "$BENCH_ARM" "$resolved" "$out" > "$BENCH_A
 		// Same resolved path in both arms, and it is the binary the
 		// caller named (the fake script echoes its own $0).
 		if !strings.Contains(string(saw), "resolved="+faustBin) {
-			t.Errorf("%s arm resolved faust to something else: %q", arm, saw)
+			t.Errorf("%s arm resolved jai_faust to something else: %q", arm, saw)
 		}
-		if !strings.Contains(string(saw), "out=fake-faust invoked as "+faustBin) {
+		if !strings.Contains(string(saw), "out=fake-jai_faust invoked as "+faustBin) {
 			t.Errorf("%s arm did not run the named binary: %q", arm, saw)
 		}
 	}
 	// The disposable tree is unchanged: no binary copied into the arm
 	// copy. The copies are gone after the run, so the check is that the
-	// agent saw no faust inside its own cwd.
+	// agent saw no jai_faust inside its own cwd.
 	for _, arm := range []Arm{ArmFaust, ArmProse} {
 		dir := filepath.Join(out, flow.Flow, string(arm), "01")
 		saw, err := os.ReadFile(filepath.Join(dir, "saw.txt"))
@@ -159,7 +159,7 @@ func TestRunnerFaustBinRecordedInRunRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
-	faustBin := fakeFaustBin(t, binDir, "faust")
+	faustBin := fakeFaustBin(t, binDir, "jai_faust")
 	order, exec := recordingExec(t)
 	r := &Runner{Flow: flow, Runs: 1, CandidateFaust: fixtureRepo(t), CandidateProse: fixtureRepo(t),
 		Out: t.TempDir(), FaustBin: faustBin, Exec: exec}
@@ -175,13 +175,13 @@ func TestRunnerFaustBinRecordedInRunRecord(t *testing.T) {
 			t.Errorf("record for %s arm: FaustBin = %q, want %q", rec.Arm, rec.FaustBin, faustBin)
 		}
 	}
-	if got := strings.Join(*order, ","); got != "faust,prose" {
+	if got := strings.Join(*order, ","); got != "jai_faust,prose" {
 		t.Errorf("arms saw = %q", got)
 	}
 }
 
 // TestAgentEnvFaustBinDirPrependsPath: the env contract carries the
-// PATH prepend; both arms get the identical value, and an empty faust
+// PATH prepend; both arms get the identical value, and an empty jai_faust
 // bin dir adds nothing (the host PATH passes through untouched).
 func TestAgentEnvFaustBinDirPrependsPath(t *testing.T) {
 	flow, err := LoadFlow("flows/cold-build-test.json")
@@ -197,21 +197,21 @@ func TestAgentEnvFaustBinDirPrependsPath(t *testing.T) {
 		}
 		return "", false
 	}
-	with := AgentEnv(flow, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", "/opt/faust/bin")
+	with := AgentEnv(flow, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", "/opt/jai_faust/bin")
 	got, ok := find(with, "BENCH_PATH_PREPEND")
-	if !ok || got != "/opt/faust/bin" {
-		t.Errorf("BENCH_PATH_PREPEND = %q (%v), want /opt/faust/bin", got, ok)
+	if !ok || got != "/opt/jai_faust/bin" {
+		t.Errorf("BENCH_PATH_PREPEND = %q (%v), want /opt/jai_faust/bin", got, ok)
 	}
 	// The prepend is a separate variable: the runner builds the child's
 	// PATH from it, so the env contract itself stays arm-identical.
-	prose := AgentEnv(flow, ArmProse, "/tmp/repo", "/tmp/art", 0, 0, "", "", "/opt/faust/bin")
+	prose := AgentEnv(flow, ArmProse, "/tmp/repo", "/tmp/art", 0, 0, "", "", "/opt/jai_faust/bin")
 	gotP, okP := find(prose, "BENCH_PATH_PREPEND")
 	if !okP || gotP != got {
 		t.Errorf("BENCH_PATH_PREPEND differs between arms: %q vs %q", got, gotP)
 	}
 	without := AgentEnv(flow, ArmFaust, "/tmp/repo", "/tmp/art", 0, 0, "", "", "")
 	if _, ok := find(without, "BENCH_PATH_PREPEND"); ok {
-		t.Error("empty faust bin dir must not pass BENCH_PATH_PREPEND")
+		t.Error("empty jai_faust bin dir must not pass BENCH_PATH_PREPEND")
 	}
 }
 
@@ -219,7 +219,7 @@ func TestAgentEnvFaustBinDirPrependsPath(t *testing.T) {
 // contract of BENCH_PATH_PREPEND (R2-001): the variable carries the
 // DIRECTORY the runner prepends to the child's PATH — an existing
 // directory that contains the configured binary — never the binary's
-// file path, and the child resolves `faust` to the configured binary.
+// file path, and the child resolves `jai_faust` to the configured binary.
 // If the name and the value ever disagree again, this fails.
 func TestAgentExecutorPathPrependCarriesDirectory(t *testing.T) {
 	flow, err := LoadFlow("flows/cold-build-test.json")
@@ -227,10 +227,10 @@ func TestAgentExecutorPathPrependCarriesDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
-	faustBin := fakeFaustBin(t, binDir, "faust")
+	faustBin := fakeFaustBin(t, binDir, "jai_faust")
 	t.Setenv("PATH", "/usr/bin:/bin")
 	agent := `#!/bin/sh
-resolved=$(command -v faust) || exit 9
+resolved=$(command -v jai_faust) || exit 9
 printf 'prepend=%s\nresolved=%s\n' "$BENCH_PATH_PREPEND" "$resolved" > "$BENCH_ARTIFACTS/saw.txt"
 `
 	agentPath := filepath.Join(t.TempDir(), "agent.sh")
@@ -267,7 +267,7 @@ printf 'prepend=%s\nresolved=%s\n' "$BENCH_PATH_PREPEND" "$resolved" > "$BENCH_A
 			t.Errorf("%s arm: BENCH_PATH_PREPEND = %q does not contain the configured binary %q (joined: %q)", arm, prepend, faustBin, got)
 		}
 		if resolved != faustBin {
-			t.Errorf("%s arm resolved faust to %q, want %q", arm, resolved, faustBin)
+			t.Errorf("%s arm resolved jai_faust to %q, want %q", arm, resolved, faustBin)
 		}
 	}
 }
@@ -281,10 +281,10 @@ func TestAgentExecutorHonoursPathPrepend(t *testing.T) {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
-	faustBin := fakeFaustBin(t, binDir, "faust")
+	faustBin := fakeFaustBin(t, binDir, "jai_faust")
 	t.Setenv("PATH", "/usr/bin:/bin")
 	agent := `#!/bin/sh
-resolved=$(command -v faust) || exit 9
+resolved=$(command -v jai_faust) || exit 9
 printf '%s' "$resolved" > "$BENCH_ARTIFACTS/saw.txt"
 `
 	agentPath := filepath.Join(t.TempDir(), "agent.sh")
@@ -302,22 +302,22 @@ printf '%s' "$resolved" > "$BENCH_ARTIFACTS/saw.txt"
 			t.Fatalf("%s arm: %v", arm, err)
 		}
 		if string(saw) != faustBin {
-			t.Errorf("%s arm resolved faust to %q, want %q", arm, saw, faustBin)
+			t.Errorf("%s arm resolved jai_faust to %q, want %q", arm, saw, faustBin)
 		}
 	}
 }
 
 // TestCLIRunFaustBinFlag exercises the flag end to end through the CLI:
-// the run succeeds, the child sees faust, and the resolved path is logged
+// the run succeeds, the child sees jai_faust, and the resolved path is logged
 // once per batch.
 func TestCLIRunFaustBinFlag(t *testing.T) {
 	binDir := t.TempDir()
-	faustBin := fakeFaustBin(t, binDir, "faust")
+	faustBin := fakeFaustBin(t, binDir, "jai_faust")
 	t.Setenv("PATH", "/usr/bin:/bin")
 	agent := `#!/bin/sh
 d="$BENCH_ARTIFACTS"
 mkdir -p "$d"
-resolved=$(command -v faust) || { echo "faust not on PATH" >&2; exit 9; }
+resolved=$(command -v jai_faust) || { echo "jai_faust not on PATH" >&2; exit 9; }
 runlabel=$(basename "$d")
 cat > "$d/run.json" <<EOF
 {"flow":"$BENCH_FLOW","arm":"$BENCH_ARM","run":"$runlabel","agent":"fake","model":"m","harness":"h","budget_tokens":0,"tokens":10,"wall_clock_ms":1,"exit_code":0,"faust_bin":"$resolved"}
@@ -335,8 +335,8 @@ printf '{"cmd":"%s","exit":0}\n' "$BENCH_BUILD_CMD" > "$d/commands.jsonl"
 		"--flow", "cold-build-test",
 		"--runs", "1",
 		"--agent", "sh "+agentPath,
-		"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
-		"--faust-bin", faustBin,
+		"--candidate-jai_faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
+		"--jai_faust-bin", faustBin,
 		"--out", out,
 	)
 	if code != 0 {
@@ -352,18 +352,18 @@ printf '{"cmd":"%s","exit":0}\n' "$BENCH_BUILD_CMD" > "$d/commands.jsonl"
 		}
 	}
 	if headers != 1 {
-		t.Errorf("resolved faust binary logged %d times as batch header, want once: %q", headers, stdout)
+		t.Errorf("resolved jai_faust binary logged %d times as batch header, want once: %q", headers, stdout)
 	}
 	// The recorded tool path appears in the batch/run metadata: every
 	// per-run line names it too.
-	for _, arm := range []string{"faust", "prose"} {
+	for _, arm := range []string{"jai_faust", "prose"} {
 		if !strings.Contains(stdout, "arm="+arm+" dir=") || !strings.Contains(stdout, "faust_bin="+faustBin) {
 			t.Errorf("stdout %q does not record the tool path for the %s arm", stdout, arm)
 		}
 	}
 }
 
-// TestCLIRunFaustBinBadPathIsUsage: a bad --faust-bin fails the batch
+// TestCLIRunFaustBinBadPathIsUsage: a bad --jai_faust-bin fails the batch
 // before any run, exit 1, with the reason named.
 func TestCLIRunFaustBinBadPathIsUsage(t *testing.T) {
 	cases := []struct {
@@ -377,8 +377,8 @@ func TestCLIRunFaustBinBadPathIsUsage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, stderr, code := runCLI(t, "run",
 				"--flow", "cold-build-test", "--runs", "1", "--agent", "true",
-				"--candidate-faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
-				"--faust-bin", tc.path, "--out", t.TempDir(),
+				"--candidate-jai_faust", fixtureRepo(t), "--candidate-prose", fixtureRepo(t),
+				"--jai_faust-bin", tc.path, "--out", t.TempDir(),
 			)
 			if code != 4 {
 				t.Fatalf("exit = %d, want 4 (batch aborted before any run)", code)

@@ -2,8 +2,8 @@ package cli
 
 // Unit tests for the `check` remediation hints (checkNext), the faust-check-next
 // unit: the registration hint (exit 3) must name BOTH honest continuations —
-// after editing files, `faust check`; on the unchanged tree,
-// `faust check --remeasure` — instead of inviting a plain re-run that lands on
+// after editing files, `jai_faust check`; on the unchanged tree,
+// `jai_faust check --remeasure` — instead of inviting a plain re-run that lands on
 // the replay (exit 4, S25.2: a replay is not a green).
 //
 // The replay and failure hints are pinned unchanged beside them: only the
@@ -27,16 +27,16 @@ func TestCheckNextRegistrationNamesBothContinuations(t *testing.T) {
 	if entry.By != "agent" {
 		t.Fatalf("registration next entry by = %q, want agent", entry.By)
 	}
-	if entry.Command == nil || *entry.Command != "faust check" {
-		t.Fatalf("registration next command = %v, want `faust check`", entry.Command)
+	if entry.Command == nil || *entry.Command != "jai_faust check" {
+		t.Fatalf("registration next command = %v, want `jai_faust check`", entry.Command)
 	}
 	desc := entry.Description
 	for _, want := range []string{
 		"a base is now recorded for this identity",
 		"after editing files",
-		"`faust check`",
+		"`jai_faust check`",
 		"unchanged tree",
-		"`faust check --remeasure`",
+		"`jai_faust check --remeasure`",
 		"verdict",
 	} {
 		if !strings.Contains(desc, want) {
@@ -59,8 +59,8 @@ func TestCheckNextReplayHintUnchanged(t *testing.T) {
 	if entry.By != "agent" {
 		t.Fatalf("replay next entry by = %q, want agent", entry.By)
 	}
-	if entry.Command == nil || *entry.Command != "faust check --remeasure" {
-		t.Fatalf("replay next command = %v, want `faust check --remeasure`", entry.Command)
+	if entry.Command == nil || *entry.Command != "jai_faust check --remeasure" {
+		t.Fatalf("replay next command = %v, want `jai_faust check --remeasure`", entry.Command)
 	}
 	const want = "nothing was measured now: --remeasure measures the declared checks against the recorded base instead of replaying the record"
 	if entry.Description != want {
@@ -76,8 +76,8 @@ func TestCheckNextFailureHintUnchanged(t *testing.T) {
 		t.Fatalf("failure next = %v, want exactly one entry", next)
 	}
 	entry := next[0]
-	if entry.Command == nil || *entry.Command != "faust check --json" {
-		t.Fatalf("failure next command = %v, want `faust check --json`", entry.Command)
+	if entry.Command == nil || *entry.Command != "jai_faust check --json" {
+		t.Fatalf("failure next command = %v, want `jai_faust check --json`", entry.Command)
 	}
 	const want = "re-run check after the next edit to see whether the failure moved"
 	if entry.Description != want {

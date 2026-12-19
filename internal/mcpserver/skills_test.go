@@ -1,6 +1,6 @@
 package mcpserver
 
-// Skills-extension tests (odd/tasks/faust-mcp-skills.md, S1-S3): `faust mcp
+// Skills-extension tests (odd/tasks/faust-mcp-skills.md, S1-S3): `jai_faust mcp
 // --serve` declares the MCP Skills extension `io.modelcontextprotocol/skills`
 // when at least one skills capability is granted, and serves `skills/list`
 // (granted only: uri, name, size, sha256 = the capability's content digest)
@@ -20,9 +20,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/suite"
 )
 
 // skillsManifest declares three skills: one granted, one expired and one

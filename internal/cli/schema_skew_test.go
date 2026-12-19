@@ -5,7 +5,7 @@ package cli
 // names that cause distinctly from a wrong manifest — an additive hint (JSON
 // `error.hint`, text `hint:` line) saying the manifest may declare fields this
 // binary does not know and that this binary may be older than the manifest,
-// pointing at `faust schema --json`. The exit code stays 2, the violation
+// pointing at `jai_faust schema --json`. The exit code stays 2, the violation
 // codes stay as they are, genuine YAML syntax/type errors keep their current
 // behaviour, and a valid manifest is untouched.
 
@@ -59,8 +59,8 @@ func TestValidateUnknownFieldNamesSchemaSkew(t *testing.T) {
 		}
 	}
 	hint, _ := errObj["hint"].(string)
-	if !strings.Contains(hint, "faust schema --json") {
-		t.Fatalf("error.hint must name `faust schema --json` as the check, got %q", hint)
+	if !strings.Contains(hint, "jai_faust schema --json") {
+		t.Fatalf("error.hint must name `jai_faust schema --json` as the check, got %q", hint)
 	}
 	if !strings.Contains(hint, "older than the manifest") {
 		t.Fatalf("error.hint must name the skew cause (this binary may be older "+
@@ -68,15 +68,15 @@ func TestValidateUnknownFieldNamesSchemaSkew(t *testing.T) {
 	}
 
 	// Text mode: the same hint, the violations unchanged, and the pinned
-	// prefix of the invalid-manifest text (cmd/faust/main_test.go) intact.
+	// prefix of the invalid-manifest text (cmd/jai_faust/main_test.go) intact.
 	code, text := runCLI(t, "validate")
 	if code != 2 {
 		t.Fatalf("text exit = %d, want 2 (stdout: %q)", code, text)
 	}
-	if !strings.HasPrefix(text, "faust.yml: INVALID\nunknown_field: ") {
+	if !strings.HasPrefix(text, "jai_faust.yml: INVALID\nunknown_field: ") {
 		t.Fatalf("text output lost its pinned prefix: %q", text)
 	}
-	if !strings.Contains(text, "hint:") || !strings.Contains(text, "faust schema --json") {
+	if !strings.Contains(text, "hint:") || !strings.Contains(text, "jai_faust schema --json") {
 		t.Fatalf("text output must carry the schema-skew hint, got %q", text)
 	}
 }

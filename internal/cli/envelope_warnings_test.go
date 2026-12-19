@@ -1,6 +1,6 @@
 package cli
 
-// Envelope conformance tests (faust master skill, invariant 1): with --json,
+// Envelope conformance tests (jai_faust master skill, invariant 1): with --json,
 // stdout is exactly one faust/v1 JSON document and the envelope shape never
 // varies — `warnings` is always a JSON array, never null and never absent, on
 // every command family and on both success and failure paths. The guard
@@ -40,14 +40,14 @@ func hermeticCLI(t *testing.T) string {
 }
 
 // envelopeFixtureRepo writes a hermetic repo (with .git so path checks pass)
-// carrying the given faust.yml and returns the repo directory.
+// carrying the given jai_faust.yml and returns the repo directory.
 func envelopeFixtureRepo(t *testing.T, manifestYAML string) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "faust.yml"), []byte(manifestYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "jai_faust.yml"), []byte(manifestYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -57,7 +57,7 @@ func envelopeFixtureRepo(t *testing.T, manifestYAML string) string {
 func runCLI(t *testing.T, args ...string) (int, string) {
 	t.Helper()
 	var stdout, stderr strings.Builder
-	code := Main(args, "faust", &stdout, &stderr, "test")
+	code := Main(args, "jai_faust", &stdout, &stderr, "test")
 	return code, stdout.String()
 }
 
@@ -113,12 +113,12 @@ func TestEnvelopeWarningsReadCommands(t *testing.T) {
 	}{
 		{"validate ok", []string{"validate", "--json", repo}, 0},
 		{"validate invalid config", []string{"validate", "--json", invalidRepo}, 2},
-		{"ls ok", []string{"ls", "--json", "--manifest", filepath.Join(repo, "faust.yml")}, 0},
+		{"ls ok", []string{"ls", "--json", "--manifest", filepath.Join(repo, "jai_faust.yml")}, 0},
 		{"show ok", []string{"show", "--json", repo}, 0},
 		{"schema", []string{"schema", "--json"}, 0},
 		{"scan ok", []string{"scan", "--json", "--root", repo, "--index", indexPath}, 0},
 		{"scan root not found", []string{"scan", "--json", "--root", missingRoot, "--index", indexPath}, 3},
-		{"suite plan", []string{"suite", "plan", "--json", "--manifest", filepath.Join(repo, "faust.yml")}, 0},
+		{"suite plan", []string{"suite", "plan", "--json", "--manifest", filepath.Join(repo, "jai_faust.yml")}, 0},
 		{"mcp --list", []string{"mcp", "--list", "--json", repo}, 0},
 	}
 	for _, tc := range cases {
@@ -145,7 +145,7 @@ func TestEnvelopeWarningsSuiteCheckGrantsModeFailure(t *testing.T) {
 	seedGrantsFile(t, grantsPath, "version: 1\ngrants: {}\n", 0o644) // wrong mode
 
 	code, stdout := runCLI(t, "suite", "check", "--json", "--require-grants",
-		"--manifest", filepath.Join(repo, "faust.yml"))
+		"--manifest", filepath.Join(repo, "jai_faust.yml"))
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2 (SPEC §5.1: wrong mode is config_invalid)\nstdout:\n%s", code, stdout)
 	}
@@ -223,7 +223,7 @@ func TestEnvelopeWarningsMcpNotGranted(t *testing.T) {
 // TestMcpNotGrantedRefusalNextCarriesNoCommand pins S28.1 for the JSON branch
 // of grantNotGrantedError (reachable by direct call; dead through the CLI):
 // next[] asks the human with by:"user", command:null and the capability named
-// in description — never a runnable grant command, never `faust grant --all`.
+// in description — never a runnable grant command, never `jai_faust grant --all`.
 func TestMcpNotGrantedRefusalNextCarriesNoCommand(t *testing.T) {
 	hermeticCLI(t)
 	var stdout strings.Builder
@@ -233,9 +233,9 @@ func TestMcpNotGrantedRefusalNextCarriesNoCommand(t *testing.T) {
 	}
 	out := stdout.String()
 	if grantAllRe.MatchString(out) {
-		t.Fatalf("refusal names `faust grant --all`: %s", out)
+		t.Fatalf("refusal names `jai_faust grant --all`: %s", out)
 	}
-	if strings.Contains(out, "faust grant --allow") {
+	if strings.Contains(out, "jai_faust grant --allow") {
 		t.Fatalf("refusal JSON carries a runnable grant command: %s", out)
 	}
 	var doc struct {
@@ -269,8 +269,8 @@ func TestEnvelopeWarningsMcpServeGrantsModeFailure(t *testing.T) {
 	seedGrantsFile(t, grantsPath, "version: 1\ngrants: {}\n", 0o644) // wrong mode
 
 	var stdout strings.Builder
-	f := flags{JSON: true, McpServe: true, Manifest: filepath.Join(repo, "faust.yml")}
-	code := runMcpServe(f, "faust", &stdout, &strings.Builder{}, []string{"mcp", repo})
+	f := flags{JSON: true, McpServe: true, Manifest: filepath.Join(repo, "jai_faust.yml")}
+	code := runMcpServe(f, "jai_faust", &stdout, &strings.Builder{}, []string{"mcp", repo})
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2\nstdout:\n%s", code, stdout.String())
 	}

@@ -1,6 +1,6 @@
 package cli
 
-// Structural pins for `faust detect` (S7.1-S7.3, Risk item 6: no silent
+// Structural pins for `jai_faust detect` (S7.1-S7.3, Risk item 6: no silent
 // authority regression):
 //
 //   - the grep-level check: internal/cli/detect.go imports no writer package
@@ -42,8 +42,8 @@ func TestDetectSourceHasNoWritePath(t *testing.T) {
 		"path/filepath": true,
 		"sort":          true,
 		"strings":       true,
-		"github.com/Javi3Code/faust/internal/manifest": true,
-		"github.com/Javi3Code/faust/internal/validate": true,
+		"github.com/Javi3Code/jai_faust/internal/manifest": true,
+		"github.com/Javi3Code/jai_faust/internal/validate": true,
 	}
 	open := strings.Index(text, "import (")
 	if open < 0 {
@@ -87,7 +87,7 @@ func TestDetectIsInTheContractTree(t *testing.T) {
 	}
 }
 
-// TestDetectSchemaRowIsReadAndDraftOnly: `faust schema --json` serves the
+// TestDetectSchemaRowIsReadAndDraftOnly: `jai_faust schema --json` serves the
 // detect row as a read command whose only flag is `--json` (mandatory) and
 // which says what it is: inferred candidates, a draft, never authority.
 func TestDetectSchemaRowIsReadAndDraftOnly(t *testing.T) {

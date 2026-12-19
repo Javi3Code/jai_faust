@@ -26,8 +26,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Javi3Code/faust/internal/atomicfs"
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 // ── state layout ──────────────────────────────────────────────────────────
@@ -80,7 +80,7 @@ func LogPath(stateDir, key, stream string) string {
 
 // ── agent runtime state (v5 provisioning, W4a) ────────────────────────────
 //
-// `faust launch` tracks each spawned agent the way `up` tracks a service: a
+// `jai_faust launch` tracks each spawned agent the way `up` tracks a service: a
 // pidfile plus a command fingerprint under the state dir, and the provisioning
 // document it passes to the child via FAUST_PROVISIONING. The agent state lives
 // under <state>/agents, separate from the service state under <state>/services,
@@ -120,12 +120,12 @@ func AgentLogPath(stateDir, key, stream string) string {
 
 // ── job runtime state (v5 provisioning, W4b) ──────────────────────────────
 //
-// `faust job` tracks each run the way `up` tracks a service and `launch`
+// `jai_faust job` tracks each run the way `up` tracks a service and `launch`
 // tracks an agent: a pidfile plus a command fingerprint under the state dir.
 // The job state lives under <state>/jobs, separate from the service state
 // under <state>/services and the agent state under <state>/agents, so the
 // three runtime surfaces never collide. Jobs run on demand: no scheduler and
-// no resident process — `faust job` is the only trigger (SPEC §3.3, §9).
+// no resident process — `jai_faust job` is the only trigger (SPEC §3.3, §9).
 
 // JobsDir is the directory under the state dir that holds job pidfiles and
 // job logs.
@@ -254,8 +254,8 @@ func AgentRemovePidFile(stateDir, key string) error {
 }
 
 // WriteAgentProvisioning writes one agent provisioning document atomically into
-// the state dir (L2): the document faust assembles for the agent it launches,
-// handed to the child via FAUST_PROVISIONING. It is the only file faust writes
+// the state dir (L2): the document jai_faust assembles for the agent it launches,
+// handed to the child via FAUST_PROVISIONING. It is the only file jai_faust writes
 // for a launch — never another harness's configuration file.
 func WriteAgentProvisioning(stateDir, key string, data []byte) error {
 	if err := os.MkdirAll(AgentsDir(stateDir), 0o755); err != nil {
@@ -351,7 +351,7 @@ func Alive(pid int) bool {
 
 // IdentityVerified checks that pid really runs the recorded cmd string
 // (ps -p <pid> -o args= must contain it). This is the pid-reuse guard that
-// precedes any signal: a recycled pid runs something else, and faust never
+// precedes any signal: a recycled pid runs something else, and jai_faust never
 // signals what it cannot identify. Spawning ps is allowed here because down
 // is a write/execute command (invariant 9 covers reads only).
 func IdentityVerified(pid int, cmd string) bool {
@@ -373,7 +373,7 @@ func groupAlive(pgid int) bool {
 // ── spawn ─────────────────────────────────────────────────────────────────
 
 // Handle is a started child: the pidfile fields plus a Done channel closed
-// when the process exits (reaped by faust while it lives).
+// when the process exits (reaped by jai_faust while it lives).
 type Handle struct {
 	PID    int
 	FP     string
@@ -451,7 +451,7 @@ func Start(svc manifest.Service, o Options) (*Handle, error) {
 
 	done := make(chan struct{})
 	go func() {
-		_ = cmd.Wait() // reaps the child so faust never leaves a zombie behind
+		_ = cmd.Wait() // reaps the child so jai_faust never leaves a zombie behind
 		fStd.Close()
 		fErr.Close()
 		close(done)
@@ -547,7 +547,7 @@ func StartAgent(ag manifest.AgentDecl, o Options, fingerprint, provisioningPath 
 	}
 
 	// The agent env overrides the inherited environment for its keys, and
-	// FAUST_PROVISIONING is always set by faust to the document path (L2).
+	// FAUST_PROVISIONING is always set by jai_faust to the document path (L2).
 	override := make(map[string]bool, len(r.Env)+1)
 	for k := range r.Env {
 		override[k] = true
@@ -589,7 +589,7 @@ func StartAgent(ag manifest.AgentDecl, o Options, fingerprint, provisioningPath 
 
 	done := make(chan struct{})
 	go func() {
-		_ = cmd.Wait() // reaps the child so faust never leaves a zombie behind
+		_ = cmd.Wait() // reaps the child so jai_faust never leaves a zombie behind
 		fStd.Close()
 		fErr.Close()
 		close(done)
@@ -712,7 +712,7 @@ func StartJob(j manifest.Job, o Options, fingerprint string) (*Handle, error) {
 
 	done := make(chan struct{})
 	go func() {
-		_ = cmd.Wait() // reaps the child so faust never leaves a zombie behind
+		_ = cmd.Wait() // reaps the child so jai_faust never leaves a zombie behind
 		fStd.Close()
 		fErr.Close()
 		close(done)
@@ -968,7 +968,7 @@ func Stop(stateDir, key string, currentFP string, sig syscall.Signal, timeout ti
 	}
 	if pf.Fingerprint != currentFP {
 		// The manifest's command changed since this child started. Signalling
-		// is refused: the pid may have been reused, and faust never signals a
+		// is refused: the pid may have been reused, and jai_faust never signals a
 		// process whose fingerprint does not match (criterion 4).
 		return StopResult{
 			Action: StopNotSignalled,

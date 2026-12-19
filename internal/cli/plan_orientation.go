@@ -1,6 +1,6 @@
 package cli
 
-// plan_orientation.go — the additive data.orientation object of `faust plan
+// plan_orientation.go — the additive data.orientation object of `jai_faust plan
 // --json` (faust-orientation S1): the machine facts an agent cites on landing,
 // plus the agnostic self-orientation prompt the isolated probes converged on.
 // The binding invariants apply unchanged: JSON is additive only (every
@@ -19,8 +19,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/schema"
 )
 
 // orientationPrompt is the converged, product-agnostic self-orientation
@@ -40,7 +40,7 @@ Output: a short block — stage, capabilities, freedom level, limits, next actio
 
 // planOrientationExitCode is one entry of the fixed 0-5 exit-code vocabulary
 // (invariant 2): the code and its meaning, exactly as the SPEC §4.4 registry
-// served by `faust schema --json` states it — one vocabulary, two surfaces.
+// served by `jai_faust schema --json` states it — one vocabulary, two surfaces.
 type planOrientationExitCode struct {
 	Code    int    `json:"code"`
 	Meaning string `json:"meaning"`
@@ -59,17 +59,17 @@ type planOrientation struct {
 }
 
 // orientationLimits are the invariants that bound an agent reading the
-// envelope (S1): they state what faust never does, so the facts above cannot
+// envelope (S1): they state what jai_faust never does, so the facts above cannot
 // be read as permissions or as a resident runtime.
 var orientationLimits = []string{
-	"no daemon: faust states facts and never stays resident to supervise anything; nothing in this envelope executes",
+	"no daemon: jai_faust states facts and never stays resident to supervise anything; nothing in this envelope executes",
 	"no auto-grant: the repo requests, the machine grants; nothing here enables a capability",
-	"fail-closed: anything faust cannot verify or judge is refused, never guessed upward into more freedom",
+	"fail-closed: anything jai_faust cannot verify or judge is refused, never guessed upward into more freedom",
 	"additive JSON: new keys may appear; existing field names, types and meanings never change inside a major version",
 }
 
 // orientationExitCodes serves the fixed 0-5 vocabulary from the same registry
-// `faust schema --json` serves (SPEC §4.4), so the two surfaces can never
+// `jai_faust schema --json` serves (SPEC §4.4), so the two surfaces can never
 // drift: each entry carries the code and the registry's meaning.
 func orientationExitCodes() []planOrientationExitCode {
 	codes := make([]planOrientationExitCode, 0, 6)
@@ -120,7 +120,7 @@ func planOrientationFailure(f flags, msg string, stdout io.Writer) int {
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     nil,
-				Description: "the orientation envelope could not be built from the current state; fix the repository and re-run faust plan",
+				Description: "the orientation envelope could not be built from the current state; fix the repository and re-run jai_faust plan",
 			}},
 		})
 	} else {

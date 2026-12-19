@@ -10,13 +10,13 @@ import (
 	"testing"
 )
 
-// The attribution flow's evidence is a base comparison, and faust's identity is
+// The attribution flow's evidence is a base comparison, and jai_faust's identity is
 // (sha, tree_hash, diff_hash, dirty) derived from a git commit. The runner is
 // therefore responsible for giving every disposable copy of such a flow exactly
 // one commit of the pristine candidate tree — deterministically, with no
 // dependence on the machine's git configuration, identically for both arms.
 // These tests pin that contract through the same code path the real run uses,
-// plus the product's own view of it (`faust baseline --dry-run --json`).
+// plus the product's own view of it (`jai_faust baseline --dry-run --json`).
 
 // identityFixture is one disposable copy of the contract arm plus the product's
 // answer about its identity.
@@ -36,23 +36,23 @@ type baselineIdentityJSON struct {
 	Dirty    bool   `json:"dirty"`
 }
 
-// buildFaustBinary builds the faust binary of this tree once, so the guard can
+// buildFaustBinary builds the jai_faust binary of this tree once, so the guard can
 // ask the product itself whether the copy's identity is computable.
 func buildFaustBinary(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "faust")
-	cmd := exec.Command("go", "build", "-o", bin, "github.com/Javi3Code/faust/cmd/faust")
+	bin := filepath.Join(t.TempDir(), "jai_faust")
+	cmd := exec.Command("go", "build", "-o", bin, "github.com/Javi3Code/jai_faust/cmd/jai_faust")
 	cmd.Dir = ".."
 	// GOTOOLCHAIN=local: build with the toolchain already installed, never with
 	// one fetched from the network.
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build faust: %v\n%s", err, out)
+		t.Fatalf("build jai_faust: %v\n%s", err, out)
 	}
 	return bin
 }
 
-// productIdentity asks the built faust binary what identity it computes for the
+// productIdentity asks the built jai_faust binary what identity it computes for the
 // copy, through `baseline --dry-run --json`: a dry run executes no check and
 // needs no grant, and it is the exact call the agent's instrument makes.
 func productIdentity(t *testing.T, faustBin, copyDir string) baselineIdentityJSON {
@@ -63,7 +63,7 @@ func productIdentity(t *testing.T, faustBin, copyDir string) baselineIdentityJSO
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("faust baseline --dry-run --json in %s: %v\n%s", copyDir, err, out)
+		t.Fatalf("jai_faust baseline --dry-run --json in %s: %v\n%s", copyDir, err, out)
 	}
 	var envelope struct {
 		Schema string `json:"schema"`
@@ -92,7 +92,7 @@ func productIdentity(t *testing.T, faustBin, copyDir string) baselineIdentityJSO
 // real fixture through the real runner and assert, inside the copy the agent
 // would get, that (a) the tree is a git repository with exactly one commit,
 // (b) that commit is made with the fixed author, committer and date, (c) the
-// worktree is pristine, (d) the product's own `faust baseline --dry-run --json`
+// worktree is pristine, (d) the product's own `jai_faust baseline --dry-run --json`
 // reports a computable identity whose sha is that commit, and (e) two batches
 // of the same fixture produce the same commit sha (determinism). Both arms get
 // the same treatment; their shas differ only because their trees do.
@@ -129,7 +129,7 @@ func TestRunnerGivesEachCopyAComputableIdentity(t *testing.T) {
 			// only there can the product's identity be asked for. The prose
 			// arm is proved the same way at the git level: no manifest, no
 			// instrument, and that is the whole contrast.
-			if _, err := os.Stat(filepath.Join(copyDir, "faust.yml")); err == nil {
+			if _, err := os.Stat(filepath.Join(copyDir, "jai_faust.yml")); err == nil {
 				fixture.baseline = productIdentity(t, faustBin, copyDir)
 				t.Logf("%s copy: git rev-parse HEAD = %s; baseline --dry-run --json identity = {sha:%s tree_hash:%s diff_hash:%q dirty:%v}",
 					arm, sha, fixture.baseline.Sha, fixture.baseline.TreeHash, fixture.baseline.DiffHash, fixture.baseline.Dirty)
@@ -144,7 +144,7 @@ func TestRunnerGivesEachCopyAComputableIdentity(t *testing.T) {
 				}
 			}
 			if fixture.baseline.Sha == "" {
-				t.Logf("%s copy: git rev-parse HEAD = %s (no faust.yml, so no manifest-backed identity to ask for: the prose arm has no instrument)", arm, sha)
+				t.Logf("%s copy: git rev-parse HEAD = %s (no jai_faust.yml, so no manifest-backed identity to ask for: the prose arm has no instrument)", arm, sha)
 			}
 			seen = append(seen, fixture)
 			return nil

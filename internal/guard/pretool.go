@@ -32,7 +32,7 @@ package guard
 //     heredocs <<, variable expansion $VAR/${VAR}, eval, sudo, xargs and
 //     find -exec, and an escaped quote (\" or \') inside a quoted run
 //     (T10b). Each class carries one distinct rule name (unjudgeable_*)
-//     and the reason "faust cannot judge this lexically; fail-closed". The
+//     and the reason "jai_faust cannot judge this lexically; fail-closed". The
 //     escaped-quote reason additionally states the backslash cause — and
 //     the refusals are code-enforced like the tier: they fire even with no
 //     manifest boundaries at all.
@@ -72,12 +72,12 @@ const (
 )
 
 // refusalReason is the fixed reason every named refusal carries (S5).
-const refusalReason = "faust cannot judge this lexically; fail-closed"
+const refusalReason = "jai_faust cannot judge this lexically; fail-closed"
 
 // nestedCarrierReason is the fixed reason the depth-exhausted carrier refusal
 // carries (T10a, S5): unlike the lexical-class refusals it also states the
 // depth limit and that the gate fails closed on the nested carrier.
-const nestedCarrierReason = "faust cannot judge this lexically; fail-closed: " +
+const nestedCarrierReason = "jai_faust cannot judge this lexically; fail-closed: " +
 	"the unwrap depth limit (1 level) is exhausted and the line still carries " +
 	"a nested carrier — the gate refuses instead of allowing a line it cannot judge"
 
@@ -85,8 +85,8 @@ const nestedCarrierReason = "faust cannot judge this lexically; fail-closed: " +
 // (T10b, S5): it states the cause — the tokenizer does not interpret
 // backslash escapes, so a quoted run containing an escaped quote can never be
 // read as the payload it claims to be — and that the gate fails closed.
-const escapedQuoteReason = "faust cannot judge this lexically; fail-closed: " +
-	"the line contains an escaped quote inside a quoted run — faust does not " +
+const escapedQuoteReason = "jai_faust cannot judge this lexically; fail-closed: " +
+	"the line contains an escaped quote inside a quoted run — jai_faust does not " +
 	"interpret backslash escapes, so the quoted run cannot be read as a " +
 	"judgeable payload and the gate refuses instead of allowing a line it " +
 	"cannot judge"

@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/suite"
 )
 
 func TestProposeIdempotentAndDriftRefresh(t *testing.T) {

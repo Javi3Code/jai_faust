@@ -1,11 +1,11 @@
 package cli
 
-// receipt implements `faust receipt verify` (T2 of the agent-toolbox
+// receipt implements `jai_faust receipt verify` (T2 of the agent-toolbox
 // batch, SPEC §4.3): the read-only validation of a committed work-unit
 // receipt. It reads the receipt JSON (default: faust-receipt.json at the
 // repository root, overridable by argument), validates it strictly against
 // the receipt contract (unknown fields are errors), and cross-checks what
-// the manifest can: every proof entry whose command faust.yml declares
+// the manifest can: every proof entry whose command jai_faust.yml declares
 // (a key of commands) must record status passed.
 //
 // It NEVER executes anything (invariant 9: reads never execute): the
@@ -13,7 +13,7 @@ package cli
 // invocations are byte-identical (idempotency).
 //
 // Exit codes from the existing six: 0 verified, 1 usage, 2 invalid receipt
-// or config, 3 not found (receipt or faust.yml missing).
+// or config, 3 not found (receipt or jai_faust.yml missing).
 
 import (
 	"fmt"
@@ -22,9 +22,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/receipt"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/receipt"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // receiptProofRow is one proof entry of the receipt contract plus the additive
@@ -81,20 +81,20 @@ func runReceipt(f flags, prog string, stdout, stderr io.Writer, positional []str
 	return runReceiptVerify(f, prog, positional, stdout, stderr)
 }
 
-// runReceiptVerify implements `faust receipt verify [path]`.
+// runReceiptVerify implements `jai_faust receipt verify [path]`.
 func runReceiptVerify(f flags, prog string, positional []string, stdout, stderr io.Writer) int {
 	const cmdName = "receipt verify"
 	// Resolve the receipt path and the manifest it is judged against. A
 	// directory argument names the repository: the receipt is its
-	// faust-receipt.json and the manifest its faust.yml. A file argument
-	// names the receipt; the manifest comes from --manifest or ./faust.yml.
+	// faust-receipt.json and the manifest its jai_faust.yml. A file argument
+	// names the receipt; the manifest comes from --manifest or ./jai_faust.yml.
 	receiptPath := receipt.DefaultFileName
 	manifestPath := resolveManifestPath(f, nil)
 	if len(positional) == 3 {
 		p := positional[2]
 		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
 			receiptPath = filepath.Join(p, receipt.DefaultFileName)
-			manifestPath = filepath.Join(p, "faust.yml")
+			manifestPath = filepath.Join(p, "jai_faust.yml")
 		} else {
 			receiptPath = p
 		}
@@ -195,7 +195,7 @@ func receiptInvalid(f flags, cmdName, receiptPath string, issues []manifest.Issu
 			Next: []NextEntry{{
 				By:          "agent",
 				Command:     nil,
-				Description: "fix the receipt (strict contract: no unknown fields, required schema/task/proof, proof status passed|failed|skipped) and re-run faust receipt verify",
+				Description: "fix the receipt (strict contract: no unknown fields, required schema/task/proof, proof status passed|failed|skipped) and re-run jai_faust receipt verify",
 			}},
 		})
 		return 2
@@ -229,6 +229,6 @@ func writeReceiptVerified(f flags, cmdName string, data receiptVerifyData, stdou
 	}
 	fmt.Fprintf(stdout, "receipt: OK (%s)\n", data.Path)
 	fmt.Fprintf(stdout, "task: %s\n", data.Task)
-	fmt.Fprintf(stdout, "proof: %d recorded, %d cross-checked against faust.yml (all passed)\n",
+	fmt.Fprintf(stdout, "proof: %d recorded, %d cross-checked against jai_faust.yml (all passed)\n",
 		len(data.Proof), len(data.CrossChecked))
 }

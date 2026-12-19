@@ -1,6 +1,6 @@
 package baseline
 
-// Declared checks (S16). The check set is what faust.yml already declares:
+// Declared checks (S16). The check set is what jai_faust.yml already declares:
 // verification.checks[] as plain command strings, and commands.*.cmd with its
 // cwd, env, timeout_s and stdin_mode. Nothing is authored for this feature and
 // no argv form is introduced: each command runs through `sh -c` exactly as
@@ -30,7 +30,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 const (
@@ -265,10 +265,10 @@ func Filter(checks []Check, only string) []Check {
 
 // Executing the checks a manifest declares is a capability of its own, and it
 // exists whether or not the repository declares anything else (S24): a cloned
-// faust.yml that declares commands and no service must not be able to run
+// jai_faust.yml that declares commands and no service must not be able to run
 // arbitrary shell on the agent's machine with no grant. The resolved set is
 // fingerprinted like every other capability and granted through the existing
-// `faust grant`; no manifest field, grants file or key format is added.
+// `jai_faust grant`; no manifest field, grants file or key format is added.
 const (
 	// CheckSetID is the capability id of the declared check set
 	// (<type>/<name>, SPEC §5.1).

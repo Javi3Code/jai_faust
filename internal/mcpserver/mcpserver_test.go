@@ -16,8 +16,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/suite"
 )
 
 const (
@@ -128,7 +128,7 @@ func TestNewListOutputStatuses(t *testing.T) {
 		"sha256:expired": mcpExpiredAt,
 	})
 
-	out := NewListOutput("faust.yml", caps, st)
+	out := NewListOutput("jai_faust.yml", caps, st)
 	if out.Total != 3 || out.GrantedCount != 1 {
 		t.Fatalf("total/granted_count = %d/%d, want 3/1 (mcp capabilities only; expired is not granted)",
 			out.Total, out.GrantedCount)
@@ -197,7 +197,7 @@ func TestNotGrantedRefusalNamesChangedTool(t *testing.T) {
 // ---- S4: live grant revocation at call time (mtime/size re-stat) ----
 
 // grantsFixture writes a real grants.yml at path with one active grant per
-// capability and returns a store loaded from it, exactly as `faust mcp --serve`
+// capability and returns a store loaded from it, exactly as `jai_faust mcp --serve`
 // does at start. repoRoot is the repository the grants are keyed to.
 func grantsFixture(t *testing.T, path, repoRoot string, caps ...suite.Capability) *grant.Store {
 	t.Helper()
@@ -216,7 +216,7 @@ func grantsFixture(t *testing.T, path, repoRoot string, caps ...suite.Capability
 }
 
 // rewriteGrantsAsSecondProcess loads path through its own store, applies
-// mutate and saves — the same steps `faust grant --allow/--revoke` takes in
+// mutate and saves — the same steps `jai_faust grant --allow/--revoke` takes in
 // another process while a server is running.
 func rewriteGrantsAsSecondProcess(t *testing.T, path string, mutate func(*grant.Store)) {
 	t.Helper()

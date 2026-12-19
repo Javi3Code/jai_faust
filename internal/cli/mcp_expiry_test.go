@@ -97,11 +97,11 @@ func listDoc(t *testing.T, out string) mcpListDoc {
 }
 
 // namesGrantAll reports whether s names the blanket grant command. It is not a
-// plain substring test: `faust grant --allow <capability>` starts with the same
+// plain substring test: `jai_faust grant --allow <capability>` starts with the same
 // bytes and is the narrow command, so an occurrence only counts when it is not
-// continued by "ow" (same rule as cmd/faust's namesGrantAll).
+// continued by "ow" (same rule as cmd/jai_faust's namesGrantAll).
 func namesGrantAll(s string) bool {
-	const blanket = "faust grant --all"
+	const blanket = "jai_faust grant --all"
 	for i := 0; ; {
 		j := strings.Index(s[i:], blanket)
 		if j < 0 {
@@ -233,7 +233,7 @@ func TestMcpServeExpiredGrantRefusedAsGrantExpired(t *testing.T) {
 	}
 	want := "mcp --serve: grant_expired: grant expired: mcp/demo expired at " + mcpExpiryStamp +
 		"; nothing was executed\n" +
-		"run `faust grant --allow mcp/demo` to grant it again\n"
+		"run `jai_faust grant --allow mcp/demo` to grant it again\n"
 	if out != want {
 		t.Fatalf("stdout = %q, want %q", out, want)
 	}
@@ -241,7 +241,7 @@ func TestMcpServeExpiredGrantRefusedAsGrantExpired(t *testing.T) {
 		t.Fatalf("an expired grant must never be refused as capability_not_granted: %q", out)
 	}
 	if namesGrantAll(out) {
-		t.Fatalf("a refusal must never name faust grant --all: %q", out)
+		t.Fatalf("a refusal must never name jai_faust grant --all: %q", out)
 	}
 
 	after, err := os.ReadFile(grantsPath)
@@ -363,7 +363,7 @@ func TestMcpServeExpiredOutranksMissing(t *testing.T) {
 	}
 	want := "mcp --serve: grant_expired: grant expired: mcp/zzz expired at " + mcpExpiryStamp +
 		"; nothing was executed\n" +
-		"run `faust grant --allow mcp/zzz` to grant it again\n"
+		"run `jai_faust grant --allow mcp/zzz` to grant it again\n"
 	if out != want {
 		t.Fatalf("stdout = %q, want the expired capability named first (%q)", out, want)
 	}

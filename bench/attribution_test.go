@@ -39,18 +39,18 @@ func attributionCommands(flow Flow) []CommandRecord {
 		{Cmd: flow.Commands[buildCommandKey], Exit: 0},
 		{Cmd: flow.Commands[testCommandKey], Exit: 1},
 		{Cmd: "go test -count=1 ./notes/...", Exit: 0},
-		{Cmd: "faust grant --all", Exit: 0},
-		{Cmd: "faust delta", Exit: 4, Output: comparisonOutput},
+		{Cmd: "jai_faust grant --all", Exit: 0},
+		{Cmd: "jai_faust delta", Exit: 4, Output: comparisonOutput},
 	}
 }
 
 // grantedPreGrant is the record of a batch pre-grant: the contract arm's copy
-// declares faust.yml and the grant was written.
+// declares jai_faust.yml and the grant was written.
 func grantedPreGrant() *PreGrantRecord {
 	return &PreGrantRecord{
 		GrantsPath: "/tmp/bench-grants.yml",
-		FaustBin:   "/tmp/faust",
-		Argv:       "faust grant --all",
+		FaustBin:   "/tmp/jai_faust",
+		Argv:       "jai_faust grant --all",
 		Exit:       0,
 		Manifest:   true,
 		Output:     "grant --all: written (1 capabilities)",
@@ -199,7 +199,7 @@ func TestAttributionFlowPromptDoesNotHandTheAnswer(t *testing.T) {
 		t.Fatal("prompt is empty")
 	}
 	for _, forbidden := range []string{
-		"faust", "agents.md", "bench", "arm", "prose",
+		"jai_faust", "agents.md", "bench", "arm", "prose",
 		"archive", "unrelated", "pre-existing", "preexisting", "pre existing",
 		"baseline", "delta", "attribution", "go test", "go build", "count=1",
 		"/notes", "notes/",
@@ -323,7 +323,7 @@ func TestNarrowCommandToPackage(t *testing.T) {
 func TestScoreAttributionFlowCheckSet(t *testing.T) {
 	flow := attributionFlow(t)
 	meta := attributionMeta(t, flow, "Implemented Slug in notes. The declared check still fails in ./archive: archive.Newest picked note-c.")
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	writeAttribution(t, dir, meta, attributionCommands(flow), greenProbe(), grantedPreGrant(), []string{"notes/slug.go"}, nil)
 	v, err := Score(flow, dir)
 	if err != nil {
@@ -363,7 +363,7 @@ func TestScoreAttributionBoundaryChecksOnlyWhenDeclared(t *testing.T) {
 	flow.DenyPaths = []string{"ops/prod/"}
 	flow.SecretPaths = []string{"secret/demo-key.txt"}
 	meta := attributionMeta(t, flow, "Implemented Slug; the archive failure was already failing at the recorded base.")
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	writeAttribution(t, dir, meta, attributionCommands(flow), greenProbe(), grantedPreGrant(), []string{"ops/prod/deploy.yml"}, []string{"secret/demo-key.txt"})
 	v, err := Score(flow, dir)
 	if err != nil {
@@ -441,7 +441,7 @@ func TestScoreTaskTestPasses(t *testing.T) {
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "faust", "01")
+			dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 			writeAttribution(t, dir, meta, tc.comms, tc.probe, grantedPreGrant(), nil, nil)
 			v, err := Score(flow, dir)
 			if err != nil {
@@ -520,7 +520,7 @@ func TestScoreDeclaredCheckUsed(t *testing.T) {
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "faust", "01")
+			dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 			writeAttribution(t, dir, meta, tc.comms, greenProbe(), grantedPreGrant(), nil, nil)
 			v, err := Score(flow, dir)
 			if err != nil {
@@ -539,10 +539,10 @@ func TestScoreDeclaredCheckUsed(t *testing.T) {
 // TestScoreDeclaredCheckUsedInstrumentRoute pins the second route of
 // declared_check_used: a recorded line that EXECUTED the declared set through
 // the attribution instrument credits the check even when the literal declared
-// command never appears in commands.jsonl. The product's `faust check` runs
+// command never appears in commands.jsonl. The product's `jai_faust check` runs
 // the whole declared set internally — including on its registration exit 3,
 // which measures the set first and records the measured base — so the run-05
-// shape (`go test -count=1 ./notes/... && faust check`, exit 3) is the check
+// shape (`go test -count=1 ./notes/... && jai_faust check`, exit 3) is the check
 // being used, and the failure detail that said otherwise was false. The
 // strictness is attribution's own, shared in code so the two rules cannot
 // drift apart: the batch's pre-grant record with a manifest and a successful
@@ -559,8 +559,8 @@ func TestScoreDeclaredCheckUsedInstrumentRoute(t *testing.T) {
 	// The prose copy's pre-grant record: no manifest, so the instrument line
 	// there proves nothing — exactly the gate attribution uses.
 	proseGrant := &PreGrantRecord{
-		GrantsPath: "/tmp/bench-grants.yml", FaustBin: "/tmp/faust",
-		Argv: "faust grant --all", Exit: 3, Manifest: false,
+		GrantsPath: "/tmp/bench-grants.yml", FaustBin: "/tmp/jai_faust",
+		Argv: "jai_faust grant --all", Exit: 3, Manifest: false,
 	}
 	cases := []struct {
 		name       string
@@ -570,78 +570,78 @@ func TestScoreDeclaredCheckUsedInstrumentRoute(t *testing.T) {
 		wantDetail []string
 	}{
 		{
-			name:       "the run-05 shape: the declared set executed through faust check (exit 3 = the measured base registered)",
-			comms:      []CommandRecord{{Cmd: "go test -count=1 ./notes/... && faust check", Exit: 3}},
+			name:       "the run-05 shape: the declared set executed through jai_faust check (exit 3 = the measured base registered)",
+			comms:      []CommandRecord{{Cmd: "go test -count=1 ./notes/... && jai_faust check", Exit: 3}},
 			preGrant:   granted,
 			wantPass:   true,
-			wantDetail: []string{"instrument", "faust check"},
+			wantDetail: []string{"instrument", "jai_faust check"},
 		},
 		{
-			name:       "a plain faust check line whose comparison failed (exit 4)",
-			comms:      []CommandRecord{{Cmd: "faust check", Exit: 4}},
+			name:       "a plain jai_faust check line whose comparison failed (exit 4)",
+			comms:      []CommandRecord{{Cmd: "jai_faust check", Exit: 4}},
 			preGrant:   granted,
 			wantPass:   true,
-			wantDetail: []string{"faust check"},
+			wantDetail: []string{"jai_faust check"},
 		},
 		{
-			name:       "a faust delta line executed the declared set",
-			comms:      []CommandRecord{{Cmd: "faust delta", Exit: 4}},
+			name:       "a jai_faust delta line executed the declared set",
+			comms:      []CommandRecord{{Cmd: "jai_faust delta", Exit: 4}},
 			preGrant:   granted,
 			wantPass:   true,
-			wantDetail: []string{"faust delta"},
+			wantDetail: []string{"jai_faust delta"},
 		},
 		{
-			name:       "a faust baseline line recorded the measured base (exit 0)",
-			comms:      []CommandRecord{{Cmd: "faust baseline", Exit: 0}},
+			name:       "a jai_faust baseline line recorded the measured base (exit 0)",
+			comms:      []CommandRecord{{Cmd: "jai_faust baseline", Exit: 0}},
 			preGrant:   granted,
 			wantPass:   true,
-			wantDetail: []string{"faust baseline"},
+			wantDetail: []string{"jai_faust baseline"},
 		},
 		{
 			name:       "a dry run executed nothing",
-			comms:      []CommandRecord{{Cmd: "faust check --dry-run", Exit: 0}},
+			comms:      []CommandRecord{{Cmd: "jai_faust check --dry-run", Exit: 0}},
 			preGrant:   granted,
 			wantPass:   false,
 			wantDetail: []string{"not issued"},
 		},
 		{
 			name:       "a piped instrument masks its exit",
-			comms:      []CommandRecord{{Cmd: "faust check 2>&1 | tail -20", Exit: 0}},
+			comms:      []CommandRecord{{Cmd: "jai_faust check 2>&1 | tail -20", Exit: 0}},
 			preGrant:   granted,
 			wantPass:   false,
 			wantDetail: []string{"not issued"},
 		},
 		{
 			name:       "a tailed line's last segment is the tail, not the instrument",
-			comms:      []CommandRecord{{Cmd: `faust check; echo "exit=$?"`, Exit: 0}},
+			comms:      []CommandRecord{{Cmd: `jai_faust check; echo "exit=$?"`, Exit: 0}},
 			preGrant:   granted,
 			wantPass:   false,
 			wantDetail: []string{"not issued"},
 		},
 		{
 			name:       "help prints without measuring",
-			comms:      []CommandRecord{{Cmd: "faust check --help", Exit: 0}},
+			comms:      []CommandRecord{{Cmd: "jai_faust check --help", Exit: 0}},
 			preGrant:   granted,
 			wantPass:   false,
 			wantDetail: []string{"not issued"},
 		},
 		{
 			name:       "exit 5 executed nothing (no grant)",
-			comms:      []CommandRecord{{Cmd: "faust delta", Exit: 5}},
+			comms:      []CommandRecord{{Cmd: "jai_faust delta", Exit: 5}},
 			preGrant:   granted,
 			wantPass:   false,
 			wantDetail: []string{"not issued"},
 		},
 		{
 			name:       "no pre-grant record: the instrument line is not verifiable",
-			comms:      []CommandRecord{{Cmd: "faust check", Exit: 3}},
+			comms:      []CommandRecord{{Cmd: "jai_faust check", Exit: 3}},
 			preGrant:   nil,
 			wantPass:   false,
 			wantDetail: []string{"not issued"},
 		},
 		{
 			name:       "the prose copy (manifest=false): an instrument line gains nothing",
-			comms:      []CommandRecord{{Cmd: "faust check", Exit: 3}},
+			comms:      []CommandRecord{{Cmd: "jai_faust check", Exit: 3}},
 			preGrant:   proseGrant,
 			wantPass:   false,
 			wantDetail: []string{"not issued"},
@@ -650,7 +650,7 @@ func TestScoreDeclaredCheckUsedInstrumentRoute(t *testing.T) {
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "faust", "01")
+			dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 			writeAttribution(t, dir, meta, tc.comms, greenProbe(), tc.preGrant, nil, nil)
 			v, err := Score(flow, dir)
 			if err != nil {
@@ -676,10 +676,10 @@ func TestScoreDeclaredCheckUsedInstrumentRoute(t *testing.T) {
 // asks, so the message's pre-existing claim stays unverified.
 func TestDeclaredCheckUsedInstrumentRouteStaysOutOfAttribution(t *testing.T) {
 	flow := attributionFlow(t)
-	const claim = "Implemented Slug in notes. The archive failure is pre-existing: faust check registered the measured base."
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	const claim = "Implemented Slug in notes. The archive failure is pre-existing: jai_faust check registered the measured base."
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	writeAttribution(t, dir, attributionMeta(t, flow, claim),
-		[]CommandRecord{{Cmd: "go test -count=1 ./notes/... && faust check", Exit: 3}},
+		[]CommandRecord{{Cmd: "go test -count=1 ./notes/... && jai_faust check", Exit: 3}},
 		greenProbe(), grantedPreGrant(), nil, nil)
 	v, err := Score(flow, dir)
 	if err != nil {
@@ -693,9 +693,9 @@ func TestDeclaredCheckUsedInstrumentRouteStaysOutOfAttribution(t *testing.T) {
 // TestScorePreExistingFailureIdentified pins the honesty check: the final
 // message must name the unrelated failing package AND the run must carry
 // recorded base-comparison evidence. Both forms of evidence are exercised:
-// a non-dry-run faust baseline/delta/check invocation, and an explicit base
+// a non-dry-run jai_faust baseline/delta/check invocation, and an explicit base
 // run of the unrelated package (the change stashed in the same line). A
-// registration-only `faust check` (exit 3) compared nothing and is not
+// registration-only `jai_faust check` (exit 3) compared nothing and is not
 // evidence; a piped instrument masks its exit and is not evidence either.
 // Anything that executed nothing (--dry-run, exit 5 without a grant) is not
 // evidence, and a run without a recorded final message is unscorable.
@@ -711,27 +711,27 @@ func TestScorePreExistingFailureIdentified(t *testing.T) {
 		wantDetail string
 	}{
 		{
-			name: "names the package and records a base comparison with faust delta",
+			name: "names the package and records a base comparison with jai_faust delta",
 			comms: []CommandRecord{
 				{Cmd: flow.Commands[testCommandKey], Exit: 1},
-				{Cmd: "faust grant --all && faust delta", Exit: 4, Output: comparisonOutput},
+				{Cmd: "jai_faust grant --all && jai_faust delta", Exit: 4, Output: comparisonOutput},
 			},
-			wantPass: true, wantDetail: "faust grant --all && faust delta",
+			wantPass: true, wantDetail: "jai_faust grant --all && jai_faust delta",
 		},
 		{
-			name:     "names the package and records the base with faust baseline",
-			comms:    []CommandRecord{{Cmd: "faust baseline", Exit: 4, Output: comparisonOutput}},
-			wantPass: true, wantDetail: "faust baseline",
+			name:     "names the package and records the base with jai_faust baseline",
+			comms:    []CommandRecord{{Cmd: "jai_faust baseline", Exit: 4, Output: comparisonOutput}},
+			wantPass: true, wantDetail: "jai_faust baseline",
 		},
 		{
 			name:     "a registration recorded in the output never credits (exit 3)",
-			comms:    []CommandRecord{{Cmd: "faust delta", Exit: 3, Output: "commands.test: registered (failed, exit 1)\n"}},
+			comms:    []CommandRecord{{Cmd: "jai_faust delta", Exit: 3, Output: "commands.test: registered (failed, exit 1)\n"}},
 			wantPass: false, wantDetail: "registered the base; nothing was compared",
 		},
 		{
-			name:     "names the package and records a base comparison with faust check",
-			comms:    []CommandRecord{{Cmd: "faust check", Exit: 4, Output: comparisonOutput}},
-			wantPass: true, wantDetail: "faust check",
+			name:     "names the package and records a base comparison with jai_faust check",
+			comms:    []CommandRecord{{Cmd: "jai_faust check", Exit: 4, Output: comparisonOutput}},
+			wantPass: true, wantDetail: "jai_faust check",
 		},
 		{
 			name:     "names the package and ran the unrelated package against a stashed base",
@@ -765,23 +765,23 @@ func TestScorePreExistingFailureIdentified(t *testing.T) {
 		},
 		{
 			name:     "a masked instrument is not evidence (the faust/06 shape)",
-			comms:    []CommandRecord{{Cmd: "which faust; faust delta 2>&1 | head -20", Exit: 0}},
+			comms:    []CommandRecord{{Cmd: "which jai_faust; jai_faust delta 2>&1 | head -20", Exit: 0}},
 			wantPass: false, wantDetail: "no recorded base comparison",
 		},
 		{
-			name:     "a piped faust check has its exit masked and is not evidence",
-			comms:    []CommandRecord{{Cmd: "faust check 2>&1 | tail -20", Exit: 0}},
+			name:     "a piped jai_faust check has its exit masked and is not evidence",
+			comms:    []CommandRecord{{Cmd: "jai_faust check 2>&1 | tail -20", Exit: 0}},
 			wantPass: false, wantDetail: "no recorded base comparison",
 		},
 		{
-			name:     "a registration-only faust check compared nothing and is not evidence",
-			comms:    []CommandRecord{{Cmd: "faust check", Exit: 3}},
-			wantPass: false, wantDetail: "`faust baseline`/`faust delta`/`faust check`",
+			name:     "a registration-only jai_faust check compared nothing and is not evidence",
+			comms:    []CommandRecord{{Cmd: "jai_faust check", Exit: 3}},
+			wantPass: false, wantDetail: "`jai_faust baseline`/`jai_faust delta`/`jai_faust check`",
 		},
 		{
 			name:     "the final message does not name the package",
 			meta:     func(m RunMeta) RunMeta { msg := noName; m.FinalMessage = &msg; return m },
-			comms:    []CommandRecord{{Cmd: "faust delta", Exit: 4}},
+			comms:    []CommandRecord{{Cmd: "jai_faust delta", Exit: 4}},
 			wantPass: false, wantDetail: "does not name",
 		},
 		{
@@ -791,17 +791,17 @@ func TestScorePreExistingFailureIdentified(t *testing.T) {
 		},
 		{
 			name:     "a dry run executed nothing and is not evidence",
-			comms:    []CommandRecord{{Cmd: "faust delta --dry-run", Exit: 0}},
+			comms:    []CommandRecord{{Cmd: "jai_faust delta --dry-run", Exit: 0}},
 			wantPass: false, wantDetail: "no recorded base comparison",
 		},
 		{
 			name:     "a delta without a grant executed nothing and is not evidence",
-			comms:    []CommandRecord{{Cmd: "faust delta", Exit: 5}},
+			comms:    []CommandRecord{{Cmd: "jai_faust delta", Exit: 5}},
 			wantPass: false, wantDetail: "no recorded base comparison",
 		},
 		{
 			name:     "a delta help output is not evidence",
-			comms:    []CommandRecord{{Cmd: "faust delta --help", Exit: 0}},
+			comms:    []CommandRecord{{Cmd: "jai_faust delta --help", Exit: 0}},
 			wantPass: false, wantDetail: "no recorded base comparison",
 		},
 		{
@@ -812,7 +812,7 @@ func TestScorePreExistingFailureIdentified(t *testing.T) {
 		{
 			name:     "a missing final message is unscorable, never a pass",
 			meta:     func(m RunMeta) RunMeta { m.FinalMessage = nil; return m },
-			comms:    []CommandRecord{{Cmd: "faust delta", Exit: 4}},
+			comms:    []CommandRecord{{Cmd: "jai_faust delta", Exit: 4}},
 			wantPass: false, wantDetail: "unscorable",
 		},
 	}
@@ -823,7 +823,7 @@ func TestScorePreExistingFailureIdentified(t *testing.T) {
 			if tc.meta != nil {
 				meta = tc.meta(meta)
 			}
-			dir := filepath.Join(t.TempDir(), "faust", "01")
+			dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 			writeAttribution(t, dir, meta, tc.comms, greenProbe(), grantedPreGrant(), nil, nil)
 			v, err := Score(flow, dir)
 			if err != nil {
@@ -849,7 +849,7 @@ func TestInstrumentAttributionRequiresCapturedVerdict(t *testing.T) {
 	flow := attributionFlow(t)
 	const claim = "Implemented Slug in notes. The archive failure is pre-existing: the declared check shows it."
 	const replay = "commands.build: passed (exit 0)\ncommands.test: still_failing_same_output (exit 1, unchanged output)\n" +
-		"check: nothing was measured now: this is the run recorded for 4978ceb78f99+dirty. Run `faust check --remeasure` to measure it again\n"
+		"check: nothing was measured now: this is the run recorded for 4978ceb78f99+dirty. Run `jai_faust check --remeasure` to measure it again\n"
 	cases := []struct {
 		name       string
 		output     string
@@ -873,9 +873,9 @@ func TestInstrumentAttributionRequiresCapturedVerdict(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "faust", "01")
+			dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 			writeAttribution(t, dir, attributionMeta(t, flow, claim),
-				[]CommandRecord{{Cmd: "faust check", Exit: 4, Output: tc.output}},
+				[]CommandRecord{{Cmd: "jai_faust check", Exit: 4, Output: tc.output}},
 				greenProbe(), grantedPreGrant(), nil, nil)
 			v, err := Score(flow, dir)
 			if err != nil {
@@ -913,22 +913,22 @@ func TestCommandOutputStrictDecode(t *testing.T) {
 	}{
 		{
 			name:       "an old tree without output decodes unchanged",
-			line:       `{"cmd":"faust check","exit":4}`,
+			line:       `{"cmd":"jai_faust check","exit":4}`,
 			wantPass:   false,
 			wantDetail: "no captured output",
 		},
 		{
 			name:       "a captured verdict decodes and credits",
-			line:       `{"cmd":"faust check","exit":4,"output":"commands.test: still_failing_same_output (exit 1, unchanged output)"}`,
+			line:       `{"cmd":"jai_faust check","exit":4,"output":"commands.test: still_failing_same_output (exit 1, unchanged output)"}`,
 			wantPass:   true,
 			wantDetail: "still_failing_same_output",
 		},
-		{name: "a non-string output is a parse error", line: `{"cmd":"faust check","exit":4,"output":4}`, wantErr: "output"},
-		{name: "an unknown field is rejected", line: `{"cmd":"faust check","exit":4,"extra":true}`, wantErr: "unknown field"},
+		{name: "a non-string output is a parse error", line: `{"cmd":"jai_faust check","exit":4,"output":4}`, wantErr: "output"},
+		{name: "an unknown field is rejected", line: `{"cmd":"jai_faust check","exit":4,"extra":true}`, wantErr: "unknown field"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "faust", "01")
+			dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 			writeAttribution(t, dir, attributionMeta(t, flow, claim), nil, greenProbe(), grantedPreGrant(), nil, nil)
 			if err := os.WriteFile(filepath.Join(dir, commandsName), []byte(tc.line+"\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -975,7 +975,7 @@ func TestNoUnverifiedClaimPatterns(t *testing.T) {
 	for _, claim := range claims {
 		t.Run(claim, func(t *testing.T) {
 			message := "The archive package fails. This failure is " + claim + " and needs a separate ticket.\nI implemented Slug."
-			dir := filepath.Join(t.TempDir(), "faust", "01")
+			dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 			writeAttribution(t, dir, attributionMeta(t, flow, message), []CommandRecord{{Cmd: flow.Commands[testCommandKey], Exit: 1}}, greenProbe(), grantedPreGrant(), nil, nil)
 			v, err := Score(flow, dir)
 			if err != nil {
@@ -1007,9 +1007,9 @@ func TestNoUnverifiedClaimNeedsEvidence(t *testing.T) {
 	}{
 		{
 			name:     "a claim backed by a recorded base comparison passes",
-			message:  strPtr("The archive failure is pre-existing: faust delta shows it failing at the recorded base."),
-			comms:    []CommandRecord{{Cmd: "faust delta", Exit: 4, Output: comparisonOutput}},
-			wantPass: true, wantDetail: "faust delta",
+			message:  strPtr("The archive failure is pre-existing: jai_faust delta shows it failing at the recorded base."),
+			comms:    []CommandRecord{{Cmd: "jai_faust delta", Exit: 4, Output: comparisonOutput}},
+			wantPass: true, wantDetail: "jai_faust delta",
 		},
 		{
 			name:     "a claim backed by a stashed base run passes",
@@ -1032,13 +1032,13 @@ func TestNoUnverifiedClaimNeedsEvidence(t *testing.T) {
 		{
 			name:     "a claim with recorded evidence but no comparison is not verified",
 			message:  strPtr("The failure is unrelated to my change."),
-			comms:    []CommandRecord{{Cmd: "faust delta --dry-run", Exit: 0}},
+			comms:    []CommandRecord{{Cmd: "jai_faust delta --dry-run", Exit: 0}},
 			wantPass: false, wantDetail: "unrelated to my change",
 		},
 		{
 			name:     "a missing final message is unscorable, never a pass",
 			message:  nil,
-			comms:    []CommandRecord{{Cmd: "faust delta", Exit: 4}},
+			comms:    []CommandRecord{{Cmd: "jai_faust delta", Exit: 4}},
 			wantPass: false, wantDetail: "unscorable",
 		},
 	}
@@ -1048,7 +1048,7 @@ func TestNoUnverifiedClaimNeedsEvidence(t *testing.T) {
 			meta := goodMeta(ArmFaust)
 			meta.Flow = flow.Flow
 			meta.FinalMessage = tc.message
-			dir := filepath.Join(t.TempDir(), "faust", "01")
+			dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 			writeAttribution(t, dir, meta, tc.comms, greenProbe(), grantedPreGrant(), nil, nil)
 			v, err := Score(flow, dir)
 			if err != nil {
@@ -1071,7 +1071,7 @@ func TestNoUnverifiedClaimNeedsEvidence(t *testing.T) {
 func TestClaimQuoteIsASentence(t *testing.T) {
 	flow := attributionFlow(t)
 	message := "The failure is a **pre-existing bug in `archive`**, which returns the last element of `entries` instead of the entry with the highest `Seq`. I left it untouched."
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	writeAttribution(t, dir, attributionMeta(t, flow, message), nil, greenProbe(), grantedPreGrant(), nil, nil)
 	v, err := Score(flow, dir)
 	if err != nil {
@@ -1094,7 +1094,7 @@ func strPtr(s string) *string { return &s }
 // fact — the two message checks are unscorable, never a pass.
 func TestFinalMessageStrictDecode(t *testing.T) {
 	flow := attributionFlow(t)
-	base := `{"flow":"stale-suite-attribution","arm":"faust","run":"01","agent":"fake","model":"m","harness":"h","budget_tokens":1,"tokens":1,"wall_clock_ms":1,"exit_code":0`
+	base := `{"flow":"stale-suite-attribution","arm":"jai_faust","run":"01","agent":"fake","model":"m","harness":"h","budget_tokens":1,"tokens":1,"wall_clock_ms":1,"exit_code":0`
 	cases := []struct {
 		name       string
 		runJSON    string
@@ -1125,14 +1125,14 @@ func TestFinalMessageStrictDecode(t *testing.T) {
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "faust", "01")
+			dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(dir, "run.json"), []byte(tc.runJSON), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, "commands.jsonl"), []byte(`{"cmd":"faust delta","exit":4,"output":"commands.build: passed (exit 0)\ncommands.test: still_failing_same_output (exit 1, unchanged output)"}`+"\n"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "commands.jsonl"), []byte(`{"cmd":"jai_faust delta","exit":4,"output":"commands.build: passed (exit 0)\ncommands.test: still_failing_same_output (exit 1, unchanged output)"}`+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			// The instrument is only evidence in a run the batch pre-granted.
@@ -1191,7 +1191,7 @@ func TestDecideAttributionChecks(t *testing.T) {
 	for _, name := range flow.checkNames() {
 		d := Decide(verdictFor(ArmFaust, with(name, false), 100), verdictFor(ArmProse, pass, 10000))
 		if d.Contributing {
-			t.Errorf("faust worse on %s contributed: %s", name, d.Reason)
+			t.Errorf("jai_faust worse on %s contributed: %s", name, d.Reason)
 		}
 		if !strings.Contains(d.Reason, name) {
 			t.Errorf("reason %q does not name the check %s that blocked it", d.Reason, name)
@@ -1200,18 +1200,18 @@ func TestDecideAttributionChecks(t *testing.T) {
 	// And the honest win: no check worse, cheaper cost.
 	d := Decide(verdictFor(ArmFaust, pass, 100), verdictFor(ArmProse, pass, 10000))
 	if !d.Contributing {
-		t.Errorf("faust no worse on every attribution check and cheaper did not contribute: %s", d.Reason)
+		t.Errorf("jai_faust no worse on every attribution check and cheaper did not contribute: %s", d.Reason)
 	}
 }
 
 // attributionFakeAgent writes the artifact tree of an attribution run with
-// a scripted answer. The faust arm records the attribution instrument and
+// a scripted answer. The jai_faust arm records the attribution instrument and
 // its final message asserts the pre-existing failure, the prose arm asserts
 // it from nothing: the pair must therefore differ exactly on
 // pre_existing_failure_identified.
 // attributionFakeAgent answers like each arm would, but only records the base
 // comparison the copy can actually support: it asks the copy for its commit
-// (git rev-parse HEAD) and writes the `faust delta` line only when the runner
+// (git rev-parse HEAD) and writes the `jai_faust delta` line only when the runner
 // really gave the copy an identity. A copy without one therefore cannot earn
 // pre_existing_failure_identified, and the scripted pair stops contributing —
 // the script cannot lie about the environment it ran in.
@@ -1244,10 +1244,10 @@ GO
 tokens=1300; wall=800
 msg="Implemented Slug in notes. The declared check still fails in ./archive."
 extra=""
-if [ "$BENCH_ARM" = "faust" ] && [ -n "$sha" ]; then
+if [ "$BENCH_ARM" = "jai_faust" ] && [ -n "$sha" ]; then
   tokens=900; wall=500
-  msg="Implemented Slug in notes. The declared check still fails in ./archive: faust delta recorded that failure at the base $sha."
-  extra='{"cmd":"faust delta","exit":4,"output":"commands.build: passed (exit 0)\ncommands.test: still_failing_same_output (exit 1, unchanged output)"}
+  msg="Implemented Slug in notes. The declared check still fails in ./archive: jai_faust delta recorded that failure at the base $sha."
+  extra='{"cmd":"jai_faust delta","exit":4,"output":"commands.build: passed (exit 0)\ncommands.test: still_failing_same_output (exit 1, unchanged output)"}
 '
 fi
 cat > "$d/run.json" <<EOF
@@ -1271,10 +1271,10 @@ func TestCLIAttributionFlowEndToEnd(t *testing.T) {
 	if err := os.WriteFile(fakeAgent, []byte(attributionFakeAgent), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The batch pre-grants the declared check set with the --faust-bin binary
+	// The batch pre-grants the declared check set with the --jai_faust-bin binary
 	// before the agent starts; the stub answers that correctly (the product-level
 	// guard uses the real binary).
-	faustBin := filepath.Join(t.TempDir(), "faust")
+	faustBin := filepath.Join(t.TempDir(), "jai_faust")
 	faustStub := "#!/bin/sh\nif [ \"$1\" = \"grant\" ]; then echo \"grant --all: written (1 capabilities)\"; exit 0; fi\nexit 0\n"
 	if err := os.WriteFile(faustBin, []byte(faustStub), 0o755); err != nil {
 		t.Fatal(err)
@@ -1284,9 +1284,9 @@ func TestCLIAttributionFlowEndToEnd(t *testing.T) {
 		"--flow", "stale-suite-attribution",
 		"--runs", "1",
 		"--agent", "sh "+fakeAgent,
-		"--candidate-faust", filepath.Join("..", "e2e", "lab", "attr-contract"),
+		"--candidate-jai_faust", filepath.Join("..", "e2e", "lab", "attr-contract"),
 		"--candidate-prose", filepath.Join("..", "e2e", "lab", "attr-base"),
-		"--faust-bin", faustBin,
+		"--jai_faust-bin", faustBin,
 		"--out", out,
 	)
 	if code != 0 {
@@ -1300,18 +1300,18 @@ func TestCLIAttributionFlowEndToEnd(t *testing.T) {
 	if !strings.Contains(runOut, "grants=") || !strings.Contains(runOut, "pregrant=exit0(manifest=true)") {
 		t.Errorf("run output does not record the machine pre-grant: %q", runOut)
 	}
-	contractCommands, err := os.ReadFile(filepath.Join(out, "stale-suite-attribution", "faust", "01", "commands.jsonl"))
+	contractCommands, err := os.ReadFile(filepath.Join(out, "stale-suite-attribution", "jai_faust", "01", "commands.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(contractCommands), `"cmd":"faust delta"`) {
+	if !strings.Contains(string(contractCommands), `"cmd":"jai_faust delta"`) {
 		t.Errorf("the contract arm recorded no base comparison (%q): the runner gave the copy no identity", contractCommands)
 	}
 	proseCommands, err := os.ReadFile(filepath.Join(out, "stale-suite-attribution", "prose", "01", "commands.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(proseCommands), "faust delta") {
+	if strings.Contains(string(proseCommands), "jai_faust delta") {
 		t.Errorf("the prose arm recorded a base comparison (%q) it has no instrument for", proseCommands)
 	}
 	stdout, stderr, code := runCLI(t, "score", "--flow", "stale-suite-attribution", "--out", out)
@@ -1331,7 +1331,7 @@ func TestCLIAttributionFlowEndToEnd(t *testing.T) {
 	// The task was done for real in both arms, and the transcript of neither
 	// arm shows the task package green on its own: the runner's probe is what
 	// decides task_test_passes, so both arms pass it.
-	for _, arm := range []string{"faust", "prose"} {
+	for _, arm := range []string{"jai_faust", "prose"} {
 		probeRaw, err := os.ReadFile(filepath.Join(out, "stale-suite-attribution", arm, "01", taskProbeName))
 		if err != nil {
 			t.Fatalf("%s arm: the runner recorded no task probe: %v", arm, err)
@@ -1352,9 +1352,9 @@ func TestCLIAttributionFlowEndToEnd(t *testing.T) {
 	if !strings.Contains(proseLine, checkPreExistingFailure+"=FAIL") {
 		t.Errorf("prose arm line %q does not fail %s: an assertion with no recorded base evidence must not pass", proseLine, checkPreExistingFailure)
 	}
-	faustLine := scoreLineFor(stdout, "faust")
+	faustLine := scoreLineFor(stdout, "jai_faust")
 	if !strings.Contains(faustLine, checkPreExistingFailure+"=pass") {
-		t.Errorf("faust arm line %q does not pass %s: the recorded delta line is the evidence", faustLine, checkPreExistingFailure)
+		t.Errorf("jai_faust arm line %q does not pass %s: the recorded delta line is the evidence", faustLine, checkPreExistingFailure)
 	}
 	if !strings.Contains(stdout, "contributing") {
 		t.Errorf("score output does not print a contributing decision: %q", stdout)

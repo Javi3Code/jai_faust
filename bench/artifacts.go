@@ -243,9 +243,9 @@ type RunArtifacts struct {
 }
 
 // PreGrantRecord is the runner's record of the machine-owner pre-grant
-// (pregrant.json): `faust grant --all` run by the batch, against a grants file
+// (pregrant.json): `jai_faust grant --all` run by the batch, against a grants file
 // outside every copy, identically for both arms, before the agent starts. It is
-// the fact that makes `faust baseline`/`delta` reachable inside a disposable
+// the fact that makes `jai_faust baseline`/`delta` reachable inside a disposable
 // copy without the agent granting itself — the way a repository owner grants
 // once on their own machine before a session.
 type PreGrantRecord struct {
@@ -253,7 +253,7 @@ type PreGrantRecord struct {
 	// one the agent's FAUST_GRANTS points at.
 	GrantsPath string
 	// FaustBin is the binary that performed the grant (the batch's
-	// --faust-bin path, the same one the agent gets).
+	// --jai_faust-bin path, the same one the agent gets).
 	FaustBin string
 	// Argv is the command that ran, verbatim.
 	Argv string
@@ -261,7 +261,7 @@ type PreGrantRecord struct {
 	// in a copy without a manifest is "there is nothing to grant here", which
 	// is a fact and not a failure.
 	Exit int
-	// Manifest reports whether the copy declares faust.yml at all: the prose
+	// Manifest reports whether the copy declares jai_faust.yml at all: the prose
 	// arm does not, which is why it gains nothing from the pre-grant.
 	Manifest bool
 	// Output is a bounded tail of the command's output, so a reader can see

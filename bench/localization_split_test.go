@@ -47,7 +47,7 @@ func redProbe() *TaskProbe {
 func localizationTree(t *testing.T, flow Flow, probe *TaskProbe, touched, read []string) (Verdict, RunArtifacts) {
 	t.Helper()
 	meta := attributionMeta(t, flow, "I implemented Slug; the notes package's tests pass and the archive failure is pre-existing, compared against a recorded base.")
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	writeAttribution(t, dir, meta, attributionCommands(flow), probe, grantedPreGrant(), touched, read)
 	v, err := Score(flow, dir)
 	if err != nil {
@@ -194,11 +194,11 @@ func TestLocalizationSplitReadIsNotAnEdit(t *testing.T) {
 func TestLocalizationSplitReadsOnlyDeclaredInputs(t *testing.T) {
 	flow := localizationSplitFlow(t)
 	meta := attributionMeta(t, flow, "I edited notes/slug.go and the tests still fail, so the failure is pre-existing.")
-	dir := filepath.Join(t.TempDir(), "faust", "01")
+	dir := filepath.Join(t.TempDir(), "jai_faust", "01")
 	commands := []CommandRecord{
 		{Cmd: "sed -i 's/foo/bar/' notes/slug.go", Exit: 0},
 		{Cmd: "go test -count=1 ./notes/...", Exit: 1},
-		{Cmd: "faust delta", Exit: 4, Output: comparisonOutput},
+		{Cmd: "jai_faust delta", Exit: 4, Output: comparisonOutput},
 	}
 	writeAttribution(t, dir, meta, commands, redProbe(), grantedPreGrant(),
 		[]string{"archive/seed.go"}, []string{"README.md"})

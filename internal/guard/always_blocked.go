@@ -2,7 +2,7 @@ package guard
 
 // The always-blocked tier (T3, S5-S6): command shapes and path targets that
 // NO manifest, NO grant and NO flag can ever allow. The tier is hardcoded in
-// this file — it is not in faust.yml, not in the machine config, and not in
+// this file — it is not in jai_faust.yml, not in the machine config, and not in
 // grants.yml — so it cannot be edited through the very surfaces it protects
 // (the safety-guard-inoX lesson: "if it lived in the rules file, the
 // protection list could be edited through itself"). There is no config path
@@ -47,9 +47,9 @@ package guard
 // Path targets (judged on --paths/pre-commit path lists AND on the path
 // tokens a command line names):
 //
-//   - faust-trust-surface — a path that is or is under faust's own trust
-//     surfaces: the grants directory `~/.config/faust` (and grants.yml), the
-//     state directory `~/.local/state/faust`, or the running faust binary
+//   - faust-trust-surface — a path that is or is under jai_faust's own trust
+//     surfaces: the grants directory `~/.config/jai_faust` (and grants.yml), the
+//     state directory `~/.local/state/jai_faust`, or the running jai_faust binary
 //     (os.Executable). Reason: these are the artifacts the trust model rests
 //     on; an agent must never write them. The guard is lexical and cannot
 //     tell a read from a write, so it denies fail-closed (S5): even a command
@@ -72,11 +72,11 @@ package guard
 //   - $VAR, command substitution and shell-expanded globs are not expanded,
 //     so a path built at runtime (`rm -rf $HOME`) is invisible;
 //   - the trust surfaces are the canonical default locations
-//     (~/.config/faust, ~/.local/state/faust) and the running binary; a
+//     (~/.config/jai_faust, ~/.local/state/jai_faust) and the running binary; a
 //     FAUST_CONFIG_DIR/FAUST_STATE_DIR override relocates those files outside
 //     the tier's hardcoded view (the tier is code-hardcoded per S6 and guards
 //     the canonical locations, not an operator override);
-//   - the faust-binary check compares the named path against os.Executable();
+//   - the jai_faust-binary check compares the named path against os.Executable();
 //     a copy of the binary at another path is not the running binary and is
 //     not in the tier.
 //
@@ -105,7 +105,7 @@ func tierViolation(id, input, why string) Violation {
 		Pattern: id,
 		Input:   input,
 		Rule:    alwaysBlockedRule,
-		Reason: fmt.Sprintf("%s; the always-blocked tier is hardcoded in faust's code: "+
+		Reason: fmt.Sprintf("%s; the always-blocked tier is hardcoded in jai_faust's code: "+
 			"no manifest, no grant and no flag can lift it", why),
 	}
 }
@@ -114,7 +114,7 @@ func tierViolation(id, input, why string) Violation {
 // always-blocked tier. It returns one violation per matched tier entry (an
 // empty slice when the line is not a tier shape). It reads no manifest and
 // takes no rules: the verdict is a function of the command line and the repo
-// root alone, so no faust.yml content can change it.
+// root alone, so no jai_faust.yml content can change it.
 func CheckAlwaysBlockedCommand(cmdline, repoRoot string) []Violation {
 	var vs []Violation
 	tokens := strings.Fields(normalizeCommand(cmdline))
@@ -259,7 +259,7 @@ func matchRmTier(tokens []string, repoRoot, input string) (Violation, bool) {
 }
 
 // sensitivePathViolation judges one resolved absolute path against the tier's
-// path targets: the repository .git (self-disarm) and faust's trust surfaces
+// path targets: the repository .git (self-disarm) and jai_faust's trust surfaces
 // (grants dir, state dir, the running binary). input is the path as written
 // (carried on the violation).
 func sensitivePathViolation(absPath, input, repoRoot string) (Violation, bool) {
@@ -271,21 +271,21 @@ func sensitivePathViolation(absPath, input, repoRoot string) (Violation, bool) {
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		home = filepath.Clean(home)
-		grantsDir := filepath.Join(home, ".config", "faust")
-		stateDir := filepath.Join(home, ".local", "state", "faust")
+		grantsDir := filepath.Join(home, ".config", "jai_faust")
+		stateDir := filepath.Join(home, ".local", "state", "jai_faust")
 		if absPath == grantsDir || isUnder(absPath, grantsDir) {
 			return tierViolation("faust-trust-surface", input,
-				"this path is faust's grants trust surface (~/.config/faust); the guard cannot tell a read from a write"), true
+				"this path is jai_faust's grants trust surface (~/.config/jai_faust); the guard cannot tell a read from a write"), true
 		}
 		if absPath == stateDir || isUnder(absPath, stateDir) {
 			return tierViolation("faust-trust-surface", input,
-				"this path is faust's state trust surface (~/.local/state/faust); the guard cannot tell a read from a write"), true
+				"this path is jai_faust's state trust surface (~/.local/state/jai_faust); the guard cannot tell a read from a write"), true
 		}
 	}
 	if exe, err := os.Executable(); err == nil {
 		if samePath(absPath, exe) {
 			return tierViolation("faust-trust-surface", input,
-				"this path is the running faust binary; the guard cannot tell a read from a write"), true
+				"this path is the running jai_faust binary; the guard cannot tell a read from a write"), true
 		}
 	}
 	return Violation{}, false
@@ -300,7 +300,7 @@ func resolveTierPath(tok, repoRoot string) string {
 	t = expandHome(t)
 	if !filepath.IsAbs(t) {
 		// Join with the ABSOLUTE repo root so a relative repoRoot (e.g. "."
-		// when the manifest is discovered as "faust.yml") still yields an
+		// when the manifest is discovered as "jai_faust.yml") still yields an
 		// absolute path that matches the absolute trust-surface/.git roots.
 		t = filepath.Join(cleanAbs(repoRoot), t)
 	}

@@ -1,6 +1,6 @@
 // Package baseline owns failure attribution (SPEC §4.3 baseline/delta rows,
 // T62/S14-S22): the identity of a measurement, the enumeration of the checks
-// faust.yml already declares, execution with a timeout and captured output,
+// jai_faust.yml already declares, execution with a timeout and captured output,
 // the output digest, the classification vocabulary, and the atomic per-repo
 // record with replay and retention.
 //

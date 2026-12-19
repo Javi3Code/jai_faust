@@ -1,8 +1,8 @@
 // Package bench implements the external self-measurement harness of SPEC
-// §12: flows run against a candidate repository in two arms (faust and
+// §12: flows run against a candidate repository in two arms (jai_faust and
 // prose), each leaving an artifact tree, and a deterministic scorer is the
 // ground truth for the four checks of the cold-build-test flow (§12.2).
-// No LLM judge, no network call and no change to the faust binary: the
+// No LLM judge, no network call and no change to the jai_faust binary: the
 // runner is an external tool, and scoring is a pure function of (flow
 // definition, artifact directory).
 package bench
@@ -16,14 +16,14 @@ import (
 	"strings"
 )
 
-// Arm is one experimental condition of a flow (SPEC §12.1): the faust arm
-// (faust.yml plus the AGENTS.md block) or the prose baseline (repo prose,
+// Arm is one experimental condition of a flow (SPEC §12.1): the jai_faust arm
+// (jai_faust.yml plus the AGENTS.md block) or the prose baseline (repo prose,
 // no manifest).
 type Arm string
 
 const (
 	// ArmFaust is the manifest-equipped arm.
-	ArmFaust Arm = "faust"
+	ArmFaust Arm = "jai_faust"
 	// ArmProse is the prose-only baseline arm.
 	ArmProse Arm = "prose"
 )
@@ -81,19 +81,19 @@ type Flow struct {
 	Skills []string `json:"skills,omitempty"`
 	// ZeroOnboarding opts a classic flow into the additive zero-onboarding
 	// check (land-and-consume): the run record must show the agent expanded
-	// the contract through the faust CLI instead of guessing it from prose.
+	// the contract through the jai_faust CLI instead of guessing it from prose.
 	// Optional and absent in every published flow, so no published check
 	// table or score tree moves.
 	ZeroOnboarding bool `json:"zero_onboarding,omitempty"`
 	// Provisioning opts a classic flow into the additive provisioning check
 	// (provision-agent, odd/tasks/faust-v5-provisioning.md W5, S1-S5, D6): the
 	// run record must show a successful, tolerant credit of a declared agent
-	// launch (`faust launch <name>`) AND a declared job run (`faust job <id>`) in
+	// launch (`jai_faust launch <name>`) AND a declared job run (`jai_faust job <id>`) in
 	// commands.jsonl. Optional and absent in every published flow, so no
 	// published check table or score tree moves.
 	Provisioning bool `json:"provisioning,omitempty"`
 	// MachinePreGrant opts a flow into the batch's machine-owner pre-grant (the
-	// same `faust grant --all` the attribution flow gets): the grant of the
+	// same `jai_faust grant --all` the attribution flow gets): the grant of the
 	// flow's declared capabilities must exist BEFORE the agent starts, because
 	// the provisioning runtime refuses to launch or run an ungranted capability
 	// (exit 5, nothing spawned). Optional and absent in every published flow:
@@ -142,8 +142,8 @@ func (f Flow) IsAttributionFlow() bool {
 
 // NeedsIdentity reports whether the flow's checks are decided by a base
 // comparison, and therefore need each disposable copy to carry a computable
-// git identity: faust's identity is (sha, tree_hash, diff_hash, dirty) and the
-// attribution flow's evidence is a faust baseline/delta measurement, which
+// git identity: jai_faust's identity is (sha, tree_hash, diff_hash, dirty) and the
+// attribution flow's evidence is a jai_faust baseline/delta measurement, which
 // measures nothing without one. The runner commits the pristine copy for such
 // a flow; every other flow keeps the copy it has always had (no repository),
 // so the two published flows' environment does not move.
@@ -153,9 +153,9 @@ func (f Flow) NeedsIdentity() bool {
 
 // NeedsMachinePreGrant reports whether the flow's measurement needs the
 // machine-owner grant of its declared capabilities to exist BEFORE the agent
-// starts: the attribution flow's instrument (`faust baseline`/`delta`) refuses
+// starts: the attribution flow's instrument (`jai_faust baseline`/`delta`) refuses
 // to run without one (exit 5, nothing executed), and the provisioning flow's
-// runtime (`faust launch`, `faust job`) refuses to spawn an ungranted
+// runtime (`jai_faust launch`, `jai_faust job`) refuses to spawn an ungranted
 // capability for the same reason. In a real repository that grant is a one-off
 // machine-owner action taken before any agent session; the batch models it so
 // the flow measures the agent's work, not whether an agent will grant itself.

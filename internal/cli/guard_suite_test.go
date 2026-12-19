@@ -1,6 +1,6 @@
 package cli
 
-// Behavior-level tests of `faust guard --suite [path]` (T9, S3-S5): the
+// Behavior-level tests of `jai_faust guard --suite [path]` (T9, S3-S5): the
 // committed guard policy suite a repo owns and runs in CI. Pinned through the
 // public interface (Main): exit codes from the existing six (0 every case
 // holds, 1 usage/conflicts, 2 malformed suite or invalid manifest, 3 suite or
@@ -55,7 +55,7 @@ func guardSuiteRepo(t *testing.T, manifest string) string {
 func runCLIWithStderr(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr strings.Builder
-	code := Main(args, "faust", &stdout, &stderr, "test")
+	code := Main(args, "jai_faust", &stdout, &stderr, "test")
 	return code, stdout.String(), stderr.String()
 }
 
@@ -284,7 +284,7 @@ func TestGuardSuiteNotFoundExit3(t *testing.T) {
 func TestGuardSuiteManifestMissingExit3(t *testing.T) {
 	repo := guardSuiteRepo(t, guardSuiteTestManifest)
 	writeSuiteFile(t, repo, "suite.json", allHoldSuite)
-	if err := os.Remove(filepath.Join(repo, "faust.yml")); err != nil {
+	if err := os.Remove(filepath.Join(repo, "jai_faust.yml")); err != nil {
 		t.Fatal(err)
 	}
 	code, _ := runCLI(t, "guard", "--suite", "suite.json")

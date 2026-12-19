@@ -1,6 +1,6 @@
 package cli
 
-// diff implements `faust diff check` (T5 of the agent-toolbox batch,
+// diff implements `jai_faust diff check` (T5 of the agent-toolbox batch,
 // S1-S3): the read-only judgment of the WORKING-TREE DIFF against the
 // contract. It reads the tracked modifications (`git diff --name-only`) and
 // the untracked paths (`git ls-files --others --exclude-standard`) — shelling
@@ -35,9 +35,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/guard"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/guard"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // diffCheckData is the data payload of the diff check envelope: the manifest
@@ -78,7 +78,7 @@ func runDiff(f flags, prog string, stdout, stderr io.Writer, positional []string
 	return runDiffCheck(f, prog, positional, stdout, stderr)
 }
 
-// runDiffCheck implements `faust diff check [path]`.
+// runDiffCheck implements `jai_faust diff check [path]`.
 func runDiffCheck(f flags, prog string, positional []string, stdout, stderr io.Writer) int {
 	const cmdName = "diff check"
 	// Resolve the manifest (a directory argument names the repository) and
@@ -363,7 +363,7 @@ func diffNotRepo(f flags, cmdName, repoRoot string, stdout io.Writer) int {
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     nil,
-				Description: "run diff check inside a git repository; faust never initializes one",
+				Description: "run diff check inside a git repository; jai_faust never initializes one",
 			}},
 		})
 		return 3

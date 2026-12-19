@@ -3,7 +3,7 @@ package grant
 // Proposal is a pending grant request an agent may write in the state dir
 // (T8/S7: the agent proposes, the human disposes). It records what was
 // requested and by whom; it grants nothing — every consumption point keeps
-// refusing (exit 5) until the owner runs `faust grant --allow`, the one
+// refusing (exit 5) until the owner runs `jai_faust grant --allow`, the one
 // command that turns a proposal into a machine grant.
 
 import (
@@ -15,7 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Javi3Code/faust/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/internal/atomicfs"
 )
 
 // FileName is the pending-proposal file inside the state dir.
@@ -48,7 +48,7 @@ func ProposalsPath() string {
 		return filepath.Join(d, ProposalFileName)
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "faust", ProposalFileName)
+	return filepath.Join(home, ".local", "state", "jai_faust", ProposalFileName)
 }
 
 // NewProposalStore creates a store pointing at the pending-proposal path.
@@ -145,7 +145,7 @@ func (s *ProposalStore) Get(capID string) (*Proposal, bool) {
 }
 
 // Consume removes and returns the proposal for the capability id. Called only
-// by the owner's grant disposition (`faust grant --allow --from-proposal`).
+// by the owner's grant disposition (`jai_faust grant --allow --from-proposal`).
 func (s *ProposalStore) Consume(capID string) (*Proposal, bool) {
 	p, ok := s.proposals[capID]
 	if ok {

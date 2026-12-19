@@ -1,6 +1,6 @@
 package cli
 
-// mcp implements `faust mcp --list|--serve` (T38/S10, v4).
+// mcp implements `jai_faust mcp --list|--serve` (T38/S10, v4).
 // --list: read-only, lists declared MCP capabilities with granted state
 // (granted | not_granted | expired).
 // --serve: starts an MCP server (stdio transport, resident, bounded by invocation).
@@ -24,10 +24,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/mcpserver"
-	"github.com/Javi3Code/faust/internal/suite"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/mcpserver"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // mcpGrantsLoadError reports the grants-file load failures SPEC §5.1 makes hard

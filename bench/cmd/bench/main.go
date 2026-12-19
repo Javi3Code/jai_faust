@@ -1,14 +1,14 @@
 // Command bench is the external runner and scorer of SPEC §12 agentic
 // flows (cold-build-test): it executes the two-arm loop against a
 // candidate repository and scores artifact trees deterministically. It
-// imports the bench package and nothing from the faust CLI internals, so
-// the faust binary stays untouched.
+// imports the bench package and nothing from the jai_faust CLI internals, so
+// the jai_faust binary stays untouched.
 package main
 
 import (
 	"os"
 
-	"github.com/Javi3Code/faust/bench"
+	"github.com/Javi3Code/jai_faust/bench"
 )
 
 func main() {

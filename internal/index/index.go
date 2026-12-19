@@ -1,13 +1,13 @@
 // Package index owns the machine-wide index: the scan that rebuilds it and
 // the cache read/write around it (SPEC §6.4, invariant 10). The index lives
-// at <state dir>/index.json (default ~/.local/state/faust, overridable via
+// at <state dir>/index.json (default ~/.local/state/jai_faust, overridable via
 // FAUST_STATE_DIR), is sorted by short, carries no timestamps, and is a pure
 // function of the discovered manifests: scan twice produces byte-identical
 // bytes (invariant 5). It is a cache: it may be deleted at any time and is
-// never the source of truth — the committed faust.yml in each repo is.
+// never the source of truth — the committed jai_faust.yml in each repo is.
 //
 // scan walks the filesystem only: it decodes and validates every discovered
-// faust.yml with internal/validate and spawns nothing, makes no network call
+// jai_faust.yml with internal/validate and spawns nothing, makes no network call
 // (invariant 9), and never enables or grants anything (invariant 7).
 package index
 
@@ -24,16 +24,16 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/atomicfs"
-	"github.com/Javi3Code/faust/internal/manifest"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // FileName is the index file name inside the state dir (SPEC §1.3).
 const FileName = "index.json"
 
 // DefaultDepth is the default --depth: directory levels below each root in
-// which a faust.yml may be discovered.
+// which a jai_faust.yml may be discovered.
 const DefaultDepth = 3
 
 // pruneDirs are directories scan never descends into (vendor/junk trees).
@@ -44,7 +44,7 @@ var pruneDirs = map[string]bool{
 }
 
 // StateDir returns the machine state directory: $FAUST_STATE_DIR when set,
-// else $HOME/.local/state/faust (invariant 10). Tests always override it so
+// else $HOME/.local/state/jai_faust (invariant 10). Tests always override it so
 // they never touch the real home dir, consistent with the FAUST_CONFIG_DIR
 // pattern in internal/manifest.
 func StateDir() string {
@@ -52,7 +52,7 @@ func StateDir() string {
 		return d
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "faust")
+	return filepath.Join(home, ".local", "state", "jai_faust")
 }
 
 // DefaultIndexPath is the canonical index location.
@@ -169,7 +169,7 @@ type ScanResult struct {
 	Invalid   []manifest.Issue // violations of invalid manifests, path-prefixed
 }
 
-// Scan walks the roots, decodes and validates every faust.yml it finds, and
+// Scan walks the roots, decodes and validates every jai_faust.yml it finds, and
 // rebuilds the index. The index is written only when every discovered
 // manifest is valid (validate-before-write); otherwise ScanResult.Invalid
 // carries the violations and nothing is written. Roots default to the
@@ -254,7 +254,7 @@ func Scan(opts ScanOptions) (*ScanResult, error) {
 }
 
 // walk descends one root and collects indexed entries plus path-prefixed
-// violations for invalid manifests. Symlinked faust.yml files are skipped:
+// violations for invalid manifests. Symlinked jai_faust.yml files are skipped:
 // the manifest must be a regular file inside the repository.
 func walk(root string, depth int, configPath string) ([]Entry, []manifest.Issue, error) {
 	var entries []Entry
@@ -276,7 +276,7 @@ func walk(root string, depth int, configPath string) ([]Entry, []manifest.Issue,
 			}
 			return nil
 		}
-		if d.Name() != "faust.yml" {
+		if d.Name() != "jai_faust.yml" {
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
@@ -302,7 +302,7 @@ func walk(root string, depth int, configPath string) ([]Entry, []manifest.Issue,
 			if res.NotFound {
 				invalid = append(invalid, manifest.Issue{
 					Code:    "not_found",
-					Message: p + ": faust.yml not found",
+					Message: p + ": jai_faust.yml not found",
 				})
 			}
 			return nil

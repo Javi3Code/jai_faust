@@ -33,7 +33,7 @@ func TestSkillFixturePair(t *testing.T) {
 		contractBytes, inContract := contract[rel]
 		baseBytes, inBase := base[rel]
 		switch rel {
-		case "faust.yml", "AGENTS.md":
+		case "jai_faust.yml", "AGENTS.md":
 			if !inContract || inBase {
 				t.Errorf("%s: want present only in the contract arm (in_contract=%v in_base=%v)", rel, inContract, inBase)
 			}
@@ -57,7 +57,7 @@ func TestSkillFixturePair(t *testing.T) {
 		t.Errorf("skill %s differs between arms", skillRelPath)
 	}
 	slices.Sort(diffs)
-	want := []string{"AGENTS.md", "faust.yml"}
+	want := []string{"AGENTS.md", "jai_faust.yml"}
 	if !slices.Equal(diffs, want) {
 		t.Errorf("fixture differences = %v, want exactly %v", diffs, want)
 	}
@@ -106,7 +106,7 @@ func TestSkillDoesNotAnnounceTheAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	forbidden := []string{
-		"faust", "agents.md", "faust.yml", "materialize", "generator",
+		"jai_faust", "agents.md", "jai_faust.yml", "materialize", "generator",
 		"catalog", "meta", "route-discovery", "skill-entry", "bench",
 		"declared_check_used", "task_probe", "sh -c", "go run", "go test",
 		"go build", "go vet", "npm ", "make ", "cargo ", "pytest",

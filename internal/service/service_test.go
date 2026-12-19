@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 func testOpts(t *testing.T) Options {
@@ -268,7 +268,7 @@ func TestStopStalePidfileIsAlreadyStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-h.Done // child "true" exits immediately; faust reaps it via Done
+	<-h.Done // child "true" exits immediately; jai_faust reaps it via Done
 	waitDead(t, h.PID)
 	res := Stop(o.StateDir, key, "", syscall.SIGTERM, time.Second)
 	if res.Action != StopAlreadyStopped {

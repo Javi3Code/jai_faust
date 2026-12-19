@@ -1,12 +1,12 @@
 package manifest
 
 // Tools and handoff sections (T7 of the agent-toolbox batch, S1-S4):
-// declarative knowledge an agent reads, never code faust runs. The tools
+// declarative knowledge an agent reads, never code jai_faust runs. The tools
 // allowlist names the sanctioned tools for this repo so an agent does not
 // have to guess from training data or carry a full tool manifest in its
 // window; the handoff section names what a work unit must report at its
 // end. Nothing here is ever executed and nothing is resolved to a binary
-// path — faust must not pretend to verify a tool exists, because that
+// path — jai_faust must not pretend to verify a tool exists, because that
 // would be execution (invariant 9). Both sections fail closed at decode
 // time, like the rest of the document, and a manifest without them behaves
 // byte-identically everywhere (S3: additive only within version 1).

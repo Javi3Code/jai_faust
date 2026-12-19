@@ -12,8 +12,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/Javi3Code/faust/internal/index"
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/index"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 // scanData is the data payload of the scan envelope.
@@ -135,7 +135,7 @@ func scanFailure(f flags, violations []manifest.Issue, stdout io.Writer) int {
 			Next: []NextEntry{{
 				By:          "user",
 				Command:     nil,
-				Description: "fix or remove the invalid faust.yml files, then re-run faust scan",
+				Description: "fix or remove the invalid jai_faust.yml files, then re-run jai_faust scan",
 			}},
 		})
 		return 2

@@ -1,6 +1,6 @@
 package cli
 
-// plan implements `faust plan [path]` (S3-S6 of the faust-agent-baseline
+// plan implements `jai_faust plan [path]` (S3-S6 of the faust-agent-baseline
 // batch): the resolved environment plan an agent consumes on landing, and the
 // first shipped slice of docs/ai/AGENT-ENV.md H2. It is a pure read
 // (invariant 9): it loads nothing, executes nothing, writes nothing and makes
@@ -9,7 +9,7 @@ package cli
 // plan is not a loader. For the landing agent (S2/S3): an ungranted or
 // expired capability states the owner-only grant path in `next` (never a
 // runnable grant, S28.1), and a granted one carries the one-line `how` that
-// exercises it when faust has an invocation for its type. Every capability
+// exercises it when jai_faust has an invocation for its type. Every capability
 // also carries the additive one-line `summary` of what it IS (faust-completion-
 // pass S2), and data hands over the contract the manifest already declares —
 // `context_docs`, `context_links` and `manifest_version` (S1) — the same
@@ -20,7 +20,7 @@ package cli
 // and grants state they were computed from — and nothing in it executes.
 //
 // Idempotency statement (SPEC §4.5, written before the implementation): the
-// output is a pure function of faust.yml, the grants file and the clock at
+// output is a pure function of jai_faust.yml, the grants file and the clock at
 // read time (expiry is a static check, no daemon). Running the same command
 // twice against the same inputs emits a byte-identical faust/v1 document and
 // exits 0; the second run changes no observable state, because there is none.
@@ -35,21 +35,21 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/faust/internal/grant"
-	"github.com/Javi3Code/faust/internal/schema"
-	"github.com/Javi3Code/faust/internal/suite"
-	"github.com/Javi3Code/faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // planCapability is one declared capability with its grant state. The status
 // vocabulary is the one mcp --list already serves: granted | not_granted |
 // expired (SPEC §5.1); expires_at travels exactly when the grant carries one.
-// How (S3) travels only on a granted capability whose type faust can
+// How (S3) travels only on a granted capability whose type jai_faust can
 // exercise, and is omitted entirely otherwise — never null, never empty.
 // Summary (faust-completion-pass S2) travels on every capability, granted and
-// ungranted alike: the one-line statement of what the capability IS in faust's
+// ungranted alike: the one-line statement of what the capability IS in jai_faust's
 // vocabulary (declaration vs invocation; the tooling types are declared and
-// never loaded by faust). It never presents an ungranted capability as usable
+// never loaded by jai_faust). It never presents an ungranted capability as usable
 // and never names a runnable grant command.
 type planCapability struct {
 	ID          string `json:"id"`
@@ -64,59 +64,59 @@ type planCapability struct {
 
 // capabilitySummary is the one-line statement of what a capability is, for
 // exactly the capability types suite.Resolve emits (faust-completion-pass S2):
-// checks, services, setup, agents and jobs are invocations faust performs only
+// checks, services, setup, agents and jobs are invocations jai_faust performs only
 // once granted; mcp, skills, subagents, permissions and model are declarations
-// faust never loads — the harness loads them, once granted. Every summary
+// jai_faust never loads — the harness loads them, once granted. Every summary
 // states the grant gate, so no ungranted capability is ever presented as
-// usable, and none names a runnable grant command (never `faust grant --allow
-// ...`, never `faust grant --all`).
+// usable, and none names a runnable grant command (never `jai_faust grant --allow
+// ...`, never `jai_faust grant --all`).
 func capabilitySummary(typ string) string {
 	switch typ {
 	case "checks":
-		return "the declared check set: faust measures these commands (faust check, baseline, delta) only when this capability is granted"
+		return "the declared check set: jai_faust measures these commands (jai_faust check, baseline, delta) only when this capability is granted"
 	case "services":
-		return "a declared service: faust starts it and probes its readiness (faust up) only when this capability is granted"
+		return "a declared service: jai_faust starts it and probes its readiness (jai_faust up) only when this capability is granted"
 	case "setup":
-		return "the declared setup validation commands: faust runs them with faust up after services are ready, only when this capability is granted"
+		return "the declared setup validation commands: jai_faust runs them with jai_faust up after services are ready, only when this capability is granted"
 	case "agents":
-		return "a declared agent: faust launches it (faust launch <name>) only when this capability is granted"
+		return "a declared agent: jai_faust launches it (jai_faust launch <name>) only when this capability is granted"
 	case "jobs":
-		return "a declared job: faust runs it (faust job <id>) only when this capability is granted"
+		return "a declared job: jai_faust runs it (jai_faust job <id>) only when this capability is granted"
 	case "mcp":
-		return "a declared MCP server: faust never loads it; the harness loads it when this capability is granted"
+		return "a declared MCP server: jai_faust never loads it; the harness loads it when this capability is granted"
 	case "skills":
-		return "a declared skill file: faust never loads skills; the harness loads it when this capability is granted"
+		return "a declared skill file: jai_faust never loads skills; the harness loads it when this capability is granted"
 	case "subagents":
-		return "a declared subagent definition: faust never loads subagents; the harness loads it when this capability is granted"
+		return "a declared subagent definition: jai_faust never loads subagents; the harness loads it when this capability is granted"
 	case "permissions":
-		return "a declared permission token set: faust states the declaration and never applies it; any consumer sees the tokens only once this capability is granted"
+		return "a declared permission token set: jai_faust states the declaration and never applies it; any consumer sees the tokens only once this capability is granted"
 	case "model":
-		return "a declared model hint: faust never loads models; the harness selects one only when this capability is granted"
+		return "a declared model hint: jai_faust never loads models; the harness selects one only when this capability is granted"
 	}
 	// suite.Resolve emits only the ten types above; the fallback keeps the
 	// additive member non-empty for any future type instead of shipping a hole.
-	return "a declared capability: faust states the declaration and never loads or invokes it; it is effective only once granted"
+	return "a declared capability: jai_faust states the declaration and never loads or invokes it; it is effective only once granted"
 }
 
-// capabilityHow names the faust invocation that exercises a granted
+// capabilityHow names the jai_faust invocation that exercises a granted
 // capability (S3), for exactly the capability types suite.Resolve emits:
-// checks → faust check, services → faust up <name>, setup → faust up,
-// agents → faust launch <name>, jobs → faust job <id>. Every other type
+// checks → jai_faust check, services → jai_faust up <name>, setup → jai_faust up,
+// agents → jai_faust launch <name>, jobs → jai_faust job <id>. Every other type
 // (mcp, skills, subagents, permissions, model) is loaded by the harness —
-// faust has no loader semantics — so those carry no invocation and no `how`
+// jai_faust has no loader semantics — so those carry no invocation and no `how`
 // key.
 func capabilityHow(typ, name string) (string, bool) {
 	switch typ {
 	case "checks":
-		return "faust check", true
+		return "jai_faust check", true
 	case "services":
-		return "faust up " + name, true
+		return "jai_faust up " + name, true
 	case "setup":
-		return "faust up", true
+		return "jai_faust up", true
 	case "agents":
-		return "faust launch " + name, true
+		return "jai_faust launch " + name, true
 	case "jobs":
-		return "faust job " + name, true
+		return "jai_faust job " + name, true
 	}
 	return "", false
 }
@@ -124,7 +124,7 @@ func capabilityHow(typ, name string) (string, bool) {
 // planNext is the envelope's ask-the-human entry for one ungranted or
 // expired capability (S2, shaped by SPEC §4.2): by "user", command null, the
 // capability named as type/name, and the statement that only the machine's
-// owner grants it. Never a runnable grant command and never `faust grant
+// owner grants it. Never a runnable grant command and never `jai_faust grant
 // --all` (S28.1): the agent's ask is the proposal, the owner's disposition
 // is the grant.
 func planNext(cap planCapability) NextEntry {
@@ -132,7 +132,7 @@ func planNext(cap planCapability) NextEntry {
 		By:      "user",
 		Command: nil,
 		Description: fmt.Sprintf(
-			"capability %s is %s: only the machine's owner grants capabilities; the agent asks with faust grant --propose %s and the owner decides",
+			"capability %s is %s: only the machine's owner grants capabilities; the agent asks with jai_faust grant --propose %s and the owner decides",
 			cap.ID, cap.Status, cap.ID),
 	}
 }

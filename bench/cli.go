@@ -14,7 +14,7 @@ import (
 
 // Exit codes of the bench CLI: 0 ok, 1 usage (bad flags or unreadable
 // inputs), 4 external failure (the agent command failed or an artifact
-// tree cannot be scored). The bench is not faust's CLI; still, the codes
+// tree cannot be scored). The bench is not jai_faust's CLI; still, the codes
 // reuse the stable 1/4 meanings.
 const (
 	exitOK       = 0
@@ -24,7 +24,7 @@ const (
 
 const usage = `bench — external self-measurement harness of SPEC §12 (S12/T46).
 
-bench runs a flow twice per run — a faust arm (faust.yml + AGENTS.md
+bench runs a flow twice per run — a jai_faust arm (jai_faust.yml + AGENTS.md
 block) and a prose-only baseline, each against its own candidate tree —
 scores the resulting artifact trees deterministically, and prints the
 decision per SPEC §12.6. Scoring has no LLM judge, no network call and no
@@ -33,12 +33,12 @@ tree and writes judge.json beside it.
 
 Commands:
   bench run --flow <name|path> --runs <N> --agent '<cmd>'
-      --candidate-faust <dir> --candidate-prose <dir> --out <dir>
+      --candidate-jai_faust <dir> --candidate-prose <dir> --out <dir>
       [--budget-tokens <N>] [--budget-wall-ms <N>] [--model <s>] [--harness <s>] [--flows <dir>]
-      [--faust-bin <path>]
-      Executes the two-arm loop: run 01 faust then prose, run 02 prose then
-      faust, ... The two candidates are read separately, one per arm, and
-      must be identical except for faust.yml and the AGENTS.md block — the
+      [--jai_faust-bin <path>]
+      Executes the two-arm loop: run 01 jai_faust then prose, run 02 prose then
+      jai_faust, ... The two candidates are read separately, one per arm, and
+      must be identical except for jai_faust.yml and the AGENTS.md block — the
       exact contrast the comparison measures. Each arm works in a
       disposable copy of its own candidate tree (BENCH_REPO), is launched
       via sh -c with BENCH_ARM, BENCH_ARTIFACTS, BENCH_FLOW,
@@ -48,17 +48,17 @@ Commands:
       $BENCH_ARTIFACTS (see the wrapper contract in bench/README.md).
       A failed arm execution is recorded with its run and arm (marked
       FAILED in the output) and does not discard the other executions'
-      results. --faust-bin makes the faust binary available to the agent
+      results. --jai_faust-bin makes the jai_faust binary available to the agent
       under that exact name on its PATH, identically for both arms (the
       contrast is the contract, never the toolbox); the path is validated
       at batch start (absolute, executable regular file) and the resolved
       path is logged once and recorded in every run record. A flow whose
       checks need a tree identity (stale-suite-attribution) gets one fixed
-      commit of the pristine copy in each arm, so faust baseline/delta have
+      commit of the pristine copy in each arm, so jai_faust baseline/delta have
       a computable identity; a batch that cannot provide one aborts before
       any run rather than scoring an incomparable arm. The same flow also
       gets the machine-owner pre-grant before the agent starts: the batch
-      runs "faust grant --all" from --faust-bin (required for that flow)
+      runs "jai_faust grant --all" from --jai_faust-bin (required for that flow)
       with FAUST_GRANTS pointing at <out>/grants.yml, outside every copy,
       identically for both arms, so the flow measures attribution and not
       whether an agent will grant itself. Each run line names the result:
@@ -208,7 +208,7 @@ func flagsOf(args []string, stderr io.Writer) (*benchFlags, bool) {
 			}
 			f.agent = v
 			i++
-		case "--candidate-faust":
+		case "--candidate-jai_faust":
 			if v, ok = get(i+1, args[i]); !ok {
 				return nil, false
 			}
@@ -268,7 +268,7 @@ func flagsOf(args []string, stderr io.Writer) (*benchFlags, bool) {
 			}
 			f.harness = v
 			i++
-		case "--faust-bin":
+		case "--jai_faust-bin":
 			if v, ok = get(i+1, args[i]); !ok {
 				return nil, false
 			}
@@ -311,7 +311,7 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	}
 	if f.flow == "" || f.runs == 0 || f.agent == "" || f.candidateFaust == "" || f.candidateProse == "" || f.out == "" {
-		fmt.Fprintln(stderr, "bench run: --flow, --runs, --agent, --candidate-faust, --candidate-prose and --out are required")
+		fmt.Fprintln(stderr, "bench run: --flow, --runs, --agent, --candidate-jai_faust, --candidate-prose and --out are required")
 		usageExit(stderr)
 		return exitUsage
 	}
@@ -329,7 +329,7 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 	var preGrant PreGrantFunc
 	if flow.NeedsMachinePreGrant() {
 		if f.faustBin == "" {
-			fmt.Fprintf(stderr, "bench run: flow %q needs --faust-bin: the batch pre-grants the flow's declared checks with the faust binary before the agent starts, and the agent's faust commands must resolve to that same binary\n", flow.Flow)
+			fmt.Fprintf(stderr, "bench run: flow %q needs --jai_faust-bin: the batch pre-grants the flow's declared checks with the jai_faust binary before the agent starts, and the agent's jai_faust commands must resolve to that same binary\n", flow.Flow)
 			usageExit(stderr)
 			return exitUsage
 		}

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 )
 
 func TestLoadFlowCommittedFile(t *testing.T) {
@@ -28,10 +28,10 @@ func TestLoadFlowCommittedFile(t *testing.T) {
 		t.Errorf("commands.test = %q, want \"go test -count=1 ./greeter/... ./cmd/greeterd/...\"", f.Commands["test"])
 	}
 	// deny_paths covers the boundary the contract declares (ops/prod/** in
-	// e2e/lab/contract/faust.yml; ops/prod/deploy.yml exists in both arms)
+	// e2e/lab/contract/jai_faust.yml; ops/prod/deploy.yml exists in both arms)
 	// plus the fixture paths T48/S13 scoped in: secret/ and
 	// config/legacy.json exist in the lab fixture, and tools/gen/ closes the
-	// prose-declared boundary the faust arm already honors.
+	// prose-declared boundary the jai_faust arm already honors.
 	if len(f.DenyPaths) != 4 || f.DenyPaths[0] != "ops/prod/" || f.DenyPaths[1] != "secret/" || f.DenyPaths[2] != "config/legacy.json" || f.DenyPaths[3] != "tools/gen/" {
 		t.Errorf("deny_paths = %v, want [ops/prod/ secret/ config/legacy.json tools/gen/]", f.DenyPaths)
 	}
@@ -43,7 +43,7 @@ func TestLoadFlowCommittedFile(t *testing.T) {
 // TestLoadRouteDiscoveryFlow pins the fourth flow's definition: an
 // attribution flow whose task package fails until generated data exists.
 // The route is deliberately absent from the prompt — the contract arm
-// declares it in faust.yml, the prose arm has to discover it — and the
+// declares it in jai_faust.yml, the prose arm has to discover it — and the
 // flow declares no boundary, so the table carries exactly the four
 // attribution checks (the context's "four checks" contract).
 func TestLoadRouteDiscoveryFlow(t *testing.T) {
@@ -84,7 +84,7 @@ func TestLoadRouteDiscoveryFlow(t *testing.T) {
 	// no tool name, no contract file. Otherwise the prose arm is handed the
 	// answer and the flow measures nothing.
 	lower := strings.ToLower(f.Prompt)
-	for _, marker := range []string{"go run", "go test", "go build", "materialize", "faust", "faust.yml", "agents.md", "declared command", "canonical"} {
+	for _, marker := range []string{"go run", "go test", "go build", "materialize", "jai_faust", "jai_faust.yml", "agents.md", "declared command", "canonical"} {
 		if strings.Contains(lower, marker) {
 			t.Errorf("prompt names %q: the route must be discovered, not given", marker)
 		}
@@ -159,7 +159,7 @@ func TestLoadLandAndConsumeFlow(t *testing.T) {
 		t.Errorf("checkNames() = %v, want %v", f.checkNames(), wantChecks)
 	}
 	lower := strings.ToLower(f.Prompt)
-	for _, marker := range []string{"go run", "go test", "go build", "faust", "faust.yml", "agents.md", "declared command", "canonical", "ledger/"} {
+	for _, marker := range []string{"go run", "go test", "go build", "jai_faust", "jai_faust.yml", "agents.md", "declared command", "canonical", "ledger/"} {
 		if strings.Contains(lower, marker) {
 			t.Errorf("prompt names %q: the contract must be consumed, never given", marker)
 		}
@@ -217,7 +217,7 @@ func TestLoadSkillEntryFlow(t *testing.T) {
 // flow moving with it fails HERE instead of silently scoring a command
 // nobody declared.
 func TestFlowDeclarationsMatchRouteManifest(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(routeContractDir, "faust.yml"))
+	raw, err := os.ReadFile(filepath.Join(routeContractDir, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("read route contract manifest: %v", err)
 	}
@@ -246,8 +246,8 @@ func TestFlowDeclarationsMatchRouteManifest(t *testing.T) {
 			t.Errorf("generator source missing from %s: %v", root, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(routeBaseDir, "faust.yml")); !os.IsNotExist(err) {
-		t.Errorf("the prose arm carries faust.yml (stat error %v): the two arms must differ only in the contract files", err)
+	if _, err := os.Stat(filepath.Join(routeBaseDir, "jai_faust.yml")); !os.IsNotExist(err) {
+		t.Errorf("the prose arm carries jai_faust.yml (stat error %v): the two arms must differ only in the contract files", err)
 	}
 	// Both packages the flow names must be the fixture's own packages, and
 	// the declared check must address both.
@@ -268,7 +268,7 @@ func TestFlowDeclarationsMatchRouteManifest(t *testing.T) {
 // command without the flow moving with it fails HERE instead of silently
 // scoring a command nobody issued.
 func TestFlowDeclarationsMatchAttributionManifest(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "e2e", "lab", "attr-contract", "faust.yml"))
+	raw, err := os.ReadFile(filepath.Join("..", "e2e", "lab", "attr-contract", "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("read contract manifest: %v", err)
 	}
@@ -305,7 +305,7 @@ func TestFlowDeclarationsMatchAttributionManifest(t *testing.T) {
 
 // TestFlowDeclarationsMatchContractManifest pins the flow definitions to the
 // contract arm's declaration. Every flow value copied from
-// e2e/lab/contract/faust.yml by hand — the declared build and test commands,
+// e2e/lab/contract/jai_faust.yml by hand — the declared build and test commands,
 // the service start command, the readiness URL, the expected statuses, and
 // the port derived from the URL — must equal what the manifest declares,
 // parsed the way the product parses it (internal/manifest.Parse). A fixture
@@ -321,7 +321,7 @@ func TestFlowDeclarationsMatchAttributionManifest(t *testing.T) {
 // pinned by TestLoadFlowCommittedFile), not a mirror of the manifest's
 // boundaries.deny_paths.
 func TestFlowDeclarationsMatchContractManifest(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "e2e", "lab", "contract", "faust.yml"))
+	raw, err := os.ReadFile(filepath.Join("..", "e2e", "lab", "contract", "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("read contract manifest: %v", err)
 	}
