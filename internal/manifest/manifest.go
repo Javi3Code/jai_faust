@@ -235,16 +235,33 @@ type Subagent struct {
 }
 
 // AgentDecl is one optional tooling.agents entry (S1 of
-// faust-agent-contract-ergonomics): declarative knowledge of an agent the
-// project works with — name required and unique within the section, why and
-// when optional documentation. It is not a capability: it never creates a
-// grant, never activates an agent, never spawns a process and never writes
-// another harness's configuration. faust renders it in `show` (text and
-// --json) and nothing more.
+// faust-agent-contract-ergonomics, extended by v5 provisioning): declarative
+// knowledge of an agent the project works with — name required and unique
+// within the section, why and when optional documentation. The optional
+// cmd/cwd/env fields (v5 W1b) declare how `faust launch` (a later unit)
+// spawns the agent: cmd is run via sh -c (invariant 11), cwd is repo-relative
+// under the jobs containment rule, and env is subject to the ${VAR} whitelist.
+// A declared agent is the agents/<name> capability (W2): the declaration
+// itself never spawns and never writes another harness's configuration —
+// launch does, only under a matching machine grant. cmd stays optional at
+// decode so existing declarations remain valid; the launch runtime rejects an
+// agent that declares none. faust renders the declaration in `show` (text and
+// --json).
 type AgentDecl struct {
 	Name string `yaml:"name"`
 	Why  string `yaml:"why,omitempty"`
 	When string `yaml:"when,omitempty"`
+	// Cmd is the command string faust spawns via sh -c when the agent is
+	// launched (invariant 11: sh runs the manifest's own cmd string, verbatim,
+	// once). Subject to the ${VAR} whitelist like every other manifest string.
+	Cmd string `yaml:"cmd,omitempty"`
+	// Cwd is the repo-relative working directory of the launched agent; the
+	// same lexical containment rule jobs use (an absolute path or a .. escape
+	// is containment_violation). Subject to the ${VAR} whitelist.
+	Cwd string `yaml:"cwd,omitempty"`
+	// Env is the environment passed to the launched agent, subject to the
+	// ${VAR} whitelist like every other manifest string.
+	Env map[string]string `yaml:"env,omitempty"`
 }
 
 type Permissions struct {

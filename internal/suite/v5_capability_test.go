@@ -176,9 +176,11 @@ func TestV5AgentWithoutWhyWhenCarriesEmptyStrings(t *testing.T) {
 }
 
 func TestV5AgentDocumentNormalizesEmptySections(t *testing.T) {
-	// An agent in a repo that sanctions no tool, declares no context.docs and
-	// no prompts still gets a stable document shape: empty lists, never absent
-	// keys (the MCP tools precedent).
+	// An agent in a repo that sanctions no tool, declares no context.docs,
+	// no prompts and no spawn declaration still gets a stable document shape:
+	// empty lists / empty strings / an empty map, never absent keys (the MCP
+	// tools precedent). The v5 W1b spawn fields (cmd/cwd/env) ride the same
+	// normalization so the shape is stable and the fingerprint deterministic.
 	m := parseV5Manifest(t, `version: 1
 name: bare
 short: bare
@@ -203,6 +205,84 @@ tooling:
 	prompts, ok := cap.Doc["prompts"].([]map[string]any)
 	if !ok || len(prompts) != 0 {
 		t.Fatalf("doc.prompts = %#v, want an empty list", cap.Doc["prompts"])
+	}
+	if cap.Doc["cmd"] != "" {
+		t.Fatalf("doc.cmd = %v, want an empty string when the agent declares none", cap.Doc["cmd"])
+	}
+	if cap.Doc["cwd"] != "" {
+		t.Fatalf("doc.cwd = %v, want an empty string when the agent declares none", cap.Doc["cwd"])
+	}
+	env, ok := cap.Doc["env"].(map[string]string)
+	if !ok || len(env) != 0 {
+		t.Fatalf("doc.env = %#v, want an empty map when the agent declares none", cap.Doc["env"])
+	}
+}
+
+// v5AgentSpawnManifest declares an agent carrying the v5 W1b spawn
+// declaration (cmd/cwd/env) alongside the W2 provisioning inputs.
+const v5AgentSpawnManifest = `version: 1
+name: v5spawn
+short: v5spawn
+purpose: Agent spawn declaration test manifest.
+path: "."
+tooling:
+  agents:
+    - name: builder
+      why: builds the repo
+      when: on demand
+      cmd: make build
+      cwd: backend
+      env:
+        MODE: release
+        LEVEL: "2"
+`
+
+func TestV5AgentDocumentCarriesSpawnDeclaration(t *testing.T) {
+	m := parseV5Manifest(t, v5AgentSpawnManifest)
+	cap := v5FindCap(Resolve(m, "/scratch/v5-repo"), "agents/builder")
+	if cap == nil {
+		t.Fatal("agents/builder capability missing")
+	}
+	if cap.Doc["cmd"] != "make build" {
+		t.Fatalf("doc.cmd = %v, want 'make build'", cap.Doc["cmd"])
+	}
+	if cap.Doc["cwd"] != "backend" {
+		t.Fatalf("doc.cwd = %v, want backend", cap.Doc["cwd"])
+	}
+	env, ok := cap.Doc["env"].(map[string]string)
+	if !ok || len(env) != 2 || env["MODE"] != "release" || env["LEVEL"] != "2" {
+		t.Fatalf("doc.env = %#v, want {MODE:release LEVEL:2}", cap.Doc["env"])
+	}
+}
+
+func TestV5AgentSpawnDriftStalesFingerprint(t *testing.T) {
+	// A command or working-directory edit is a provisioning-input change: it
+	// changes the canonical document and therefore the fingerprint, staling
+	// the grant under fail-closed drift (the parent's W1b decision).
+	base := v5FindCap(Resolve(parseV5Manifest(t, v5AgentSpawnManifest), "/scratch/v5-repo"), "agents/builder")
+	if base == nil {
+		t.Fatal("agents/builder missing")
+	}
+	cases := []struct {
+		name string
+		edit func(string) string
+	}{
+		{"cmd", func(s string) string { return strings.Replace(s, "cmd: make build", "cmd: make build-all", 1) }},
+		{"cwd", func(s string) string { return strings.Replace(s, "cwd: backend", "cwd: frontend", 1) }},
+		{"env value", func(s string) string { return strings.Replace(s, "MODE: release", "MODE: debug", 1) }},
+	}
+	for _, tc := range cases {
+		drifted := tc.edit(v5AgentSpawnManifest)
+		if drifted == v5AgentSpawnManifest {
+			t.Fatalf("%s: the fixture no longer contains the text this case edits", tc.name)
+		}
+		got := v5FindCap(Resolve(parseV5Manifest(t, drifted), "/scratch/v5-repo"), "agents/builder")
+		if got == nil {
+			t.Fatalf("%s: agents/builder missing after drift", tc.name)
+		}
+		if got.Fingerprint == base.Fingerprint {
+			t.Fatalf("%s drift left the agent fingerprint unchanged: %s", tc.name, base.Fingerprint)
+		}
 	}
 }
 

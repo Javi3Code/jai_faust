@@ -287,14 +287,16 @@ func jobDepCycles(jobs []Job) []Issue {
 }
 
 // checkProvisioningVars applies the SPEC §3.4 ${VAR} whitelist to the new
-// string fields: prompts[].text, jobs[].cmd, jobs[].cwd and the jobs[].env
-// values. It runs only when a section is declared, so a manifest without
-// prompts or jobs never reads the machine config and behaves byte-identically
-// everywhere. A machine config that cannot be read is reported by the
-// whitelist-owning surfaces (faust validate reports config_invalid and exits
-// 2); skipping here avoids double-reporting the same cause.
+// string fields: prompts[].text, jobs[].cmd, jobs[].cwd, the jobs[].env
+// values and — v5 W1b — the agent spawn declaration tooling.agents[].cmd,
+// tooling.agents[].cwd and the tooling.agents[].env values. It runs only when
+// a section carrying such a string is declared, so a manifest without prompts,
+// jobs or an agent spawn declaration never reads the machine config and behaves
+// byte-identically everywhere. A machine config that cannot be read is reported
+// by the whitelist-owning surfaces (faust validate reports config_invalid and
+// exits 2); skipping here avoids double-reporting the same cause.
 func checkProvisioningVars(m *Manifest) []Issue {
-	if len(m.Prompts) == 0 && len(m.Jobs) == 0 {
+	if !hasProvisioningVarInputs(m) {
 		return nil
 	}
 	allowed, err := LoadWhitelist("")
@@ -324,7 +326,44 @@ func checkProvisioningVars(m *Manifest) []Issue {
 			add(CheckVars(j.Env[k], allowed), fmt.Sprintf("jobs[%d].env.%s", i, k))
 		}
 	}
+	// v5 W1b: the agent spawn declaration (cmd/cwd/env) is subject to the same
+	// ${VAR} whitelist as the jobs fields; env keys are judged in sorted order
+	// so the violation order is deterministic.
+	if m.Tooling != nil {
+		for i := range m.Tooling.Agents {
+			ag := &m.Tooling.Agents[i]
+			add(CheckVars(ag.Cmd, allowed), fmt.Sprintf("tooling.agents[%d].cmd", i))
+			add(CheckVars(ag.Cwd, allowed), fmt.Sprintf("tooling.agents[%d].cwd", i))
+			keys := make([]string, 0, len(ag.Env))
+			for k := range ag.Env {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				add(CheckVars(ag.Env[k], allowed), fmt.Sprintf("tooling.agents[%d].env.%s", i, k))
+			}
+		}
+	}
 	return issues
+}
+
+// hasProvisioningVarInputs reports whether any section carries a string the
+// ${VAR} whitelist must judge: prompts, jobs, or an agent spawn declaration
+// (cmd/cwd/env). When it is false the machine config is never read, so a
+// manifest without any of them behaves byte-identically everywhere (the
+// additive-within-version-1 guarantee the provisioning sections keep).
+func hasProvisioningVarInputs(m *Manifest) bool {
+	if len(m.Prompts) > 0 || len(m.Jobs) > 0 {
+		return true
+	}
+	if m.Tooling != nil {
+		for _, ag := range m.Tooling.Agents {
+			if ag.Cmd != "" || ag.Cwd != "" || len(ag.Env) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isPromptWhen(s string) bool {

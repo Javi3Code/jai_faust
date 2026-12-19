@@ -457,3 +457,110 @@ func TestEncodeOmitsPromptsJobsWhenAbsent(t *testing.T) {
 		}
 	}
 }
+
+// ---- v5 W1b: the agent spawn declaration (tooling.agents[].cmd/cwd/env) ----
+//
+// The three optional fields declare how `faust launch` (a later unit) spawns
+// the agent: cmd is run via sh -c (invariant 11), cwd is repo-relative under
+// the same lexical containment rule jobs use, and env is subject to the
+// ${VAR} whitelist. cmd stays optional at decode so existing agent
+// declarations remain valid; the launch runtime is what rejects an agent
+// without cmd. A manifest whose agents declare none behaves byte-identically.
+
+const v5AgentSpawnDoc = `version: 1
+name: demo
+short: demo
+purpose: A demo repository used by faust tests.
+path: "."
+tooling:
+  agents:
+    - name: builder
+      why: builds the repo
+      when: on demand
+      cmd: make build
+      cwd: backend
+      env:
+        MODE: release
+`
+
+func TestParseAgentsSpawnDeclarationValid(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	m, issues := Parse([]byte(v5AgentSpawnDoc))
+	if len(issues) != 0 {
+		t.Fatalf("valid agent spawn declaration must parse clean: %v", issues)
+	}
+	if len(m.Tooling.Agents) != 1 {
+		t.Fatalf("agent not decoded: %+v", m.Tooling.Agents)
+	}
+	ag := m.Tooling.Agents[0]
+	if ag.Cmd != "make build" || ag.Cwd != "backend" || ag.Env["MODE"] != "release" {
+		t.Fatalf("agent spawn fields not decoded: %+v", ag)
+	}
+}
+
+func TestParseAgentsCwdContainment(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	for _, tc := range []struct {
+		cwd   string
+		bad   bool
+		field string
+	}{
+		{"/etc", true, "tooling.agents[0].cwd"},
+		{"../outside", true, "tooling.agents[0].cwd"},
+		{"a/../b", true, "tooling.agents[0].cwd"},
+		{"backend", false, ""},
+		{".", false, ""},
+	} {
+		doc := "version: 1\nname: demo\nshort: demo\npurpose: p.\npath: \".\"\ntooling:\n  agents:\n    - name: a\n      cmd: make build\n      cwd: " + tc.cwd + "\n"
+		_, issues := Parse([]byte(doc))
+		iss := v5FindIssue(issues, "containment_violation")
+		if tc.bad && iss == nil {
+			t.Fatalf("cwd %q must report containment_violation: %v", tc.cwd, issues)
+		}
+		if tc.bad && iss != nil && iss.Field != tc.field {
+			t.Fatalf("cwd %q: field = %q, want %q", tc.cwd, iss.Field, tc.field)
+		}
+		if !tc.bad && iss != nil {
+			t.Fatalf("cwd %q must not report containment_violation: %+v", tc.cwd, iss)
+		}
+	}
+}
+
+func TestParseAgentsVarWhitelist(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+
+	badCmd := "version: 1\nname: demo\nshort: demo\npurpose: p.\npath: \".\"\ntooling:\n  agents:\n    - name: a\n      cmd: echo ${AWS_SECRET_ACCESS_KEY}\n"
+	_, issues := Parse([]byte(badCmd))
+	iss := v5FindIssue(issues, "env_var_invalid")
+	if iss == nil || iss.Field != "tooling.agents[0].cmd" {
+		t.Fatalf("non-whitelisted ${VAR} in agent cmd must report env_var_invalid at tooling.agents[0].cmd: %v", issues)
+	}
+
+	badEnv := "version: 1\nname: demo\nshort: demo\npurpose: p.\npath: \".\"\ntooling:\n  agents:\n    - name: a\n      cmd: make build\n      env:\n        TOKEN: ${AWS_SECRET_ACCESS_KEY}\n"
+	_, issues = Parse([]byte(badEnv))
+	iss = v5FindIssue(issues, "env_var_invalid")
+	if iss == nil || iss.Field != "tooling.agents[0].env.TOKEN" {
+		t.Fatalf("non-whitelisted ${VAR} in agent env must report env_var_invalid at tooling.agents[0].env.TOKEN: %v", issues)
+	}
+
+	good := strings.Replace(badCmd, "${AWS_SECRET_ACCESS_KEY}", "${REPO_ROOT}", 1)
+	if _, iss := Parse([]byte(good)); len(iss) != 0 {
+		t.Fatalf("${REPO_ROOT} is always allowed: %v", iss)
+	}
+}
+
+// TestProvisioningAgentsAbsentNoConfigRead: a manifest whose agents declare
+// no cmd/cwd/env never reads the machine config for the provisioning
+// whitelist — the spawn fields are additive within version 1, exactly like
+// the absent prompts/jobs sections.
+func TestProvisioningAgentsAbsentNoConfigRead(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", filepath.Join(t.TempDir(), "does", "not", "exist"))
+	doc := "version: 1\nname: demo\nshort: demo\npurpose: p.\npath: \".\"\ntooling:\n  agents:\n    - name: reviewer\n      why: reviews diffs\n"
+	m, issues := Parse([]byte(doc))
+	if len(issues) != 0 {
+		t.Fatalf("agent without spawn fields must parse clean: %v", issues)
+	}
+	if len(m.Tooling.Agents) != 1 || m.Tooling.Agents[0].Cmd != "" {
+		t.Fatalf("agent not decoded as expected: %+v", m.Tooling.Agents)
+	}
+}

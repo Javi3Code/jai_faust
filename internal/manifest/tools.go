@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -308,9 +309,12 @@ func isToolCost(s string) bool {
 //   - name: required, unique within tooling.agents (missing_field /
 //     agent_name_dup) — the existing duplicate-name validation pattern
 //   - why and when: free strings, judged by the strict decoder's types only
+//   - cwd (v5 W1b): repo-relative under the same lexical containment rule
+//     jobs use — an absolute path or a .. escape is containment_violation
 //
 // The section is declarative knowledge: validation judges the declaration,
-// never an activation — nothing here creates a grant or spawns anything.
+// never an activation — nothing here creates a grant or spawns anything. The
+// ${VAR} whitelist judges cmd/cwd/env in checkProvisioningVars.
 func validateAgents(agents []AgentDecl) []Issue {
 	var issues []Issue
 	seen := map[string]bool{}
@@ -333,6 +337,24 @@ func validateAgents(agents []AgentDecl) []Issue {
 			})
 		}
 		seen[a.Name] = true
+		// v5 W1b: the agent cwd is repo-relative under the same lexical
+		// containment rule jobs use — an absolute path or a .. escape is
+		// containment_violation, fail-closed at decode.
+		if a.Cwd != "" {
+			if filepath.IsAbs(a.Cwd) {
+				issues = append(issues, Issue{
+					Code:    "containment_violation",
+					Message: "cwd is absolute; must be repo-relative",
+					Field:   itemField + ".cwd",
+				})
+			} else if jobCwdEscapes(a.Cwd) {
+				issues = append(issues, Issue{
+					Code:    "containment_violation",
+					Message: "cwd escapes the repository root",
+					Field:   itemField + ".cwd",
+				})
+			}
+		}
 	}
 	return issues
 }

@@ -299,9 +299,18 @@ func manifestSchema() map[string]any {
 						"name": map[string]any{"type": "string", "description": "The agent's name; required and unique within tooling.agents (agent_name_dup)."},
 						"why":  map[string]any{"type": "string", "description": "Optional documentation of what the agent is for. Pure text, rendered by `faust show`."},
 						"when": map[string]any{"type": "string", "description": "Optional free string naming the condition under which the agent is used."},
+						"cmd": map[string]any{
+							"type":        "string",
+							"description": "The command `faust launch` spawns via sh -c when the agent is launched (invariant 11: sh runs the manifest's own cmd string, verbatim, once). Optional at decode so existing agent declarations stay valid; `faust launch` rejects an agent that declares none (exit 2). " + varNote,
+						},
+						"cwd": map[string]any{
+							"type":        "string",
+							"description": "Repo-relative working directory of the launched agent; defaults to \".\". An absolute path or a .. escape is containment_violation (exit 2, fail-closed at decode). " + varNote,
+						},
+						"env": strMap(varNote),
 					},
 				},
-				"description": "Optional declarative agent declarations (S1 of faust-agent-contract-ergonomics): declarative knowledge like tools.allowed — never a grant, never an activation, never a spawn, never another harness's configuration. Rendered by `faust show` (text, --json).",
+				"description": "Optional agent declarations (S1 of faust-agent-contract-ergonomics, extended by v5 provisioning): declarative knowledge rendered by `faust show` (text, --json). The optional cmd/cwd/env fields declare how `faust launch` spawns the agent — the declaration itself never spawns; launch does, only under a matching agents/<name> machine grant. Faust never writes another harness's configuration.",
 			},
 			"permissions": map[string]any{
 				"type":                 "object",

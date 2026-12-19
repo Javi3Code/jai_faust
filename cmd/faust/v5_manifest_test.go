@@ -874,3 +874,131 @@ func TestV5AbsentSectionsByteIdentical(t *testing.T) {
 	}
 	assertSnapshotUnchanged(t, repo, before)
 }
+
+// ---- P4: the agent spawn declaration (v5 W1b) -------------------------------
+//
+// tooling.agents[] gains three optional fields — cmd (run via sh -c when the
+// agent is launched, invariant 11), cwd (repo-relative, the jobs containment
+// rule) and env (${VAR} whitelist). cmd stays optional at decode so existing
+// agent declarations remain valid; the launch runtime (a later unit) is what
+// rejects an agent without cmd with exit 2.
+
+const v5AgentSpawnManifest = v5BaseManifest + `tooling:
+  agents:
+    - name: builder
+      why: builds the repo
+      when: on demand
+      cmd: make build
+      cwd: backend
+      env:
+        MODE: release
+`
+
+func TestV5AgentsSpawnDeclarationValidExit0(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, v5AgentSpawnManifest)
+	before := snapshot(t, repo)
+	r := runFaust(t, bin, repo, "validate")
+	if r.exit != 0 {
+		t.Fatalf("validate exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+}
+
+func TestV5AgentsAbsentCmdValidExit0(t *testing.T) {
+	// cmd stays optional at decode: an existing agent declaration (name/why
+	// only) remains valid. The launch runtime is what rejects an agent without
+	// cmd, not the decoder.
+	bin := faustBin(t)
+	manifest := v5BaseManifest + `tooling:
+  agents:
+    - name: reviewer
+      why: reviews diffs
+`
+	repo := fixtureRepo(t, manifest)
+	before := snapshot(t, repo)
+	r := runFaust(t, bin, repo, "validate")
+	if r.exit != 0 {
+		t.Fatalf("validate exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+}
+
+func TestV5AgentsCwdContainmentExit2(t *testing.T) {
+	bin := faustBin(t)
+	for _, tc := range []struct {
+		name     string
+		cwd      string
+		wantExit int
+		wantCode string
+	}{
+		{"absolute", "/etc", 2, "containment_violation"},
+		{"escape", "../outside", 2, "containment_violation"},
+		{"repo-relative", "backend", 0, ""},
+		{"root", ".", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := v5BaseManifest + "tooling:\n  agents:\n    - name: a\n      cmd: make build\n      cwd: " + tc.cwd + "\n"
+			repo := fixtureRepo(t, manifest)
+			before := snapshot(t, repo)
+			r := runFaust(t, bin, repo, "validate")
+			if r.exit != tc.wantExit {
+				t.Fatalf("validate exit = %d, want %d (stdout: %q stderr: %q)", r.exit, tc.wantExit, r.stdout, r.stderr)
+			}
+			if tc.wantCode != "" && !strings.Contains(r.stdout, tc.wantCode) {
+				t.Fatalf("stdout = %q, want %q", r.stdout, tc.wantCode)
+			}
+			assertSnapshotUnchanged(t, repo, before)
+		})
+	}
+}
+
+func TestV5AgentsEnvVarWhitelistExit2(t *testing.T) {
+	bin := faustBin(t)
+
+	badCmd := v5BaseManifest + "tooling:\n  agents:\n    - name: a\n      cmd: echo ${AWS_SECRET_ACCESS_KEY}\n"
+	repo := fixtureRepo(t, badCmd)
+	before := snapshot(t, repo)
+	r := runFaust(t, bin, repo, "validate")
+	if r.exit != 2 || !strings.Contains(r.stdout, "env_var_invalid") {
+		t.Fatalf("agent cmd whitelist: exit = %d stdout = %q, want env_var_invalid", r.exit, r.stdout)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+
+	badEnv := v5BaseManifest + "tooling:\n  agents:\n    - name: a\n      cmd: make build\n      env:\n        TOKEN: ${AWS_SECRET_ACCESS_KEY}\n"
+	repo = fixtureRepo(t, badEnv)
+	r = runFaust(t, bin, repo, "validate")
+	if r.exit != 2 || !strings.Contains(r.stdout, "env_var_invalid") {
+		t.Fatalf("agent env whitelist: exit = %d stdout = %q, want env_var_invalid", r.exit, r.stdout)
+	}
+
+	extended := v5BaseManifest + "tooling:\n  agents:\n    - name: a\n      cmd: echo ${FOO}\n"
+	repo = fixtureRepo(t, extended)
+	r = runFaustWithConfig(t, bin, repo, "env_allowed:\n  - FOO\n", "validate")
+	if r.exit != 0 {
+		t.Fatalf("machine-whitelisted ${FOO}: validate exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+}
+
+func TestV5AgentsStrictDecodeExit2(t *testing.T) {
+	// cmd/cwd/env are now known keys inside an agent entry; an unknown key is
+	// still unknown_field, exit 2, and the rejected manifest stays
+	// byte-identical.
+	bin := faustBin(t)
+	manifest := v5BaseManifest + `tooling:
+  agents:
+    - name: a
+      cmd: make build
+      shell: bash
+`
+	repo := fixtureRepo(t, manifest)
+	before := snapshot(t, repo)
+	r := runFaust(t, bin, repo, "validate")
+	if r.exit != 2 {
+		t.Fatalf("validate exit = %d, want 2 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "unknown_field") {
+		t.Fatalf("stdout = %q, want unknown_field", r.stdout)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+}

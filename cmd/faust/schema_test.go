@@ -934,6 +934,58 @@ func TestSchemaServesPromptsJobsSections(t *testing.T) {
 	}
 }
 
+// TestSchemaServesAgentSpawnFields: the served schema describes the v5 W1b
+// agent spawn declaration — tooling.agents[] items carry optional cmd/cwd/env
+// alongside name/why/when, and name stays the only required field (cmd is
+// optional at decode; the launch runtime is what rejects an agent without it).
+func TestSchemaServesAgentSpawnFields(t *testing.T) {
+	_, env := schemaEnvelope(t)
+	data, _ := env["data"].(map[string]any)
+	ms, _ := data["manifest_schema"].(map[string]any)
+	props, _ := ms["properties"].(map[string]any)
+	tooling, ok := props["tooling"].(map[string]any)
+	if !ok {
+		t.Fatalf("manifest_schema must describe tooling: %v", props["tooling"])
+	}
+	tProps, _ := tooling["properties"].(map[string]any)
+	agents, ok := tProps["agents"].(map[string]any)
+	if !ok {
+		t.Fatalf("tooling must describe agents: %v", tProps["agents"])
+	}
+	items, _ := agents["items"].(map[string]any)
+	if items["additionalProperties"] != false {
+		t.Fatalf("agents items must be closed objects: %v", items)
+	}
+	req, _ := items["required"].([]any)
+	reqSet := map[string]bool{}
+	for _, r := range req {
+		s, _ := r.(string)
+		reqSet[s] = true
+	}
+	if !reqSet["name"] {
+		t.Fatalf("agents items required must include name: %v", req)
+	}
+	for _, field := range []string{"cmd", "cwd", "env"} {
+		if reqSet[field] {
+			t.Fatalf("agents %s must stay optional at decode: %v", field, req)
+		}
+	}
+	itemProps, _ := items["properties"].(map[string]any)
+	for _, field := range []string{"name", "why", "when", "cmd", "cwd", "env"} {
+		if _, present := itemProps[field]; !present {
+			t.Fatalf("agents items properties must describe %q: %v", field, itemProps)
+		}
+	}
+	cmd, _ := itemProps["cmd"].(map[string]any)
+	if cmd["type"] != "string" {
+		t.Fatalf("agents cmd must be a string: %v", itemProps["cmd"])
+	}
+	envProp, _ := itemProps["env"].(map[string]any)
+	if envProp["type"] != "object" {
+		t.Fatalf("agents env must be an object: %v", itemProps["env"])
+	}
+}
+
 // TestSchemaServesV5ViolationCodes: the stable codes the v5 sections report
 // are registered in the served error registry the same way agent_name_dup
 // is: a code the decoder emits but the registry omits is a lying contract.

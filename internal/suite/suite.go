@@ -301,9 +301,9 @@ func sortedCopy(s []string) []string {
 }
 
 // agentDoc builds the canonical capability document for an agents/<name>
-// capability (v5 provisioning, decision D4). It carries only declared forms —
-// never resolved values — so the fingerprint is clone-invariant and ${VAR}
-// strings stay verbatim:
+// capability (v5 provisioning, decision D4; spawn declaration extended by
+// W1b). It carries only declared forms — never resolved values — so the
+// fingerprint is clone-invariant and ${VAR} strings stay verbatim:
 //
 //   - type/name/why/when: the agent's own declaration (why/when empty when the
 //     agent declares none);
@@ -316,9 +316,16 @@ func sortedCopy(s []string) []string {
 //   - prompts: the {id, text} of every declared prompt in declaration order
 //     (empty list when none are declared). At W2 prompt matching is "all
 //     declared prompts"; trigger/when resolution belongs to W4 launch.
+//   - cmd/cwd/env (v5 W1b): the spawn declaration — the command faust spawns
+//     via sh -c, the repo-relative working directory and the environment. The
+//     optional fields normalize deterministically (cmd/cwd "", env {}), and the
+//     env map keys sort through the JSON encoding, so the document shape is
+//     stable and the fingerprint deterministic.
 //
-// A provisioning-input edit (tools, paths or prompts) changes the document and
-// therefore the fingerprint, staling the grant — fail-closed drift (D4).
+// A provisioning-input edit (tools, paths, prompts, cmd, cwd or env) changes
+// the document and therefore the fingerprint, staling the grant — fail-closed
+// drift (D4). A command or working-directory edit is a provisioning-input
+// change by the parent's W1b decision: it must stale the grant.
 func agentDoc(m *manifest.Manifest, ag manifest.AgentDecl) map[string]any {
 	tools := []string{}
 	if m.Tools != nil {
@@ -337,6 +344,13 @@ func agentDoc(m *manifest.Manifest, ag manifest.AgentDecl) map[string]any {
 	for _, p := range m.Prompts {
 		prompts = append(prompts, map[string]any{"id": p.ID, "text": p.Text})
 	}
+	// v5 W1b: the spawn declaration rides the canonical document. Absent
+	// optionals normalize deterministically; env keys sort via the JSON
+	// encoding, so the fingerprint stays deterministic.
+	env := ag.Env
+	if env == nil {
+		env = map[string]string{}
+	}
 	return map[string]any{
 		"type":    "agents",
 		"name":    ag.Name,
@@ -345,6 +359,9 @@ func agentDoc(m *manifest.Manifest, ag manifest.AgentDecl) map[string]any {
 		"tools":   tools,
 		"paths":   paths,
 		"prompts": prompts,
+		"cmd":     ag.Cmd,
+		"cwd":     ag.Cwd,
+		"env":     env,
 	}
 }
 
