@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/session"
 )
 
@@ -86,6 +87,46 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 				Command:     nil,
 				Description: "fix the violations in jai_faust.yml, then re-run jai_faust validate",
 			}}, stdout)
+	}
+
+	// faust-audit-backlog T2 (S2): the additive --task flag embeds the
+	// task_slice object next to the session document. The route comes from
+	// the nearest manifest's context.tasks — the same manifest session.Resolve
+	// just decoded successfully, re-read through the same manifest.Parse so
+	// the route selection runs on exactly the document the session was
+	// composed from. Read-only: no spawn, no network, no write.
+	if f.HasTask {
+		slice, code := sessionTaskSliceFor(f, s, manifestPath, stdout)
+		if code != 0 {
+			return code
+		}
+		if f.JSON {
+			writeJSON(stdout, Envelope{
+				Schema:   "faust/v1",
+				Command:  "session",
+				OK:       true,
+				Data:     sessionTaskData{Session: s, TaskSlice: slice},
+				Warnings: []string{},
+				Error:    nil,
+				Meta:     Meta{ExitCode: 0},
+				Next:     []NextEntry{},
+			})
+			return 0
+		}
+		fmt.Fprintf(stdout, "session: %s\n", s.RepoRoot)
+		if s.ParentRoot != "" {
+			fmt.Fprintf(stdout, "parent: %s\n", s.ParentRoot)
+		} else {
+			fmt.Fprint(stdout, "parent: -\n")
+		}
+		fmt.Fprintf(stdout, "task: %s\n", f.Task)
+		fmt.Fprint(stdout, slice.Content)
+		fmt.Fprintf(stdout, "tokens_estimate: %d budget_tokens: %d over_budget: %t truncated: %t\n",
+			slice.TokensEstimate, slice.BudgetTokens, slice.OverBudget, slice.Truncated)
+		if slice.Truncated {
+			fmt.Fprintf(stdout, "[truncated: slice exceeded the %d-token budget]\n", slice.BudgetTokens)
+		}
+		return 0
 	}
 
 	if f.JSON {
@@ -179,4 +220,241 @@ func joinOrDash(entries []string) string {
 		return "-"
 	}
 	return strings.Join(entries, ", ")
+}
+
+// ── task slice (faust-audit-backlog T2, S2) ─────────────────────────────
+//
+// The additive --task flag of `jai_faust session [path]`: with it, the
+// --json data carries an extra task_slice object selected through the SAME
+// route selection rule and budget/truncation `show --task` uses
+// (manifest.SelectTaskRoute*, the route's budget_tokens or
+// ContextTaskBudgetDefault, estimateTokens/truncateToBudget), mapping the
+// declared section names (boundaries→rules, tools→tools, tooling→subagents,
+// context→prompts) onto the resolved Session. Capabilities and
+// contract_generation are always retained because they are authorization
+// facts; unmatched sections are empty arrays. Without the flag the output is
+// byte-identical to what it was before the flag existed. Read-only: no
+// spawn, no network, no write; exit codes stay 0/1/2/3.
+
+// sessionTaskData is the --json data of `session --task`: the resolved
+// Session document with the additive task_slice member riding after it, so
+// every pre-existing key keeps its position, name, type and meaning
+// (additive-only JSON).
+type sessionTaskData struct {
+	*session.Session
+	TaskSlice *sessionTaskSlice `json:"task_slice"`
+}
+
+// sessionTaskSlice is the additive task_slice object: the route the task
+// matched ("none" when nothing matched), the mapped session sections, the
+// always-retained authorization facts, and the same budget measurement
+// `show --task` serves (tokens_estimate is the untruncated cost; content is
+// the rendered slice, truncated at the budget when over).
+type sessionTaskSlice struct {
+	Task               string               `json:"task"`
+	Route              string               `json:"route"`
+	Sections           []string             `json:"sections"`
+	Rules              session.Rules        `json:"rules"`
+	Tools              session.Tools        `json:"tools"`
+	Subagents          []session.Subagent   `json:"subagents"`
+	Prompts            []session.Prompt     `json:"prompts"`
+	Capabilities       []session.Capability `json:"capabilities"`
+	ContractGeneration string               `json:"contract_generation"`
+	TokensEstimate     int                  `json:"tokens_estimate"`
+	BudgetTokens       int                  `json:"budget_tokens"`
+	OverBudget         bool                 `json:"over_budget"`
+	Truncated          bool                 `json:"truncated"`
+	Content            string               `json:"content"`
+}
+
+// sessionTaskSliceFor loads the nearest manifest the session was composed
+// from (the same file session.Resolve decoded successfully, through the same
+// manifest.Parse) and builds the task slice. A re-read that cannot decode is
+// fail-closed config_invalid (2) — the same class every core reader serves;
+// it is unreachable in practice because Resolve already decoded the file.
+func sessionTaskSliceFor(f flags, s *session.Session, manifestPath string, stdout io.Writer) (*sessionTaskSlice, int) {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil, sessionFailure(f, "config_invalid", err.Error(), manifestPath, 2,
+			[]NextEntry{{
+				By:          "user",
+				Command:     nil,
+				Description: "fix the violations in jai_faust.yml, then re-run jai_faust validate",
+			}}, stdout)
+	}
+	m, issues := manifest.Parse(data)
+	if len(issues) > 0 {
+		msgs := make([]string, 0, len(issues))
+		for _, iss := range issues {
+			msgs = append(msgs, iss.Code+": "+iss.Message)
+		}
+		return nil, sessionFailure(f, "config_invalid", strings.Join(msgs, "; "), manifestPath, 2,
+			[]NextEntry{{
+				By:          "user",
+				Command:     nil,
+				Description: "fix the violations in jai_faust.yml, then re-run jai_faust validate",
+			}}, stdout)
+	}
+	slice := buildSessionTaskSlice(m, s, f.Task)
+	return &slice, 0
+}
+
+// buildSessionTaskSlice is the one slice builder: it selects the
+// context.tasks route the task string matches through the SAME selector
+// `show --task` uses (manifest.SelectTaskRoute: most trigger hits, ties by
+// declaration order), maps the route's declared section names onto the
+// resolved Session, retains capabilities and contract_generation (the
+// authorization facts), leaves unmatched sections as empty arrays, and
+// measures the rendered slice against the route's budget with the same
+// estimateTokens/truncateToBudget pair `show --task` uses. No match falls
+// back to route: none under the documented default budget.
+func buildSessionTaskSlice(m *manifest.Manifest, s *session.Session, task string) sessionTaskSlice {
+	var route *manifest.ContextTask
+	if m.Context != nil {
+		route = manifest.SelectTaskRoute(m.Context.Tasks, task)
+	}
+	routeID := "none"
+	sections := []string{}
+	budget := manifest.ContextTaskBudgetDefault
+	rules := emptySessionRules()
+	tools := emptySessionTools()
+	subs := []session.Subagent{}
+	prompts := []session.Prompt{}
+	if route != nil {
+		routeID = route.ID
+		sections = append(sections, route.Sections...)
+		if route.BudgetTokens != nil {
+			budget = *route.BudgetTokens
+		}
+		for _, sec := range route.Sections {
+			switch sec {
+			case "boundaries":
+				rules = s.Rules
+			case "tools":
+				tools = s.Tools
+			case "tooling":
+				subs = s.Subagents
+			case "context":
+				prompts = s.Prompts
+			}
+		}
+	}
+	content := renderSessionSliceText(routeID, sections, rules, tools, subs, prompts, s.Capabilities, s.ContractGeneration)
+	estimate := estimateTokens(content)
+	over := estimate > budget
+	truncated := false
+	if over {
+		content = truncateToBudget(content, budget)
+		truncated = true
+	}
+	return sessionTaskSlice{
+		Task:               task,
+		Route:              routeID,
+		Sections:           sections,
+		Rules:              rules,
+		Tools:              tools,
+		Subagents:          subs,
+		Prompts:            prompts,
+		Capabilities:       s.Capabilities,
+		ContractGeneration: s.ContractGeneration,
+		TokensEstimate:     estimate,
+		BudgetTokens:       budget,
+		OverBudget:         over,
+		Truncated:          truncated,
+		Content:            content,
+	}
+}
+
+// emptySessionRules is the unmatched boundaries section: empty arrays, never
+// null, and no provenance — provenance describes where a resolved section
+// came from, and an unmatched slice section came from no manifest.
+func emptySessionRules() session.Rules {
+	return session.Rules{
+		DenyPaths:      []session.RuleEntry{},
+		DenyCommands:   []session.RuleEntry{},
+		DenyClasses:    []string{},
+		ProtectedPaths: []session.RuleEntry{},
+	}
+}
+
+// emptySessionTools is the unmatched tools section: empty arrays, never null.
+func emptySessionTools() session.Tools {
+	return session.Tools{
+		Allowed: []session.ToolEntry{},
+		Denied:  []string{},
+	}
+}
+
+// renderSessionSliceText is the compact deterministic rendering of the task
+// slice: one line per section, the mapped entries as compact lists, "-" for
+// an empty section — the same rendering discipline as renderSessionText.
+// It is both the text-mode summary body and the content the budget measures
+// and truncates.
+func renderSessionSliceText(routeID string, sections []string, rules session.Rules, tools session.Tools,
+	subs []session.Subagent, prompts []session.Prompt, caps []session.Capability, contractGeneration string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "route: %s\n", routeID)
+	fmt.Fprintf(&b, "sections: %s\n", joinOrDash(sections))
+	if len(rules.DenyPaths) > 0 {
+		patterns := make([]string, 0, len(rules.DenyPaths))
+		for _, e := range rules.DenyPaths {
+			patterns = append(patterns, e.Pattern)
+		}
+		fmt.Fprintf(&b, "rules.deny_paths: %s\n", strings.Join(patterns, ", "))
+	}
+	if len(rules.DenyCommands) > 0 {
+		patterns := make([]string, 0, len(rules.DenyCommands))
+		for _, e := range rules.DenyCommands {
+			patterns = append(patterns, e.Pattern)
+		}
+		fmt.Fprintf(&b, "rules.deny_commands: %s\n", strings.Join(patterns, ", "))
+	}
+	if len(rules.DenyClasses) > 0 {
+		fmt.Fprintf(&b, "rules.deny_classes: %s\n", strings.Join(rules.DenyClasses, ", "))
+	}
+	if len(rules.ProtectedPaths) > 0 {
+		patterns := make([]string, 0, len(rules.ProtectedPaths))
+		for _, e := range rules.ProtectedPaths {
+			patterns = append(patterns, e.Pattern)
+		}
+		fmt.Fprintf(&b, "rules.protected_paths: %s\n", strings.Join(patterns, ", "))
+	}
+	if len(tools.Allowed) > 0 {
+		allowed := make([]string, 0, len(tools.Allowed))
+		for _, e := range tools.Allowed {
+			entry := e.Name
+			var extras []string
+			if e.Cost != "" {
+				extras = append(extras, e.Cost)
+			}
+			if e.When != "" {
+				extras = append(extras, "when: "+e.When)
+			}
+			if len(extras) > 0 {
+				entry += " (" + strings.Join(extras, ", ") + ")"
+			}
+			allowed = append(allowed, entry)
+		}
+		fmt.Fprintf(&b, "tools.allowed: %s\n", strings.Join(allowed, ", "))
+	}
+	if len(tools.Denied) > 0 {
+		fmt.Fprintf(&b, "tools.denied: %s\n", strings.Join(tools.Denied, ", "))
+	}
+	saLines := make([]string, 0, len(subs))
+	for _, sa := range subs {
+		saLines = append(saLines, sa.Name+"="+sa.GrantStatus)
+	}
+	b.WriteString("subagents: " + joinOrDash(saLines) + "\n")
+	promptLines := make([]string, 0, len(prompts))
+	for _, p := range prompts {
+		promptLines = append(promptLines, p.ID+":"+p.When)
+	}
+	b.WriteString("prompts: " + joinOrDash(promptLines) + "\n")
+	capLines := make([]string, 0, len(caps))
+	for _, c := range caps {
+		capLines = append(capLines, c.ID+"="+c.Status)
+	}
+	b.WriteString("capabilities: " + joinOrDash(capLines) + "\n")
+	fmt.Fprintf(&b, "contract_generation: %s\n", contractGeneration)
+	return b.String()
 }

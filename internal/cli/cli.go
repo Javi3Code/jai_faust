@@ -80,7 +80,7 @@ type flags struct {
 	Index    string
 	State    string
 
-	// show-only flag (rejected by every other command, SPEC §4.3)
+	// show/plan/launch/session flag (rejected by every other command, SPEC §4.3)
 	Task    string // --task <s>: render the contract slice context.tasks routes to the task
 	HasTask bool
 	Mode    string // --mode pointer|compiled: AGENTS.md delivery mode of show|init --agents-md (T7, S5)
@@ -210,7 +210,7 @@ Commands:
   launch <name>                spawn a declared agent (tooling.agents[].name == <name>) under its agents/<name> grant: assembles the provisioning document (tools allowlist, context docs, launch-time prompt selection) and spawns the declared cmd via sh -c; --task <s> selects the task_match prompts, --dry-run renders the document without spawning (v5 provisioning)
   job <id>                     run a declared job (jobs[].id == <id>) under its jobs/<id> grant: runs the declared cmd via sh -c in the declared cwd with the whitelisted env, the depends_on closure first in dependency order, on demand with no resident scheduler; --dry-run renders the job commands without spawning (v5 provisioning)
   plan                         resolved environment plan an agent consumes on landing (capabilities with a one-line what-they-are summary + grant state + the owner-only grant path, commands, checks, boundaries, context docs/links, manifest version, the additive orientation object; --task <s> embeds the task-routed contract slice, compact digest included, under data.task_slice; read-only)
-  session [path]               resolve the session document for the repo at [path] (default cwd) over the session/ integration layer: rules, tools, subagents and prompts composed with the optional --parent <dir> manifest (per section the nearest wins, absent sections fall back to the parent, every section carrying its provenance), capabilities with the store-computed grant status, and contract_generation; --json serves the resolved document as one faust/v1 envelope; text mode prints a compact deterministic summary (session/parent/rules/tools/subagents/prompts/capabilities/contract_generation lines, "-" for an empty section); read-only: no writes, no spawns, no network, byte-identical on repeat; exit 0 ok, 1 usage, 2 config_invalid (invalid manifest, unusable grants file, or a --parent whose manifest is missing or invalid), 3 not_found (no jai_faust.yml at [path])
+  session [path]               resolve the session document for the repo at [path] (default cwd) over the session/ integration layer: rules, tools, subagents and prompts composed with the optional --parent <dir> manifest (per section the nearest wins, absent sections fall back to the parent, every section carrying its provenance), capabilities with the store-computed grant status, and contract_generation; --json serves the resolved document as one faust/v1 envelope; text mode prints a compact deterministic summary (session/parent/rules/tools/subagents/prompts/capabilities/contract_generation lines, "-" for an empty section); --task <s> embeds the additive data.task_slice: the session sections the context.tasks route maps (boundaries→rules, tools→tools, tooling→subagents, context→prompts), capabilities and contract_generation always retained because they are authorization facts, unmatched sections empty arrays, selected through the same route rule, budget and truncation show --task uses; without the flag the output is byte-identical; read-only: no writes, no spawns, no network, byte-identical on repeat; exit 0 ok, 1 usage, 2 config_invalid (invalid manifest, unusable grants file, or a --parent whose manifest is missing or invalid), 3 not_found (no jai_faust.yml at [path])
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
   diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
                                deny_paths, deny_classes, protected_paths and lifecycle script keys (read-only)
@@ -291,6 +291,16 @@ Session flags:
                    in the nearest manifest fall back to it (fail-closed: a
                    missing or invalid --parent manifest is exit 2). The flag
                    belongs to session alone — every other command refuses it.
+  --task <s>       session: embed the additive data.task_slice — the session
+                   sections the context.tasks route maps (boundaries→rules,
+                   tools→tools, tooling→subagents, context→prompts),
+                   capabilities and contract_generation always retained
+                   because they are authorization facts, unmatched sections
+                   empty arrays — selected through the same route rule, budget
+                   and truncation show --task uses; text mode prints the
+                   compact deterministic summary of the slice; without the
+                   flag the output is byte-identical; read-only, no new exit
+                   or error code
 
 Scan flags:
   --root <dir>       workspace root to scan (repeatable; default: configured roots, then $HOME)
@@ -896,7 +906,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 			case "--agents-md":
 				f.AgentsMD = true
 			case "--task":
-				if !showCmd && !planCmd && !launchCmd {
+				if !showCmd && !planCmd && !launchCmd && !sessionCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				if i+1 >= len(args) {

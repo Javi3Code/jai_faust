@@ -1,0 +1,465 @@
+package cli
+
+// Session task-slice tests (faust-audit-backlog T2, S2): the additive
+// `--task "<task>"` flag of `jai_faust session [path]`. With the flag, the
+// --json data carries an extra `task_slice` object selected through the SAME
+// route selection rule and budget/truncation `show --task` uses
+// (manifest.SelectTaskRoute*), mapping the declared section names
+// (boundaries→rules, tools→tools, tooling→subagents, context→prompts) onto
+// the resolved Session; capabilities and contract_generation are always
+// retained because they are authorization facts; unmatched sections are empty
+// arrays. Without the flag the output is byte-identical to today. Exit codes
+// stay 0/1/2/3; read-only, no spawn/network/write.
+//
+// Every test keeps its state in t.TempDir() through hermeticCLI /
+// envelopeFixtureRepo, so the machine config and the grants file never touch
+// the real home directory.
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// sessionTaskManifest declares the four mappable sections plus a route that
+// declares all of them under an explicit budget.
+const sessionTaskManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+boundaries:
+  deny_paths:
+    - "secret/**"
+  deny_commands:
+    - "rm -rf /"
+tools:
+  allowed:
+    - name: rg
+      why: fast search
+      cost: cheap
+      when: always
+  denied:
+    - curl
+tooling:
+  agents:
+    - name: helper
+      why: helps with tasks
+prompts:
+  - id: p-always
+    triggers: ["anything"]
+    when: always
+    text: "always text"
+context:
+  tasks:
+    - id: build
+      triggers: [build, compile]
+      sections: [boundaries, tools, tooling, context]
+      budget_tokens: 500
+`
+
+// sessionTaskManifestPlain is the same manifest without the context block:
+// the preservation comparison for the flagless output.
+const sessionTaskManifestPlain = `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+boundaries:
+  deny_paths:
+    - "secret/**"
+  deny_commands:
+    - "rm -rf /"
+tools:
+  allowed:
+    - name: rg
+      why: fast search
+      cost: cheap
+      when: always
+  denied:
+    - curl
+tooling:
+  agents:
+    - name: helper
+      why: helps with tasks
+prompts:
+  - id: p-always
+    triggers: ["anything"]
+    when: always
+    text: "always text"
+`
+
+// --- matched route slice ----------------------------------------------------
+
+// A task matching a route: data carries the session document AND the extra
+// task_slice object; the route's declared sections map onto the resolved
+// Session (boundaries→rules, tools→tools, tooling→subagents,
+// context→prompts), capabilities and contract_generation are retained, and
+// the measurement rides the same budget the route declares.
+func TestSessionTaskSliceMatchedRoute(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, sessionTaskManifest)
+
+	code, stdout := runCLI(t, "session", "--task", "please build the project", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	assertEnvelopeWarnings(t, "session --task (json)", stdout)
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["schema"] != "faust/v1" || doc["command"] != "session" || doc["ok"] != true {
+		t.Fatalf("envelope header wrong: %s", stdout)
+	}
+	data, _ := doc["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data missing: %s", stdout)
+	}
+	// The session document itself is still carried (additive, not replaced).
+	if _, ok := data["repo_root"]; !ok {
+		t.Fatalf("flagless session keys must survive next to task_slice: %v", data)
+	}
+	ts, ok := data["task_slice"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.task_slice missing: %v", data)
+	}
+	if ts["task"] != "please build the project" || ts["route"] != "build" {
+		t.Fatalf("task_slice.task/route wrong: %v", ts)
+	}
+	secs, _ := ts["sections"].([]any)
+	if len(secs) != 4 || secs[0] != "boundaries" || secs[1] != "tools" ||
+		secs[2] != "tooling" || secs[3] != "context" {
+		t.Fatalf("task_slice.sections wrong: %v", ts["sections"])
+	}
+
+	// boundaries→rules
+	rules, _ := ts["rules"].(map[string]any)
+	if rules == nil {
+		t.Fatalf("task_slice.rules missing: %v", ts)
+	}
+	denyPaths, _ := rules["deny_paths"].([]any)
+	if len(denyPaths) != 1 {
+		t.Fatalf("rules.deny_paths = %v, want the resolved boundaries", rules["deny_paths"])
+	}
+	if row, _ := denyPaths[0].(map[string]any); row["pattern"] != "secret/**" {
+		t.Fatalf("rules.deny_paths[0] = %v, want pattern secret/**", denyPaths[0])
+	}
+	denyCommands, _ := rules["deny_commands"].([]any)
+	if len(denyCommands) != 1 {
+		t.Fatalf("rules.deny_commands = %v, want the resolved boundaries", rules["deny_commands"])
+	}
+
+	// tools→tools
+	tools, _ := ts["tools"].(map[string]any)
+	if tools == nil {
+		t.Fatalf("task_slice.tools missing: %v", ts)
+	}
+	allowed, _ := tools["allowed"].([]any)
+	if len(allowed) != 1 {
+		t.Fatalf("tools.allowed = %v, want the resolved tools", tools["allowed"])
+	}
+	if row, _ := allowed[0].(map[string]any); row["name"] != "rg" {
+		t.Fatalf("tools.allowed[0] = %v, want name rg", allowed[0])
+	}
+	denied, _ := tools["denied"].([]any)
+	if len(denied) != 1 || denied[0] != "curl" {
+		t.Fatalf("tools.denied = %v, want [curl]", tools["denied"])
+	}
+
+	// tooling→subagents
+	subs, _ := ts["subagents"].([]any)
+	if len(subs) != 1 {
+		t.Fatalf("task_slice.subagents = %v, want the resolved subagents", ts["subagents"])
+	}
+	if row, _ := subs[0].(map[string]any); row["name"] != "helper" || row["grant_status"] != "not_granted" {
+		t.Fatalf("task_slice.subagents[0] = %v, want helper/not_granted", subs[0])
+	}
+
+	// context→prompts
+	prompts, _ := ts["prompts"].([]any)
+	if len(prompts) != 1 {
+		t.Fatalf("task_slice.prompts = %v, want the resolved prompts", ts["prompts"])
+	}
+	if row, _ := prompts[0].(map[string]any); row["id"] != "p-always" {
+		t.Fatalf("task_slice.prompts[0] = %v, want id p-always", prompts[0])
+	}
+
+	// capabilities and contract_generation are always retained (authorization
+	// facts): the slice carries the very same resolved values as the document.
+	capsSlice, _ := json.Marshal(ts["capabilities"])
+	capsDoc, _ := json.Marshal(data["capabilities"])
+	if len(capsSlice) == 0 || string(capsSlice) == "null" || string(capsSlice) != string(capsDoc) {
+		t.Fatalf("task_slice.capabilities = %s, want the document capabilities %s", capsSlice, capsDoc)
+	}
+	if ts["contract_generation"] != data["contract_generation"] {
+		t.Fatalf("task_slice.contract_generation = %v, want %v", ts["contract_generation"], data["contract_generation"])
+	}
+
+	// The route's declared budget rides the slice; a within-budget slice is
+	// not truncated.
+	if ts["budget_tokens"] != float64(500) {
+		t.Fatalf("budget_tokens = %v, want the declared 500", ts["budget_tokens"])
+	}
+	if ts["over_budget"] != false || ts["truncated"] != false {
+		t.Fatalf("over_budget/truncated must both be false: %v", ts)
+	}
+	content, _ := ts["content"].(string)
+	for _, want := range []string{"route: build", "rules.deny_paths: secret/**", "tools.allowed: rg", "subagents: helper=not_granted", "prompts: p-always:always"} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("task_slice.content missing %q:\n%s", want, content)
+		}
+	}
+
+	// Text mode prints the compact deterministic summary of the slice.
+	code, text := runCLI(t, "session", "--task", "please build the project", repo)
+	if code != 0 {
+		t.Fatalf("text exit = %d, want 0\n%s", code, text)
+	}
+	for _, want := range []string{"task: please build the project", "route: build", "rules.deny_paths: secret/**", "tools.allowed: rg", "subagents: helper=not_granted", "prompts: p-always:always"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("text summary missing %q:\n%s", want, text)
+		}
+	}
+
+	// Determinism: the same invocation is byte-identical.
+	_, stdout2 := runCLI(t, "session", "--task", "please build the project", "--json", repo)
+	if stdout != stdout2 {
+		t.Fatalf("session --task is not deterministic:\n%q\n%q", stdout, stdout2)
+	}
+}
+
+// --- no-route fallback ------------------------------------------------------
+
+// A task matching no route falls back deterministically: route: none under
+// the documented default budget, every mapped section an empty array, and
+// capabilities + contract_generation still retained (authorization facts).
+func TestSessionTaskSliceNoRouteFallback(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, sessionTaskManifest)
+
+	code, stdout := runCLI(t, "session", "--task", "something unrelated zzz", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	ts, ok := data["task_slice"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.task_slice missing: %v", data)
+	}
+	if ts["route"] != "none" {
+		t.Fatalf("route = %v, want none", ts["route"])
+	}
+	if ts["budget_tokens"] != float64(2000) {
+		t.Fatalf("budget_tokens = %v, want the documented default 2000", ts["budget_tokens"])
+	}
+	secs, _ := ts["sections"].([]any)
+	if len(secs) != 0 {
+		t.Fatalf("sections = %v, want [] on route: none", ts["sections"])
+	}
+	// Unmatched sections are empty arrays, never null and never the resolved
+	// content.
+	rules, _ := ts["rules"].(map[string]any)
+	if rules == nil {
+		t.Fatalf("task_slice.rules missing: %v", ts)
+	}
+	for _, key := range []string{"deny_paths", "deny_commands", "deny_classes", "protected_paths"} {
+		v, present := rules[key]
+		if !present {
+			t.Fatalf("rules.%s missing: %v", key, rules)
+		}
+		arr, isArr := v.([]any)
+		if !isArr || len(arr) != 0 {
+			t.Fatalf("rules.%s = %v, want an empty array", key, v)
+		}
+	}
+	tools, _ := ts["tools"].(map[string]any)
+	if tools == nil {
+		t.Fatalf("task_slice.tools missing: %v", ts)
+	}
+	for _, key := range []string{"allowed", "denied"} {
+		v, present := tools[key]
+		if !present {
+			t.Fatalf("tools.%s missing: %v", key, tools)
+		}
+		arr, isArr := v.([]any)
+		if !isArr || len(arr) != 0 {
+			t.Fatalf("tools.%s = %v, want an empty array", key, v)
+		}
+	}
+	for _, key := range []string{"subagents", "prompts"} {
+		v, present := ts[key]
+		if !present {
+			t.Fatalf("task_slice.%s missing: %v", key, ts)
+		}
+		arr, isArr := v.([]any)
+		if !isArr || len(arr) != 0 {
+			t.Fatalf("task_slice.%s = %v, want an empty array", key, v)
+		}
+	}
+	// Authorization facts survive the fallback.
+	capsSlice, _ := json.Marshal(ts["capabilities"])
+	capsDoc, _ := json.Marshal(data["capabilities"])
+	if len(capsSlice) == 0 || string(capsSlice) == "null" || string(capsSlice) != string(capsDoc) {
+		t.Fatalf("task_slice.capabilities = %s, want the document capabilities %s", capsSlice, capsDoc)
+	}
+	if ts["contract_generation"] != data["contract_generation"] || ts["contract_generation"] == "" {
+		t.Fatalf("task_slice.contract_generation = %v, want the document value", ts["contract_generation"])
+	}
+
+	// Text mode marks the fallback the same way.
+	code, text := runCLI(t, "session", "--task", "something unrelated zzz", repo)
+	if code != 0 || !strings.Contains(text, "route: none") {
+		t.Fatalf("text fallback must be marked route: none: exit = %d\n%s", code, text)
+	}
+}
+
+// --- byte-identical no-flag output ------------------------------------------
+
+// Without the flag the output is byte-identical to today: the flagless
+// envelope carries no task_slice, is deterministic, and declaring
+// context.tasks routes changes nothing about it (the session document never
+// reads the routes).
+func TestSessionWithoutFlagOutputUnchanged(t *testing.T) {
+	hermeticCLI(t)
+	routedRepo := envelopeFixtureRepo(t, sessionTaskManifest)
+	plainRepo := envelopeFixtureRepo(t, sessionTaskManifestPlain)
+
+	// JSON: flagless output on the routed repo carries no task_slice and is
+	// byte-identical to the flagless output on the same manifest without
+	// routes (modulo the temp repo path, a test-environment artifact).
+	code, routedOut := runCLI(t, "session", "--json", routedRepo)
+	if code != 0 {
+		t.Fatalf("exit = %d\n%s", code, routedOut)
+	}
+	code, plainOut := runCLI(t, "session", "--json", plainRepo)
+	if code != 0 {
+		t.Fatalf("exit = %d\n%s", code, plainOut)
+	}
+	var routedDoc, plainDoc map[string]any
+	if err := json.Unmarshal([]byte(routedOut), &routedDoc); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(plainOut), &plainDoc); err != nil {
+		t.Fatal(err)
+	}
+	routedData, _ := routedDoc["data"].(map[string]any)
+	if _, present := routedData["task_slice"]; present {
+		t.Fatalf("flagless session --json grew a task_slice member: %v", routedData)
+	}
+	// The temp repo path is the only environment artifact: it rides repo_root
+	// and every provenance source.path, so normalize it in the raw bytes.
+	if strings.ReplaceAll(routedOut, routedRepo, "<repo>") != strings.ReplaceAll(plainOut, plainRepo, "<repo>") {
+		t.Fatalf("declaring context.tasks changed the flagless session --json:\n%s\n%s", routedOut, plainOut)
+	}
+
+	// Determinism: two flagless runs are byte-identical.
+	_, routedOut2 := runCLI(t, "session", "--json", routedRepo)
+	if routedOut != routedOut2 {
+		t.Fatalf("flagless session --json is not deterministic:\n%q\n%q", routedOut, routedOut2)
+	}
+
+	// Text mode: same preservation and determinism (the repo path is the only
+	// environment artifact).
+	_, routedText := runCLI(t, "session", routedRepo)
+	_, plainText := runCLI(t, "session", plainRepo)
+	if strings.ReplaceAll(routedText, routedRepo, "<repo>") != strings.ReplaceAll(plainText, plainRepo, "<repo>") {
+		t.Fatalf("declaring context.tasks changed the flagless session text:\n%s\n%s", routedText, plainText)
+	}
+	if strings.Contains(routedText, "task_slice") || strings.Contains(routedText, "route:") {
+		t.Fatalf("flagless session text grew slice output:\n%s", routedText)
+	}
+}
+
+// --- truncation over budget --------------------------------------------------
+
+// A route whose rendered slice exceeds its budget: over_budget and truncated
+// are true, the estimate reports the untruncated cost, the rendered content
+// stays within the budget, and the text mode announces the truncation.
+func TestSessionTaskSliceTruncationOverBudget(t *testing.T) {
+	hermeticCLI(t)
+	var b strings.Builder
+	b.WriteString(`version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+boundaries:
+  deny_paths:
+`)
+	for i := 0; i < 60; i++ {
+		fmt.Fprintf(&b, "    - \"verylongdeniedpathsegment%02d/**\"\n", i)
+	}
+	b.WriteString(`context:
+  tasks:
+    - id: build
+      triggers: [build]
+      sections: [boundaries]
+      budget_tokens: 100
+`)
+	repo := envelopeFixtureRepo(t, b.String())
+
+	code, stdout := runCLI(t, "session", "--task", "build", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	ts, _ := data["task_slice"].(map[string]any)
+	if ts == nil {
+		t.Fatalf("data.task_slice missing: %v", data)
+	}
+	if ts["budget_tokens"] != float64(100) {
+		t.Fatalf("budget_tokens = %v, want the declared 100", ts["budget_tokens"])
+	}
+	if ts["over_budget"] != true || ts["truncated"] != true {
+		t.Fatalf("over_budget/truncated must both be true: %v", ts)
+	}
+	est, _ := ts["tokens_estimate"].(float64)
+	if est <= 100 {
+		t.Fatalf("tokens_estimate = %v, want > 100 (the untruncated cost)", est)
+	}
+	content, _ := ts["content"].(string)
+	if got := (len([]rune(content)) + 3) / 4; got > 100 {
+		t.Fatalf("rendered content estimate = %d, must stay within the budget", got)
+	}
+
+	// Text mode: the truncation is announced, never silent.
+	code, text := runCLI(t, "session", "--task", "build", repo)
+	if code != 0 {
+		t.Fatalf("text exit = %d, want 0\n%s", code, text)
+	}
+	if !strings.Contains(text, "[truncated:") {
+		t.Fatalf("text mode must announce the truncation:\n%s", text)
+	}
+}
+
+// --- usage boundaries (PRESERVE) ---------------------------------------------
+
+// --task belongs to session alongside show/plan/launch: every other command
+// still refuses it, the flag still needs a value, and the not_found path is
+// unchanged with the flag.
+func TestSessionTaskFlagUsage(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, sessionTaskManifest)
+
+	if code, _ := runCLI(t, "validate", "--task", "build", repo); code != 1 {
+		t.Fatalf("validate --task: exit = %d, want 1 (unknown flag)", code)
+	}
+	if code, _ := runCLI(t, "session", repo, "--task"); code != 1 {
+		t.Fatalf("session with a valueless --task: exit = %d, want 1 (usage)", code)
+	}
+	// A repo without a manifest keeps the not_found verdict (3) with --task.
+	code, _ := runCLI(t, "session", "--task", "build", t.TempDir())
+	if code != 3 {
+		t.Fatalf("session --task on a repo without jai_faust.yml: exit = %d, want 3", code)
+	}
+}
