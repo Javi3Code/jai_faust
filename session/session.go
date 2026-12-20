@@ -317,7 +317,10 @@ func composeTools(nearest, parent *loadedManifest) Tools {
 // composeSubagents resolves the tooling.agents section by presence: an
 // absent section (nil after decode) falls back to the parent; an explicitly
 // empty list (agents: []) is present and overrides with an empty result;
-// declared entries mean nearest wins. Each entry carries the grant status of
+// declared entries mean nearest wins. An explicit YAML null (agents: with no
+// list) is absence by YAML semantics — it decodes to nil and therefore
+// inherits from the parent; only a present list ([] or entries) overrides
+// (faust-audit-backlog S3). Each entry carries the grant status of
 // its agents/<name> capability computed from the store against the repo that
 // declared the section — the machine's authority, never a manifest claim.
 func composeSubagents(nearest, parent *loadedManifest,
@@ -357,7 +360,10 @@ func composeSubagents(nearest, parent *loadedManifest,
 // composePrompts resolves the prompts section by presence: an absent section
 // (nil after decode) falls back to the parent; an explicitly empty list
 // (prompts: []) is present and overrides with an empty result; declared
-// entries mean nearest wins.
+// entries mean nearest wins. An explicit YAML null (prompts: with no list)
+// is absence by YAML semantics — it decodes to nil and therefore inherits
+// from the parent; only a present list ([] or entries) overrides
+// (faust-audit-backlog S3).
 func composePrompts(nearest, parent *loadedManifest) []Prompt {
 	src := nearest
 	prompts := nearest.m.Prompts

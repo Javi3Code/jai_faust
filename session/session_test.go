@@ -131,6 +131,31 @@ tooling:
     - some-skill
 `
 
+// nullSectionsManifest declares tooling.agents and prompts as explicit YAML
+// nulls (the key present, no list): null is absence by YAML semantics — it
+// decodes to nil — so both sections inherit from the parent
+// (faust-audit-backlog S3).
+const nullSectionsManifest = `version: 1
+name: null-sections-repo
+boundaries:
+  deny_paths:
+    - "mine/**"
+tooling:
+  agents:
+prompts:
+`
+
+// emptyPromptsAbsentAgentsManifest declares prompts as an explicit empty list
+// while agents are absent: prompts are present and override to empty, agents
+// are absent and inherit from the parent (faust-audit-backlog S3).
+const emptyPromptsAbsentAgentsManifest = `version: 1
+name: empty-prompts-repo
+boundaries:
+  deny_paths:
+    - "mine/**"
+prompts: []
+`
+
 func writeManifest(t *testing.T, root, content string) string {
 	t.Helper()
 	path := filepath.Join(root, "jai_faust.yml")
@@ -317,10 +342,12 @@ func TestExplicitEmptySectionsOverrideParent(t *testing.T) {
 	}
 }
 
-// TestEmptyAgentsSectionDoesNotInheritPrompts: an explicit empty agents list
+// TestEmptyAgentsSectionStillInheritsPrompts: an explicit empty agents list
 // overrides to empty while the absent prompts section still inherits from the
-// parent with parent provenance.
-func TestEmptyAgentsSectionDoesNotInheritPrompts(t *testing.T) {
+// parent with parent provenance (renamed from
+// TestEmptyAgentsSectionDoesNotInheritPrompts, whose body asserts the
+// inheritance succeeds — faust-audit-backlog S3).
+func TestEmptyAgentsSectionStillInheritsPrompts(t *testing.T) {
 	hermetic(t)
 	nearest := t.TempDir()
 	parent := t.TempDir()
@@ -368,6 +395,85 @@ func TestAbsentSectionsStillInherit(t *testing.T) {
 	}
 	if s.Prompts[0].Source.Repo != "parent" || s.Prompts[0].Source.Path != parentPath {
 		t.Errorf("prompt provenance = %+v, want parent %s", s.Prompts[0].Source, parentPath)
+	}
+}
+
+// TestNullSectionsInheritFromParent (faust-audit-backlog S3): an explicit
+// YAML null section (agents: / prompts: with no list) decodes to nil — null
+// is absence by YAML semantics, not an explicit empty list — so both sections
+// inherit from the parent with parent provenance, while [] would override.
+func TestNullSectionsInheritFromParent(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	nearestPath := writeManifest(t, nearest, nullSectionsManifest)
+	parentPath := writeManifest(t, parent, parentManifest)
+
+	// Decode-level rule: an explicit YAML null decodes to nil, i.e. absence.
+	m, issues := parseFile(t, nearestPath)
+	if len(issues) > 0 {
+		t.Fatalf("manifest invalid: %v", issues)
+	}
+	if m.Tooling == nil || m.Tooling.Agents != nil {
+		t.Errorf("tooling.agents = %+v, want nil: an explicit YAML null is absence", m.Tooling)
+	}
+	if m.Prompts != nil {
+		t.Errorf("prompts = %+v, want nil: an explicit YAML null is absence", m.Prompts)
+	}
+
+	s, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(s.Subagents) != 1 || s.Subagents[0].Name != "parent-agent" {
+		t.Fatalf("subagents = %+v, want parent parent-agent: null agents inherits", s.Subagents)
+	}
+	if s.Subagents[0].Source.Repo != "parent" || s.Subagents[0].Source.Path != parentPath {
+		t.Errorf("subagent provenance = %+v, want parent %s", s.Subagents[0].Source, parentPath)
+	}
+	if len(s.Prompts) != 1 || s.Prompts[0].ID != "p-parent" {
+		t.Fatalf("prompts = %+v, want parent p-parent: null prompts inherits", s.Prompts)
+	}
+	if s.Prompts[0].Source.Repo != "parent" || s.Prompts[0].Source.Path != parentPath {
+		t.Errorf("prompt provenance = %+v, want parent %s", s.Prompts[0].Source, parentPath)
+	}
+}
+
+// TestExplicitEmptyPromptsWithAbsentAgents (faust-audit-backlog S3):
+// prompts: [] is present and overrides to an empty non-nil result while the
+// absent agents section still inherits from the parent — the two sections
+// resolve independently by presence.
+func TestExplicitEmptyPromptsWithAbsentAgents(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	nearestPath := writeManifest(t, nearest, emptyPromptsAbsentAgentsManifest)
+	parentPath := writeManifest(t, parent, parentManifest)
+
+	// Decode-level rule: [] is present (non-nil, empty); an absent section is nil.
+	m, issues := parseFile(t, nearestPath)
+	if len(issues) > 0 {
+		t.Fatalf("manifest invalid: %v", issues)
+	}
+	if m.Prompts == nil || len(m.Prompts) != 0 {
+		t.Errorf("prompts = %+v, want present empty: prompts: [] is presence", m.Prompts)
+	}
+	if m.Tooling != nil && m.Tooling.Agents != nil {
+		t.Errorf("tooling.agents = %+v, want nil: agents are absent here", m.Tooling)
+	}
+
+	s, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if s.Prompts == nil || len(s.Prompts) != 0 {
+		t.Errorf("prompts = %+v, want empty non-nil: explicit prompts: [] overrides the parent", s.Prompts)
+	}
+	if len(s.Subagents) != 1 || s.Subagents[0].Name != "parent-agent" {
+		t.Fatalf("subagents = %+v, want parent parent-agent: absent agents inherits", s.Subagents)
+	}
+	if s.Subagents[0].Source.Repo != "parent" || s.Subagents[0].Source.Path != parentPath {
+		t.Errorf("subagent provenance = %+v, want parent %s", s.Subagents[0].Source, parentPath)
 	}
 }
 
