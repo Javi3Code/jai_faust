@@ -9,6 +9,11 @@ sandbox, not an enforcement engine. The harness wires the gate
 serves a verdict); `jai_faust` serves the verdict only and never wraps,
 spawns or kills the judged process.
 
+In positioning terms, `jai_faust` is **contract-based capability governance
+and pre-execution policy enforcement**: the trust layer between a repository
+and an agent harness. The repo requests, the machine grants, and guard judges
+every command line before it runs.
+
 In policy terms, `jai_faust` is a **policy decision point (PDP)**: the harness
 is the **enforcement point (PEP)**. A PDP that the PEP ignores enforces
 nothing — see *What guard is NOT* below.
@@ -69,7 +74,8 @@ the very surfaces it protects.
 
 - Not a shell parser: it never executes the judged command, and it does not
   resolve what a shell would resolve.
-- Not a sandbox: it confines nothing at runtime.
+- Not a sandbox: it confines nothing at runtime — no runtime isolation
+  exists at any tier, and the harness is the only enforcement point.
 - Not a runtime monitor: it judges one command line at a time.
 
 Enforcement depends entirely on the harness actually routing commands through
@@ -136,7 +142,11 @@ are issued.
   paths and never executes any judged line.
 - `bench/results.md` — measured agentic flows (cold-build-test,
   services-up-status, stale-suite-attribution, route-discovery, skill-entry),
-  recording model, harness and n per batch.
+  recording model, harness and n per batch. The committed record claims no
+  general efficiency or understanding: the contract buys declared-procedure
+  compliance and declared-route use, several flows cost more tokens than
+  prose, and honest attribution did not improve. The honest reading lives in
+  [README.md](README.md).
 
 ## Limits and non-goals
 

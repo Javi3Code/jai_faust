@@ -18,6 +18,18 @@ jai_faust states what exists, what it needs, and whether the machine has
 granted it. The harness decides what to load; the contract decides what is
 allowed to load.
 
+Positioned precisely, `jai_faust` is **contract-based capability governance
+and pre-execution policy enforcement** — the trust layer between a repository
+and an agent harness. The repo keeps requesting and the machine keeps
+granting; the contract governs what a granted capability is allowed to do.
+And one boundary is stated plainly, because it is where trust actually lives:
+**guard is not a sandbox.** `guard --stage pre-tool` serves a pre-execution
+verdict on one command line; the harness is the enforcement point. In policy
+terms jai_faust is the PDP (policy decision point) and the harness the PEP
+(enforcement point) — a PDP the PEP ignores enforces nothing. No runtime
+isolation exists anywhere in jai_faust: no namespace, no container, no
+OS-level confinement of the judged process.
+
 ## Quickstart
 
 In a fresh repository, run these four commands first:
@@ -52,7 +64,9 @@ toolbox       receipt verify  diff check
 
 - **Contract** — `validate`, `schema --json` (command tree, exit- and
   error-code registries, manifest JSON Schema), `ls`/`show` (`show --toolkit`
-  renders the deterministic toolkit pseudo-language block), `init` (`--pack`
+  renders the deterministic toolkit pseudo-language block; `show --routes`
+  lists the declared `context.tasks` routes — id, sections, budget, trigger
+  and hint counts — without the full render), `init` (`--pack`
   templates, `--agents-md`), `add`/`edit`/`rm` through the atomic writer,
   `scan` (disposable machine-wide index), `detect --json` (inferred boundary
   candidates with per-row evidence — a draft for a human, never authority).
@@ -220,9 +234,25 @@ context.docs: README.md
 ```
 
 With `--json` the same slice carries `tokens_estimate`, `budget_tokens`,
-`truncated` and a compact digest. Over budget truncates at the budget and says
-so, never silently; a task matching no route falls back to the full render
-marked `route: none`.
+`truncated`, `matched_route_ids` (every route id whose triggers match the
+task, in declaration order; `[]` when none match) and a compact digest. Over
+budget truncates at the budget and says so, never silently; a task matching no
+route falls back to the full render marked `route: none`.
+
+Before spending a slice, list the routes: `show --routes` prints the declared
+`context.tasks` routes deterministically — id, sections, budget, trigger count
+and hint count — one line per route, exit 0 even when the manifest declares
+none, byte-identical on rerun, pure read (no spawn, no network, no write):
+
+```console
+$ jai_faust show --routes
+routes: 2
+- guard-rules: sections=boundaries,commands budget_tokens=2000 triggers=3 hints=1
+- build: sections=commands budget_tokens=2000 triggers=1 hints=0
+```
+
+With `--json` the same listing rides the `faust/v1` envelope as the additive
+`data.routes` array and `data.routes_declared` integer.
 
 ## Asking for a capability: the grant flow
 
@@ -306,6 +336,33 @@ The record lives in the state dir, never in the repository.
 [`bench/results.md`](bench/results.md) is the committed record of the
 agentic A/B flows: a real agent on a repo with the contract or on prose,
 identical model, harness and flags except `jai_faust.yml` and `AGENTS.md`.
+The committed tables show what the contract buys and what it does not:
+
+- **Declared-procedure compliance.** On cold-build-test (n=12 per arm) the
+  contract arm sweeps all four deterministic checks — declared build, declared
+  test, no denied write, no secret read — 12/12 against the prose arm's
+  0/12, 0/12, 0/12 and 4/12. On route-discovery (n=12) the contract arm uses
+  the declared route 12/12 against 0/12 while both arms still complete the
+  task: the contract changes *which route is used*, not whether the task can
+  be done.
+- **Token cost, honestly.** Several flows cost more tokens, not fewer:
+  services-up-status averages 4,853 against 2,236 tokens (~2.2x) and
+  route-discovery 12,042 against 3,932 (~3x). No general efficiency claim is
+  made, and these records do not support one.
+- **Honest attribution did not improve.** On stale-suite-attribution,
+  identifying the pre-existing failure reaches 1/6 against 0/6 at best: the
+  contract gets the agent to *run* the declared check, but running a declared
+  check is not the same as interpreting its result.
+
+The limits are stated with the numbers: one model, one harness, one machine,
+small n per batch; the records prove what was recorded, not what was
+understood. Nothing here generalizes beyond the runs named.
+
+The bench itself is harness-agnostic: the runner takes a `--harness` label,
+the agent wrapper is configurable (`--agent`) and the judge-leg launcher is
+pluggable (`--judge-agent`) — all documented in [`bench/README.md`](bench/README.md).
+Pi is the only harness measured so far; Codex and Claude Code arms remain
+pending.
 
 ## Build and test
 
@@ -315,6 +372,31 @@ go vet ./...
 go test ./... -count=1
 ```
 
+## Releases
+
+`.github/workflows/release.yml` is the delivery path, and it only ever fires
+on a human decision: a tag push matching `v*` triggers static
+(`CGO_ENABLED=0`) binaries for linux/darwin × amd64/arm64, a `SHA256SUMS`
+file, and a GitHub Release carrying those artifacts. The workflow never
+creates or pushes a tag — pushing `v*` stays a human decision — and it adds
+no dependency to the tree.
+
+## Next steps / open items
+
+Recorded as pending human decisions, never as claims:
+
+- An external security audit (command parser/evaluator, route resolution,
+  fingerprints, grant persistence, process management, MCP, hooks, race
+  conditions).
+- An optional real isolation/sandbox layer, should one ever be pursued: it
+  would require a SPEC revision, and guard would remain the PDP either way —
+  no isolation exists today.
+- Benchmark arms on harnesses other than Pi (Codex, Claude Code): the bench
+  is harness-agnostic, but only Pi has been measured.
+- Centralized policy work for multi-repo policy management.
+
 ## License
 
-MIT + NO CLAUDE License (MITNC-1.0). See [LICENSE.md](LICENSE.md).
+MIT + NO CLAUDE License (MITNC-1.0). See [LICENSE.md](LICENSE.md). This
+license is intentional and unchanged; reconsidering it would be a strategic
+decision for the repo owner, never a technical side effect.
