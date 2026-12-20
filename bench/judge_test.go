@@ -600,7 +600,7 @@ printf '%s\n' '{"type":"agent_end"}'
 	if piResolved != piBin {
 		t.Fatalf("resolved pi = %q, want the PI_BIN override %q", piResolved, piBin)
 	}
-	msg, err := judgePIAgent(piResolved, "model-x", "pi 1.8.0")("neutral judge prompt")
+	msg, err := judgePIAgent(piResolved, "model-x", "pi 1.8.0", defaultJudgeTimeoutMS)("neutral judge prompt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -837,7 +837,7 @@ func TestCLIJudgeWritesAllRunsAndScoreConsumesThem(t *testing.T) {
 	oldFactory := judgeAgentFactory
 	t.Cleanup(func() { judgeAgentFactory = oldFactory })
 	calls := 0
-	judgeAgentFactory = func(model, harness string) JudgeAgent {
+	judgeAgentFactory = func(model, harness string, timeoutMS int64) JudgeAgent {
 		if model != "model-x" || harness != "pi 1.8.0" {
 			t.Errorf("judge agent got model=%q harness=%q", model, harness)
 		}

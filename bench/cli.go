@@ -85,19 +85,23 @@ Commands:
       fallback. --judge-agent (or BENCH_JUDGE_AGENT when the flag is absent)
       replaces the Pi judge with a launcher of any harness: the command runs
       via sh -c, reads the neutral prompt on stdin and writes the final
-      assistant message on stdout; the default Pi path is unchanged when
-      neither is set. Each launcher call runs under a wall-clock deadline:
+      assistant message on stdout; the default Pi path is used when
+      neither is set. Every judge call — a configured launcher and the
+      default Pi judge alike — runs under a wall-clock deadline:
       --judge-timeout <ms> (or BENCH_JUDGE_TIMEOUT_MS when the flag is
-      absent; default 1800000 = 30 minutes) bounds one call, a launcher
-      that outlives it is killed and its tree reported unjudgeable (exit 4),
-      and captured launcher stdout/stderr are bounded (4 MiB per stream; the
-      failure error carries only the stderr tail). --judge-agent and
+      absent; default 1800000 = 30 minutes) bounds one call, a call that
+      outlives it is killed — its whole process group on unix, so a
+      launcher's children die too — and its tree reported unjudgeable
+      (exit 4). Captured launcher stdout/stderr are bounded (4 MiB per
+      stream): a failed launcher's error carries only the stderr tail, and
+      an over-cap stdout fails the tree as unjudgeable naming the
+      truncation instead of scoring an incomplete answer. --judge-agent and
       --judge-timeout are accepted by bench judge only; bench run and bench
-      score reject them. judge.json is written atomically in each artifact
-      dir. Re-running with the same model/harness skips the tree; a
-      different identity is an error, never an overwrite. Model and harness
-      are the run's identity (SPEC §12.4). Exit 0 ok, 1 usage, 4 external
-      failure.
+      score reject them by presence, even with an empty value. judge.json is
+      written atomically in each artifact dir. Re-running with the same
+      model/harness skips the tree; a different identity is an error, never
+      an overwrite. Model and harness are the run's identity (SPEC §12.4).
+      Exit 0 ok, 1 usage, 4 external failure.
   bench help
       Shows this text.
 
@@ -164,21 +168,23 @@ func defaultFlowsDir() string {
 
 // benchFlags is the parsed flag set; missing required flags mean usage.
 type benchFlags struct {
-	flow           string
-	runs           int
-	agent          string
-	candidateFaust string
-	candidateProse string
-	out            string
-	flows          string
-	budgetTokens   int64
-	budgetWallMS   int64
-	model          string
-	harness        string
-	judgeAgent     string
-	judgeTimeout   int64
-	faustBin       string
-	help           bool
+	flow             string
+	runs             int
+	agent            string
+	candidateFaust   string
+	candidateProse   string
+	out              string
+	flows            string
+	budgetTokens     int64
+	budgetWallMS     int64
+	model            string
+	harness          string
+	judgeAgent       string
+	judgeAgentSeen   bool
+	judgeTimeout     int64
+	judgeTimeoutSeen bool
+	faustBin         string
+	help             bool
 }
 
 // flagsOf parses --flag value pairs (no shorthand). An unknown flag or a
@@ -288,6 +294,7 @@ func flagsOf(args []string, stderr io.Writer) (*benchFlags, bool) {
 				return nil, false
 			}
 			f.judgeAgent = v
+			f.judgeAgentSeen = true
 			i++
 		case "--judge-timeout":
 			if v, ok = get(i+1, args[i]); !ok {
@@ -300,6 +307,7 @@ func flagsOf(args []string, stderr io.Writer) (*benchFlags, bool) {
 				return nil, false
 			}
 			f.judgeTimeout = n
+			f.judgeTimeoutSeen = true
 			i++
 		case "--jai_faust-bin":
 			if v, ok = get(i+1, args[i]); !ok {
@@ -336,15 +344,17 @@ func loadFlowOrUse(flowValue, flowsDir string, stderr io.Writer) (Flow, bool) {
 // rejectJudgeOnlyFlags refuses the judge-leg flags on subcommands that
 // ignore them (R3-003): flagsOf is shared, so --judge-agent and
 // --judge-timeout would otherwise be silently accepted and ignored on bench
-// run and bench score. A usage error (exit 1), consistent with the other
-// flag errors. True when a flag was rejected.
+// run and bench score. Rejection is by PRESENCE, not by value (R3-B): an
+// empty value (--judge-agent "") is still a usage error (exit 1), because
+// the flag was given and would otherwise be silently ignored. Consistent
+// with the other flag errors. True when a flag was rejected.
 func rejectJudgeOnlyFlags(f *benchFlags, stderr io.Writer) bool {
 	rejected := false
-	if f.judgeAgent != "" {
+	if f.judgeAgentSeen {
 		fmt.Fprintln(stderr, "bench: --judge-agent is only accepted on bench judge")
 		rejected = true
 	}
-	if f.judgeTimeout > 0 {
+	if f.judgeTimeoutSeen {
 		fmt.Fprintln(stderr, "bench: --judge-timeout is only accepted on bench judge")
 		rejected = true
 	}

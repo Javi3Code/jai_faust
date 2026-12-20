@@ -250,7 +250,7 @@ func TestCLIJudgeAgentLauncherEnvVar(t *testing.T) {
 	// Precedence: the flag wins over the environment value.
 	oldFactory := judgeAgentFactory
 	t.Cleanup(func() { judgeAgentFactory = oldFactory })
-	judgeAgentFactory = func(model, harness string) JudgeAgent {
+	judgeAgentFactory = func(model, harness string, timeoutMS int64) JudgeAgent {
 		t.Errorf("default Pi factory must not run when a launcher is configured")
 		return func(string) (string, error) { return "", nil }
 	}
@@ -340,7 +340,10 @@ func TestCLIJudgeLauncherFailure(t *testing.T) {
 
 // TestCLIJudgeDefaultPathUnchanged pins the PRESERVE rule: with no
 // --judge-agent and no BENCH_JUDGE_AGENT, the judge leg goes through
-// judgeAgentFactory exactly as before — the default Pi path is untouched.
+// judgeAgentFactory — the default Pi judge resolution is untouched — and the
+// factory now receives the resolved deadline (R3-A): with neither flag nor
+// environment it is the safe default, so completed default-path calls are
+// exactly as before and a hung one fails at the deadline.
 func TestCLIJudgeDefaultPathUnchanged(t *testing.T) {
 	flow, err := LoadFlow("flows/cold-build-test.json")
 	if err != nil {
@@ -351,9 +354,12 @@ func TestCLIJudgeDefaultPathUnchanged(t *testing.T) {
 	oldFactory := judgeAgentFactory
 	t.Cleanup(func() { judgeAgentFactory = oldFactory })
 	called := 0
-	judgeAgentFactory = func(model, harness string) JudgeAgent {
+	judgeAgentFactory = func(model, harness string, timeoutMS int64) JudgeAgent {
 		if model != "model-x" || harness != "pi 1.8.0" {
 			t.Errorf("default judge factory got model=%q harness=%q", model, harness)
+		}
+		if timeoutMS != defaultJudgeTimeoutMS {
+			t.Errorf("default judge factory got deadline %d, want the safe default %d", timeoutMS, defaultJudgeTimeoutMS)
 		}
 		called++
 		return func(string) (string, error) { return judgeScoreJSON(5, 0, 2), nil }
@@ -540,10 +546,13 @@ func TestResolveJudgeTimeoutMS(t *testing.T) {
 	}
 }
 
-// TestCappedStreamBoundsCapture pins the output bound (R1-003): a stream
-// captures at most its cap bytes; overflow is dropped silently (every Write
+// TestCappedStreamBoundsCapture pins the output bound (R1-003) and the
+// overflow record (R4-judge-stdout-silent-truncation): a stream captures at
+// most its cap bytes; overflow is dropped from the capture (every Write
 // reports the full length with no error) so a chatty launcher never breaks
-// the child's pipe and never grows the judge's memory without limit.
+// the child's pipe and never grows the judge's memory without limit, but the
+// overflowed flag is set so an over-cap stdout can fail the tree as
+// unjudgeable instead of being scored silently.
 func TestCappedStreamBoundsCapture(t *testing.T) {
 	c := &cappedStream{cap: 10}
 	payload := []byte("0123456789ABCDEFGHIJ") // 20 bytes
@@ -554,11 +563,25 @@ func TestCappedStreamBoundsCapture(t *testing.T) {
 	if c.String() != "0123456789" {
 		t.Errorf("captured %q, want the first 10 bytes", c.String())
 	}
+	if !c.overflowed {
+		t.Errorf("overflowed flag not set after a truncated write")
+	}
 	if _, err := c.Write([]byte("more")); err != nil {
 		t.Errorf("Write at cap: %v", err)
 	}
 	if c.String() != "0123456789" {
 		t.Errorf("capture grew past the cap: %q", c.String())
+	}
+	if !c.overflowed {
+		t.Errorf("overflowed flag lost after a write at cap")
+	}
+	// A stream that stayed within its cap never reports overflow.
+	fresh := &cappedStream{cap: 10}
+	if _, err := fresh.Write([]byte("0123456789")); err != nil {
+		t.Errorf("Write within cap: %v", err)
+	}
+	if fresh.overflowed {
+		t.Errorf("overflowed set on a stream that stayed within its cap")
 	}
 }
 

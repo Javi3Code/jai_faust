@@ -85,17 +85,19 @@ type JudgeRecord struct {
 type JudgeAgent func(prompt string) (string, error)
 
 // judgeAgentFactory is the only place the CLI obtains a real judge. Tests
-// replace it so no test ever calls a model. When the pi binary cannot be
-// resolved, the returned agent fails every judge call with the resolution
+// replace it so no test ever calls a model. timeoutMS is the resolved
+// launcher deadline (R3-A): the default Pi judge call runs under it too —
+// the deadline is never validated then discarded. When the pi binary cannot
+// be resolved, the returned agent fails every judge call with the resolution
 // error — which names PI_BIN and PATH — instead of forking a missing
 // binary: the run trees are marked unjudgeable with a clear cause (exit 4,
 // external failure), never with a bare "no such file or directory".
-var judgeAgentFactory = func(model, harness string) JudgeAgent {
+var judgeAgentFactory = func(model, harness string, timeoutMS int64) JudgeAgent {
 	piBin, err := resolveJudgePI(os.Getenv, defaultJudgePiBin)
 	if err != nil {
 		return func(string) (string, error) { return "", err }
 	}
-	return judgePIAgent(piBin, model, harness)
+	return judgePIAgent(piBin, model, harness, timeoutMS)
 }
 
 // neutralBundle is the blind input: the identical task prompt and a
@@ -712,8 +714,13 @@ func judgeChildEnv() []string {
 // judgePIAgent invokes pi directly, with the wrapper's non-interactive flags,
 // and extracts the final assistant message from its JSON stream. No wrapper
 // process is spawned: the wrapper writes arm-labeled artifacts, which a blind
-// judge must never see.
-func judgePIAgent(piBin, model, harness string) JudgeAgent {
+// judge must never see. The call runs under the same wall-clock deadline as
+// a configured launcher (R3-A): a hung pi judge is killed — its whole
+// process group on unix — and the call fails with an error naming the
+// timeout, so the tree is unjudgeable (exit 4) instead of blocking the batch
+// forever. Completed calls are unaffected by the default deadline, so the
+// published Pi numbers do not move.
+func judgePIAgent(piBin, model, harness string, timeoutMS int64) JudgeAgent {
 	return func(prompt string) (string, error) {
 		args := []string{
 			"--print", "--mode", "json",
@@ -723,11 +730,18 @@ func judgePIAgent(piBin, model, harness string) JudgeAgent {
 			"--no-prompt-templates", "--no-context-files",
 			"--", prompt,
 		}
-		cmd := exec.Command(piBin, args...)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMS)*time.Millisecond)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, piBin, args...)
+		cmd.WaitDelay = judgeWaitDelay
+		configureJudgeProcGroup(cmd)
 		cmd.Env = judgeChildEnv()
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("pi judge (%s): timed out after %dms: %w", piBin, timeoutMS, ctx.Err())
+			}
 			return "", fmt.Errorf("pi judge (%s): %w: %s", piBin, err, strings.TrimSpace(stderr.String()))
 		}
 		message, err := judgeFinalFromStream(stdout.String())
@@ -826,28 +840,32 @@ func judgeLaunchCommand(flagValue string, getenv func(string) string) string {
 // launcher (a non-empty launch command, from --judge-agent or
 // BENCH_JUDGE_AGENT) replaces the Pi judge for ANY harness with no code
 // change: another harness supplies its own judge runs through its wrapper.
-// timeoutMS bounds every launcher call (the wall-clock deadline of
-// R1-003/R3-002). An empty launch keeps the default Pi path identical —
-// judgeAgentFactory exactly as before.
+// timeoutMS bounds every judge call — launcher and default Pi path alike
+// (R3-A): the deadline is applied consistently, never validated then
+// discarded. An empty launch keeps the default Pi path's judge resolution
+// exactly as before, now under the deadline.
 func resolveJudgeAgent(launch, model, harness string, timeoutMS int64) JudgeAgent {
 	if launch == "" {
-		return judgeAgentFactory(model, harness)
+		return judgeAgentFactory(model, harness, timeoutMS)
 	}
 	return judgeShellAgent(launch, model, harness, timeoutMS)
 }
 
 // The judge launcher hardening constants (S6, R1-003/R3-002).
 const (
-	// defaultJudgeTimeoutMS bounds one judge launcher call when neither
-	// --judge-timeout nor BENCH_JUDGE_TIMEOUT_MS is set. It is generous
-	// enough for any legitimate launcher run and short enough that a hung
-	// launcher fails as unjudgeable (exit 4) instead of blocking the batch
-	// forever.
+	// defaultJudgeTimeoutMS bounds one judge call — a configured launcher or
+	// the default Pi judge (R3-A) — when neither --judge-timeout nor
+	// BENCH_JUDGE_TIMEOUT_MS is set. It is generous enough for any
+	// legitimate judge run and short enough that a hung call fails as
+	// unjudgeable (exit 4) instead of blocking the batch forever.
 	defaultJudgeTimeoutMS = 30 * 60 * 1000
 
 	// judgeStreamCapBytes bounds each captured launcher stream (stdout and
 	// stderr) so a chatty launcher cannot grow the judge's memory without
-	// limit: overflow is dropped, never stored.
+	// limit: overflow is never stored. An over-cap stdout fails the tree as
+	// unjudgeable naming the truncation (R4-judge-stdout-silent-
+	// truncation); stderr overflow stays dropped and the failure error
+	// carries only the stderr tail.
 	judgeStreamCapBytes = 4 << 20 // 4 MiB
 
 	// judgeStderrTailBytes bounds the launcher's stderr inside the error a
@@ -880,17 +898,22 @@ func resolveJudgeTimeoutMS(flagMS int64, getenv func(string) string) (int64, err
 }
 
 // cappedStream is an io.Writer that captures at most cap bytes; overflow is
-// dropped (every Write reports the full length with no error so the os/exec
-// copy never breaks the child's pipe). It bounds the judge's in-memory
-// capture of a launcher's stdout and stderr (R1-003).
+// dropped from the capture (every Write reports the full length with no
+// error so the os/exec copy never breaks the child's pipe) but recorded on
+// the overflowed flag. It bounds the judge's in-memory capture of a
+// launcher's stdout and stderr (R1-003), and lets the caller fail an
+// over-cap stdout as unjudgeable instead of silently scoring a truncated
+// answer (R4-judge-stdout-silent-truncation).
 type cappedStream struct {
-	buf bytes.Buffer
-	cap int
+	buf        bytes.Buffer
+	cap        int
+	overflowed bool
 }
 
 func (c *cappedStream) Write(p []byte) (int, error) {
 	n := len(p)
 	if room := c.cap - c.buf.Len(); room < n {
+		c.overflowed = true
 		if room <= 0 {
 			return n, nil
 		}
@@ -912,17 +935,23 @@ func (c *cappedStream) String() string { return c.buf.String() }
 // wall-clock deadline (timeoutMS): a launcher that outlives it is killed
 // and the call fails with an error naming the launcher and the timeout, so
 // a hung launcher makes the tree unjudgeable (exit 4) instead of blocking
-// the batch forever. Captured stdout and stderr are bounded
-// (judgeStreamCapBytes) and the failure error carries only the launcher's
-// stderr tail. A non-zero exit is an error naming the launch command and
-// the launcher's own stderr tail: a failed launcher makes the tree
-// unjudgeable, never a silent pass.
+// the batch forever. A deadline expiry kills the whole process group
+// (configureJudgeProcGroup on unix), so the launcher's grandchildren die too
+// instead of orphaning (R4-judge-timeout-orphaned-grandchildren). Captured
+// stdout and stderr are bounded (judgeStreamCapBytes): a stdout overflow
+// fails the call as unjudgeable naming the truncation, never a silent
+// continuation scored as a complete answer
+// (R4-judge-stdout-silent-truncation), and the failure error for a failed
+// launcher carries only the launcher's stderr tail. A non-zero exit is an
+// error naming the launch command and the launcher's own stderr tail: a
+// failed launcher makes the tree unjudgeable, never a silent pass.
 func judgeShellAgent(launch, model, harness string, timeoutMS int64) JudgeAgent {
 	return func(prompt string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMS)*time.Millisecond)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "sh", "-c", launch)
 		cmd.WaitDelay = judgeWaitDelay
+		configureJudgeProcGroup(cmd)
 		cmd.Env = append(judgeChildEnv(),
 			"BENCH_JUDGE_MODEL="+model,
 			"BENCH_JUDGE_HARNESS="+harness,
@@ -936,6 +965,9 @@ func judgeShellAgent(launch, model, harness string, timeoutMS int64) JudgeAgent 
 				return "", fmt.Errorf("judge launcher %q: timed out after %dms: %w", launch, timeoutMS, ctx.Err())
 			}
 			return "", fmt.Errorf("judge launcher %q: %w: %s", launch, err, tailText(strings.TrimSpace(stderr.String()), judgeStderrTailBytes))
+		}
+		if stdout.overflowed {
+			return "", fmt.Errorf("judge launcher %q: stdout exceeded the %d-byte capture cap and was truncated; the judge answer is incomplete and is not scored", launch, judgeStreamCapBytes)
 		}
 		return stdout.String(), nil
 	}
