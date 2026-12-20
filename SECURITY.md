@@ -154,7 +154,7 @@ are issued.
 
 ## Evidence
 
-- `testdata/guard-redteam.json` — 65 adversarial cases in a
+- `testdata/guard-redteam.json` — 77 adversarial cases in a
   `faust/guard-suite/v1` document, enforced by `go test ./...`
   (`internal/guard/redteam_test.go`). The corpus found two real tier bypasses
   (a carrier nested beyond the unwrap depth; an escaped quote inside a quoted
@@ -170,6 +170,19 @@ are issued.
   compliance and declared-route use, several flows cost more tokens than
   prose, and honest attribution did not improve. The honest reading lives in
   [README.md](README.md).
+
+## Audit readiness
+
+An external security audit is required but has not been performed. A concrete
+preparation kit exists at `docs/ai/AUDIT-READINESS.md` — local scaffolding,
+intentionally not committed: the `docs/` directory is gitignored, the same
+convention as `docs/ai/SPEC.md`. The kit records the audit scope and
+non-goals, the PDP/PEP trust boundary, the eight components the audit must
+cover (command evaluator, route resolution, capability fingerprints, grant
+persistence, process management, MCP, hooks, race conditions), the exact
+commands that produce reproducible evidence for each, and how to reproduce the
+test suite and the guard red-team corpus. It is preparation, not an audit and
+not a certification.
 
 ## Limits and non-goals
 
