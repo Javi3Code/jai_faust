@@ -19,9 +19,17 @@ coverage.*
 !/e2e/lab/skill-contract/.agents/
 !/e2e/lab/skill-base/.agents/
 # local design docs and the root agent contract: local scaffolding, never
-# published. /AGENTS.md is root-anchored, so the tracked e2e/lab fixture
-# AGENTS.md files are unaffected; no fixture carries a docs/ directory.
-/docs/
+# published — except docs/ai/, which is published audit/spec documentation
+# (the negation must re-include the directory: git cannot re-include a file
+# whose parent directory is excluded). /AGENTS.md is root-anchored, so the
+# tracked e2e/lab fixture AGENTS.md files are unaffected; no fixture carries
+# a docs/ directory.
+/docs/*
+!/docs/ai/
+# derived knowledge output of the doc-refs refresh tool (tools/docrefs/):
+# a regenerable cache that must never be committed; the four published
+# docs/ai/ documents above stay trackable
+/docs/ai/doc-refs/
 /AGENTS.md
 odd/
 .atl/

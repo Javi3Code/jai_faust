@@ -1,0 +1,1077 @@
+# jai_faust — Technical Contract
+
+Status: current contract, written against the shipped tree. Hand-written;
+never generated from source comments. Where this document and the code
+disagree, the code is wrong and this document is revised. The
+machine-readable form of the same contract is served by
+`jai_faust schema --json` (command tree, exit-code and error-code registries,
+JSON Schema of `jai_faust.yml`, `contract_generation`).
+
+---
+
+## 1. Identity
+
+**Name:** `jai_faust` — **Tagline:** the pact between a repo and your agent —
+**Binary:** `jai_faust` (single static executable).
+
+### 1.1 Why the name
+
+A pact is a signed, explicit, revocable agreement between two parties with
+different interests: the repository wants capabilities, the machine owns the
+capability. The devil in the metaphor is never the agent; it is the
+unreviewed capability a cloned repo asks you to enable.
+
+The binary and manifest were renamed from `faust`/`faust.yml` to
+`jai_faust`/`jai_faust.yml`. Committed artifact names that predate the rename
+keep theirs: the lockfile is `faust.lock`, the receipt `faust-receipt.json`,
+the guard policy suite `faust-guard-suite.json`, the envelope schema
+`faust/v1`.
+
+### 1.2 Canonical names
+
+| Artifact | Path | Committed |
+|---|---|---|
+| Manifest | `<repo>/jai_faust.yml` | yes |
+| Capability lock | `<repo>/faust.lock` | yes |
+| Work-unit receipt | `<repo>/faust-receipt.json` | yes |
+| Guard policy suite | `<repo>/faust-guard-suite.json` | yes |
+| Machine config | `~/.config/jai_faust/config.yml` | never |
+| Machine grants | `~/.config/jai_faust/grants.yml` (`$FAUST_GRANTS` override) | never |
+| Machine state | `~/.local/state/jai_faust/` (`$FAUST_STATE_DIR` override) | never |
+
+---
+
+## 2. Purpose and the two trust spaces
+
+### 2.1 The problem
+
+An agent starts blind in a working directory: it does not know how the repo
+builds, what counts as a test, which paths are off-limits, which services must
+run, or how much context is worth loading. That knowledge lives in prose
+READMEs, tribal convention and per-harness dotfiles invisible to every other
+harness; every session re-derives it, badly, and a wrong guess is executed at
+full speed. A cloned repository is untrusted input: a `jai_faust.yml` travels
+with `git clone` and may *state* that the project needs a certain MCP server,
+skill, agent, job or service — it may never *cause* any of those to become
+active.
+
+### 2.2 Two consumers, one manifest
+
+`jai_faust` serves two consumers from one committed file. **Human**: `ls`,
+`show`, `status` render text; `init`/`add`/`edit`/`rm` write the manifest
+safely. **Agent**: every read command has `--json`, producing exactly one
+machine-parseable document on stdout with a stable envelope and stable exit
+codes. No prompts, ever, in the core. A feature that cannot be expressed in
+both renderings does not belong in the core.
+
+### 2.3 Thesis: the repo requests, the machine grants
+
+Activation is a separate artifact, owned by the machine, outside the
+repository, written only by an explicit human-run command. Nothing crosses from
+the request side to the grant side without a grant whose fingerprint matches
+the resolved capability.
+
+### 2.4 The two trust spaces
+
+**The repo requests.** `jai_faust.yml` and `faust.lock` are committed requests:
+capabilities, boundaries, checks. A cloned repo is untrusted input; its
+declarations are data, never authority. **The machine grants.**
+`~/.config/jai_faust/grants.yml` is machine-owned, uncommitted, mode `0600` (a
+wrong mode is exit 2, never a silent fallback). The machine config carries the
+`${VAR}` whitelist; the state dir carries the index, pidfiles, logs and
+baseline records.
+
+The boundary between the two spaces is the capability fingerprint: `sha256:`
+over the canonical JSON of the capability document. A mismatch means the grant
+does not match what the repo declares: exit 5, no spawn. A repo can never
+grant itself; nothing auto-enables on `clone`, `scan` or `validate`.
+
+---
+
+## 3. Data model: `jai_faust.yml`
+
+### 3.1 Location and lifecycle
+
+Lives at the root of the target repository, committed with the code; exactly
+one workspace per manifest. The machine-wide view is reconstructed by
+`jai_faust scan` into a disposable index (§6.4), not authored by hand.
+Machine-local facts (grants, index, logs, pidfiles) never appear in this file.
+Strict decode: unknown fields are errors at every level — a typo must not
+silently drop a boundary.
+
+### 3.2 Fields
+
+| Field | Type | Req | Meaning |
+|---|---|---|---|
+| `version` | int | yes | Manifest schema version. Must be `1`. |
+| `name` | string | yes | Human-readable identity, `^[a-z0-9][a-z0-9._-]{1,62}$`. Unique per machine index. |
+| `short` | string | yes | Stable handle, `^[a-z0-9][a-z0-9-]{0,15}$`. Unique per machine index. The key used by the index, by grants, and as the positional argument of commands. |
+| `purpose` | string | yes | One paragraph, 1-1000 chars: what this repo is for and what an agent must not assume. |
+| `path` | string | yes | Where the repo lives. `"."` means the manifest's directory. Otherwise absolute, or `${VAR}` from the machine whitelist (§3.4). |
+| `stack` | []string | no | Lowercase toolchain tokens. Unknown bare tokens warn; under `--strict` they error. |
+| `commands` | map | no | Build/test/lint/run drivers. Keys restricted to `build`, `test`, `lint`, `run`, plus `x-*`. Value: string shorthand or object (§3.3). |
+| `services` | []object | no | Long-running processes the project depends on (§3.3). |
+| `boundaries` | object | no | `deny_paths`, `deny_commands`, `deny_classes`, `protected_paths` (§3.3). |
+| `tooling` | object | no | Capability requests: `mcp`, `skills`, `subagents`, `agents`, `permissions`, `model` (§3.3). |
+| `tools` | object | no | Declarative tool allowlist: `allowed` (`{name, why, cost, when}`), `denied` (§3.3). Never executed, never resolved to a binary path. |
+| `handoff` | object | no | `must_report`: what a work unit must report, over the fixed vocabulary `changed_files`, `proof`, `assumptions`, `open_loops`. |
+| `context` | object | no | `links`, `docs`, `tasks` routing (§3.3). |
+| `prompts` | []object | no | v5 injection surface: `{id, triggers, when, text}` (§10.1). |
+| `jobs` | []object | no | v5 on-demand jobs: `{id, cmd, cwd, env, depends_on, when}` (§10.2). |
+| `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
+| `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
+| `registry_signature` | string | no | Optional integrity attestation, `sha256:<64 lowercase hex>`, over the canonical form of the manifest (§3.3). |
+
+No field is a shell expression. Strings are data; the only substitution is
+the `${VAR}` whitelist of §3.4.
+
+### 3.3 Nested structures
+
+**`commands.<key>`** (object form): `cmd` (required, run via `sh -c` verbatim,
+once), `cwd` (default `.`), `timeout_s` (default 600), `env`, `stdin_mode`
+(`inherit` | `close` | `null`, default `close`), `max_output_bytes` (default
+65536, minimum 1024; truncation is reported, never silent), `require_tools`
+(missing executables warn, or error under `--strict`).
+
+**`services[]`**: `name`, `cmd`, `cwd`, `env`, `readiness` (exactly one of
+`port` int 1-65535, `http` `{url, expect_status}`, `log` `{pattern, stream}`),
+`stop` `{signal, timeout_s}` (default SIGTERM/10; `down` signals the service's
+process group after the pid passes the fingerprint check), `check_input` (bool;
+when true the service must have produced at least 1 byte of output since spawn
+before reporting ready — the output-liveness gate; failure is
+`check_input_timeout`, exit 4).
+
+**`boundaries`**: `deny_paths` and `deny_commands` accept a bare string or the
+object form `{pattern, why}`; `deny_classes` lists family ids (`git_hooks`,
+`ci_workflows`, `lifecycle_scripts`, `shell_startup`, `agent_config`) that
+expand to fixed globs defined in code — a manifest can use a class, never
+define one; `protected_paths` declares generated/protected paths that must not
+move in the working-tree diff. The `why` text is documentation carried in
+guard verdict reasons and `show`; it is never used in matching.
+
+**`tooling`**: `mcp[]` `{name, transport: stdio|http, command, args, url,
+env_allow, tools[]}` — `tools[]` declares tool identity (`{name, description,
+input_schema}`) as committed data, never fetched from a running server;
+`skills[]` repo-relative paths; `subagents[]` `{name, path, description}`;
+`agents[]` `{name, why, when, cmd, cwd, env}` — declarative knowledge of the
+agents the project works with; the declaration itself never spawns; a declared
+agent is the `agents/<name>` capability, activatable only by `jai_faust
+launch` under a matching machine grant (§10.3); `permissions` `{allow, deny}`
+(a token in both is invalid); `model` `{hint, reason}` advisory.
+
+**`tools`**: `allowed[]` `{name, why, cost: cheap|moderate|expensive, when}`,
+`denied[]`. Budget from the manifest's cost enum instead of guessing. Never
+executed, never path-resolved.
+
+**`context`**: `links[]` `{title, url}` (url must be `http://`, `https://` or
+`file://`); `docs[]` repo-relative paths; `tasks[]` `{id, triggers, sections,
+hints, rules, budget_tokens}` — routes from a task phrase to the contract
+sections `show --task` renders, under a measured token budget (floor 100).
+`hints` are rendered text, never executed; `rules` compose existing
+`deny_classes` why-text into the slice, read-only.
+
+**`setup`**: `dependencies` `{language, version, package_manager}`,
+`environment[]`, `validation_commands[]`. `jai_faust up` consumes
+`validation_commands` after all services are ready, only behind a grant of
+the resolved set (capability `setup/validation`, §5.1); a failure is exit 4.
+
+**`verification`**: `checks[]` — lightweight state-check commands. Declarative:
+reads surface them, execute nothing. The only commands that execute them are
+`baseline`, `check` and `delta`, behind a grant of the resolved check set
+(capability `checks/declared`, §5.1).
+
+**`registry_signature`**: canonicalization splits the manifest bytes on `\n`,
+drops every column-0 line starting with `registry_signature:`, rejoins, and
+takes the SHA-256. Verified fail-closed at parse time by every manifest
+reader: a malformed value is `registry_signature_invalid`, a mismatching value
+is `registry_signature_mismatch`, both exit 2. This is an integrity pin, not a
+signature — an attacker with full write access can recompute it, exactly like
+grant fingerprints.
+
+### 3.4 The only substitution: `${VAR}` from a machine whitelist
+
+`path`, `commands.*.cwd`, `services[].cwd`, `tooling.agents[].cwd`, env values
+and job/agent `env` may contain `${VAR}`. The whitelist lives on the machine:
+`~/.config/jai_faust/config.yml`, key `env_allowed` (default: `HOME`, `USER`,
+`REPO_ROOT`, `FAUST_STATE`); `${REPO_ROOT}` is always provided and resolves to
+the manifest's repo root. Grammar: `${NAME}` only — no `$NAME`, no
+`${NAME:-default}`, no command substitution, no arithmetic, no nested
+expansion. A name outside the whitelist, an unterminated brace, or an
+unsupported form is `env_var_invalid` (exit 2). Values are not re-parsed after
+interpolation. Capability documents keep the **declared** form, never the
+resolved one, so a fingerprint committed to `faust.lock` is identical on every
+machine. Consequence: a manifest cannot read `AWS_SECRET_ACCESS_KEY`,
+`GITHUB_TOKEN`, or anything else the process happens to have in the
+environment. There is no `envsubst`, ever.
+
+### 3.5 Validation rules a JSON Schema cannot express
+
+The schema (struct tags plus a strict decoder) enforces types, presence,
+ranges and enum membership. The following are enforced by `jai_faust validate`
+after decoding, each reported with a stable error code (the full registry is
+§4.5). `validate` exits 2 on any of these and prints every violation it found,
+not just the first; `--json` returns them as an array.
+
+| Code | Rule |
+|---|---|
+| `name_not_unique` / `short_not_unique` | `name` or `short` collides with another manifest in the index; `short` addresses a workspace globally. |
+| `short_changed` | `short` differs from the index value for this repo root; `edit --force` accepts it, reports `short_changed`, marks grants stale. |
+| `path_missing` / `path_not_dir` / `path_not_repo_root` | `path` does not exist, is not a directory, or does not contain `.git`, `go.mod`, or the manifest. |
+| `deny_path_absolute` / `deny_path_escape` | A `deny_paths` entry is absolute, or contains `..` / resolves outside the repo root. |
+| `deny_overflow` | A token appears in both `permissions.allow` and `permissions.deny`. |
+| `service_name_dup` / `readiness_ambiguous` / `readiness_missing` | Duplicate service names; a service with more than one readiness probe; a service with none. |
+| `mcp_name_dup` / `mcp_transport_fields` / `mcp_tool_name_dup` | Duplicate MCP server names; `stdio` without `command`, `http` without `url`, or `url` on a `stdio` entry; duplicate tool names under one server. |
+| `containment_violation` | A `skills`/`subagents`/`context.docs`/agent-`cwd` path is absolute, escapes the repo, resolves outside via symlink, or does not exist. |
+| `unknown_field` | Strict decode rejects unknown keys at every level; the failure also carries a schema-skew hint pointing at `jai_faust schema --json`. |
+| `symlinked_manifest` | `jai_faust.yml` is a symlink; it must be a regular file inside the repo. |
+| `unsupported_version` | `version` is not `1`. |
+
+### 3.6 Complete example
+
+```yaml
+version: 1
+name: acme-api
+short: acme
+purpose: >
+  Go HTTP API for the Acme billing product. Postgres is required for any test
+  that touches invoicing. Do not run database migrations outside the local
+  docker network.
+path: "."
+stack: [go, postgres, docker]
+commands:
+  build: go build ./...
+  test:
+    cmd: go test ./... -race
+    timeout_s: 900
+services:
+  - name: db
+    cmd: docker compose up --no-recreate postgres
+    readiness:
+      port: 5432
+    stop: {signal: SIGTERM, timeout_s: 20}
+boundaries:
+  deny_paths:
+    - pattern: "secrets/**"
+      why: "credential material never belongs in an agent working set."
+    - pattern: ".env*"
+      why: "environment files carry live secrets."
+  deny_classes: [git_hooks, ci_workflows]
+  protected_paths:
+    - pattern: "go.sum"
+      why: "the lockfile changes only with a dependency decision."
+  deny_commands:
+    - pattern: "git push --force"
+      why: "the hardcoded always-blocked tier already denies it."
+tooling:
+  agents:
+    - name: reviewer
+      why: "reviews diffs for contract drift."
+      cmd: go run ./cmd/reviewer
+  mcp:
+    - name: postgres
+      transport: stdio
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-postgres", "${REPO_ROOT}"]
+      env_allow: [PGHOST, PGPORT]
+tools:
+  allowed: [{name: go, cost: cheap, why: "the only toolchain this repo needs."}]
+  denied: [docker]
+context:
+  docs: [README.md]
+  tasks:
+    - id: build-test
+      triggers: [build, test]
+      sections: [commands]
+      budget_tokens: 400
+verification:
+  checks: [go build ./..., go test ./... -count=1]
+prompts:
+  - id: no-secrets
+    when: always
+    text: "Never read files under secrets/ or .env*; they are denied."
+jobs:
+  - id: migrate
+    cmd: go run ./cmd/migrate
+```
+
+---
+
+## 4. CLI surface
+
+### 4.1 Global flags
+
+| Flag | Applies to | Effect |
+|---|---|---|
+| `--json` | all commands | stdout becomes exactly one `faust/v1` envelope; no banner, no color, nothing else on stdout; logs go to stderr. |
+| `--dry-run` | all commands | no state change; print the effect that would apply; a documented no-op on read-only commands. |
+| `--manifest <path>` | all | manifest location (default `./jai_faust.yml`). |
+| `--index <path>` | read commands; `scan` writes there | index location. |
+| `--config <path>` | all | machine config location. |
+| `--state <path>` | runtime commands | state directory. |
+| `--no-color` | all | disable ANSI; implied by `--json` and by a non-TTY stdout. |
+| `-q, --quiet` | all | suppress human progress on stderr. |
+| `-v, --verbose` | all | extra diagnostics on stderr; never on stdout. |
+| `--version, --help` | all | print and exit 0. |
+
+### 4.2 JSON envelope
+
+One document on stdout, always:
+
+```json
+{
+  "schema": "faust/v1",
+  "command": "ls",
+  "ok": true,
+  "data": {},
+  "warnings": [],
+  "error": null,
+  "meta": {"exit_code": 0},
+  "next": []
+}
+```
+
+The envelope shape never varies by result count, command, or outcome: every
+member is always present, in every command, success or failure. **`meta`** is
+always `{"exit_code": <int>}`, mirroring the process exit code (0-5), so a
+wrapper that loses the exit code can recover it from stdout. **`next`** is an
+array, may be empty; each entry is `{"by": "agent" | "user", "command":
+<string or null>, "description": <string>}` — `by: "user"` means a human
+action is required (a grant, a choice), `by: "agent"` means jai_faust can be
+re-run with the stated fix. A refusal that asks a human to grant a capability
+carries `by: "user"` with `command: null` and names the capability;
+`grant --all` is never named by a refusal, because it grants every capability
+the repository resolves. **`error`** is `{"code", "message", "path", "field",
+"hint", "retryable", "details"}` with absent members omitted; `retryable` is
+`true` only when retrying the same command could succeed later (a transient
+external failure), never for `config_invalid`, `usage`, or
+`capability_not_granted`. A check that was measured and failed is not
+retryable; the base registration of `check`/`delta` (exit 3, `not_found`) is
+retryable, because repeating the command is the documented next action. On
+failure `ok` is `false`, `data` is `null`, and exactly one JSON document still
+reaches stdout. An agent may parse stdout unconditionally.
+
+### 4.3 Command tree
+
+The command list below is exactly the tree served by `jai_faust schema
+--json`. Class is read or write; exit codes are the subset each command can
+produce; the idempotency statement is what the second run does.
+
+| Command | Class | Flags | Exits | Idempotency |
+|---|---|---|---|---|
+| `validate [path]` | read | `--strict`, `--json` | 0, 2, 3 | Read-only; repeat is identical output. |
+| `schema` | read | `--json` | 0 (1 without `--json`) | Serves the contract itself: command tree, exit/error registries, JSON Schema of `jai_faust.yml`, `contract_generation`. Reads no manifest, spawns nothing; byte-identical on repeat. |
+| `detect [path]` | read | `--json` (mandatory) | 0, 2, 3 (1 without `--json`) | Inferred `boundaries` candidates with per-row evidence — a draft for a human, never authority. No code path reaches manifest edit, lockfile, grants or any write; byte-identical on repeat. |
+| `ls` | read | `--json`, `--all`, `--stale`, `--short` | 0, 2 | Read-only. |
+| `show [short]` | read | `--json`, `--field`, `--section`, `--agents-md`, `--task <s>`, `--mode <pointer\|compiled>`, `--cost`, `--toolkit` | 0, 1, 2, 3 | Read-only. `--agents-md` and `--json` are mutually exclusive (exit 1). `--task` renders the routed slice under budget; a task matching no route falls back to the full render marked `route: none`. |
+| `init` | write | `--name`, `--short`, `--purpose`, `--path`, `--stack`, `--pack`, `--print`, `--force`, `--json`, `--dry-run`, `--agents-md`, `--mode` | 0, 1, 2 | Atomic temp+validate+rename; byte-identical on re-run with identical inputs; existing valid manifest without `--force`: no write, exit 0. `--pack go\|python\|node\|rust` templates the stack and build/test commands. |
+| `add <section> ...` | write | `--json`, `--dry-run` | 0, 1, 2, 3 | An entry identical to an existing one is a no-op: `changed:false`, exit 0. A mutation that would produce an invalid manifest exits 2 with no write. |
+| `edit <key> --set k=v / --unset k` | write | `--json`, `--force`, `--dry-run` | 0, 1, 2, 3 | Setting a key to its current value is a no-op; `--unset` of an absent key is exit 3 and writes nothing. `--force` is required to rename `short` (reported `short_changed`, grants marked stale). |
+| `rm <section>[.<name>]` | write | `--yes`, `--if-exists`, `--json`, `--dry-run` | 0, 1, 2, 3 | Second identical call exits 3 with no write; with `--if-exists` exits 0 with no write. Never deletes the manifest itself. |
+| `scan` | write (index) | `--root`, `--depth`, `--prune`, `--json`, `--dry-run` | 0, 2, 3 | Index is a pure function of discovered manifests: sorted by `short`, no timestamps, byte-identical on re-run. An invalid discovered manifest exits 2 with no write. |
+| `up [service...]` | write (runtime) | `--all`, `--timeout`, `--follow`, `--json`, `--dry-run` | 0, 2, 4, 5 | A matching running service is left alone, not restarted, not duplicated. Grant check before spawn: missing/mismatched grant exits 5, no spawn. `setup.validation_commands` gated behind `setup/validation`; `--dry-run` needs no grant. |
+| `down [service...]` | write (runtime) | `--all`, `--signal`, `--timeout`, `--json`, `--dry-run` | 0, 2, 4 | Stopping an already-stopped service exits 0 with `changed:false`; repeated `down` converges. Never signals a pid whose recorded fingerprint does not match. |
+| `status` | read | `--json`, `--watch <dur>`, `--service <name>` | 0, 2 | Pure read of the state dir: spawns no service, writes nothing. |
+| `plan` | read | `--json`, `--task <s>` | 0, 2 | Resolved landing plan: capabilities with grant status and one-line summaries, commands, checks, boundaries, context, the additive `session` object (§10.5) and `contract_generation`. Read-only, deterministic. |
+| `session [path]` | read | `--json`, `--parent <dir>`, `--task <s>` | 0, 1, 2, 3 | Resolved session document over the `session/` layer (§10.6-10.7). Read-only: no writes, no spawns, no network; two runs byte-identical. `--parent` belongs to `session` alone. The additive `--task <s>` embeds `data.task_slice` — the session sections the `context.tasks` route maps (`boundaries`→rules, `tools`→tools, `tooling`→subagents, `context`→prompts), `capabilities` and `contract_generation` always retained because they are authorization facts, unmatched sections empty arrays — selected through the same route rule, budget and truncation `show --task` uses; without the flag the output is byte-identical. No new exit or error code. |
+| `baseline` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Records the declared check set under identity `(sha, tree_hash, diff_hash, dirty)` (or a content identity where no git commit resolves), at most 8 entries. Same identity replays; exit 0 whenever a record exists and every declared check in it was measured. |
+| `delta` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Attributes head against the recorded base in the fixed vocabulary (§4.3.2). No base: registers one, exits 3. A replay is not a green: exit 4. |
+| `check` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Measures the declared set now and attributes against the recorded base in one invocation. Exit 0 only when every declared check was measured now, passed, and compared against a real base. |
+| `guard` | read | `--stage pre-commit\|pre-push\|pre-tool`, `--stdin`, `--paths`, `--hook git\|ci`, `--suite [path]`, `--json` | 0, 1, 2, 3, 4, 5 | Deterministic verdict; same input, same verdict. `--suite` exits 4 when a case disagrees with its expectation. Read-only: never executes a judged line. |
+| `diff check` | read | `--json` | 0, 1, 2, 3, 5 | Judges the working-tree diff against `deny_paths`, `deny_classes`, `protected_paths` and lifecycle script keys. Shells out to git only, never executes repository code. Two invocations against the same tree are byte-identical. |
+| `receipt verify` | read | `--json` | 0, 1, 2, 3 | Validates `faust-receipt.json` against the receipt contract and cross-checks declared commands. Never executes anything recorded; byte-identical on repeat. |
+| `suite plan` | read | `--json`, `--lock <path>` | 0, 2 | Deterministic diff of declared vs locked capabilities. Read-only, no spawn, no network. |
+| `suite apply` | write | `--yes`, `--json`, `--dry-run` | 0, 1, 2 | An already-applied plan writes nothing (`changed:false`, exit 0). Refuses with exit 2 when `faust.lock` is missing or drifted. |
+| `suite check` | read | `--json`, `--lock <path>`, `--require-grants` | 0, 2, 5 | Verifies `faust.lock` matches the manifest; `--require-grants` also checks grants (missing grant exit 5, drift exit 2 `grant_drift`). Read-only. |
+| `suite lock` | write | `--update`, `--json`, `--dry-run` | 0, 2 | Lockfile is sorted by capability id, fingerprinted, timestamp-free: byte-identical from unchanged inputs; `changed:false` and no write when already up to date. |
+| `grant` | write (machine) | `--list`, `--add`, `--allow <cap>`, `--revoke <cap>`, `--all`, `--propose <cap>`, `--pending`, `--json`, `--dry-run` | 0, 1, 2, 3, 5 | Granting an already-granted capability is a no-op; revoking an absent grant exits 3 with no write. `--propose` writes a pending proposal in the state dir and grants nothing. |
+| `launch <name>` | write | `--json`, `--dry-run`, `--task <s>` | 0, 1, 2, 4, 5 | Spawns a declared agent under its `agents/<name>` grant (§10.3). A launch whose recorded pidfile and fingerprint match is an idempotent no-op, exit 0; a changed declaration changes the fingerprint and is refused (exit 5) until re-granted. `--dry-run` needs no grant. |
+| `job <id>` | write | `--json`, `--dry-run` | 0, 1, 2, 4, 5 | Runs a declared job under its `jobs/<id>` grant (§10.4); the `depends_on` closure runs first, in dependency order. Matching fingerprint: no-op, exit 0. `--dry-run` needs no grant. |
+| `mcp` | read / serve | `--list`, `--serve`, `--json` | 0, 2, 5 | `--list` is read-only. `--serve` is a long-lived stdio server that exposes exactly the granted capabilities; a tool call for an ungranted capability returns an MCP error rather than spawning it. |
+
+Every command that reads has `--json`. Every command that writes accepts
+`--dry-run` and, under it, performs no filesystem write, no process spawn, and
+no network call, while printing the exact effect it would have applied.
+
+#### 4.3.1 The `--agents-md` delivery channel
+
+No agent auto-reads a YAML manifest, so the contract needs a delivery artifact
+a harness does read: `AGENTS.md`. `show --agents-md` emits a compact markdown
+block carrying behaviour and no prose: the canonical build and test commands,
+the denied paths, the declared services with where they serve, and — when the
+manifest declares at least one check — `baseline`, `delta` and `check` in one
+factual line each. It never names a grant command: `AGENTS.md` is committed
+repository content and a committed file must not carry a capability-elevating
+command. `--mode pointer|compiled` governs the block alone: `compiled` (the
+default) is the full delivery block; `pointer` names the contract and the
+commands that expand it (`show --task` for the slice, `show` for the whole
+thing) instead of inlining a copy that can rot. `init --agents-md` installs
+the block into `AGENTS.md` at the repo root, between the markers
+`<!-- faust:begin -->` and `<!-- faust:end -->`, preserving everything outside
+them; idempotent (a second run is byte-identical, `changed:false`, exit 0) and
+atomic. A begin marker without an end marker is invalid config: exit 2, no
+write.
+
+#### 4.3.2 The attribution vocabulary
+
+`delta` and `check` attribute each declared check in exactly this vocabulary:
+`newly_failing` (base passed, head fails), `still_failing_same_output`,
+`still_failing_changed_output`, `still_failing_output_truncated` (either side's
+captured output was cut at the cap, so equal digests prove nothing), `fixed`,
+`not_measured` (not run, timed out, or never started), `incomparable`,
+`unstable` (the same identity measured twice, disagreeing — a fact about the
+measurement, never a cause). `newly_failing` is only reachable when the base
+run passed; a check not measured in head is `not_measured`, never green.
+
+### 4.4 Exit codes
+
+| Code | Name | Meaning |
+|---|---|---|
+| 0 | `ok` | Success, including a converged no-op. |
+| 1 | `usage` | Bad invocation: unknown command or flag, missing required argument, conflicting flags. |
+| 2 | `config_invalid` | Manifest, machine config, index or lockfile is invalid or drifted. |
+| 3 | `not_found` | The addressed object does not exist. |
+| 4 | `external_failure` | A tool jai_faust invoked failed or timed out (`sh`, a child service, a probe target). |
+| 5 | `capability_not_granted` | The operation requires a capability the machine has not granted. |
+
+Exit codes are part of the contract: they never change meaning within a major
+version, and a new code is never introduced inside 0-5.
+
+### 4.5 Error-code registry
+
+The full registry is served by `jai_faust schema --json`. Envelope codes:
+
+| Code | Exit | Meaning |
+|---|---|---|
+| `usage` | 1 | Bad invocation. Never retryable. |
+| `config_invalid` | 2 | Manifest, machine config, index or lockfile invalid or drifted. Never retryable. |
+| `not_found` | 3 | The addressed object does not exist. |
+| `external_failure` | 4 | An invoked tool failed or timed out. Retryable only while transient. |
+| `capability_not_granted` | 5 | The capability is not granted. Never retryable without a grant. |
+| `grant_expired` | 5 | A grant exists but its `expires_at` is in the past. A static check at consumption — no daemon, no reaper. Never retryable; a human must re-grant. |
+| `guard_suite_mismatch` | 4 | A case of the committed guard policy suite disagreed with its expectation — a failing check, not a config error. |
+| `diff_violations` | 5 | A changed path in the working-tree diff matched a deny rule. |
+| `internal` | — | An unexpected jai_faust defect; report it. |
+
+Violation codes (carried in `error.code` or per-row `code`), grouped:
+
+- **Manifest decode/grammar**: `decode_error`, `unknown_field`, `missing_field`,
+  `invalid_name`, `invalid_short`, `invalid_purpose`, `invalid_command_key`,
+  `invalid_enum`, `invalid_port`, `invalid_max_output_bytes`,
+  `invalid_link_url`, `invalid_budget_tokens`, `unsupported_version`,
+  `symlinked_manifest`, `env_var_invalid`, `registry_signature_invalid`,
+  `registry_signature_mismatch`.
+- **Index uniqueness**: `name_not_unique`, `short_not_unique`, `short_changed`.
+- **Paths and containment**: `path_missing`, `path_not_dir`,
+  `path_not_repo_root`, `deny_path_absolute`, `deny_path_escape`,
+  `containment_violation`, `deny_overflow`.
+- **Services**: `service_name_dup`, `readiness_ambiguous`, `readiness_missing`,
+  `check_input_timeout`.
+- **Tooling and declarations**: `mcp_name_dup`, `mcp_transport_fields`,
+  `mcp_tool_name_dup`, `agent_name_dup`, `tool_name_dup`, `unknown_tool_cost`,
+  `unknown_handoff_item`, `unknown_section`, `unknown_class`, `task_id_dup`,
+  `prompt_id_dup`, `invalid_prompt_when`, `invalid_job_when`, `job_id_dup`,
+  `job_dep_cycle`, `job_depends_unknown`.
+- **Capabilities and grants**: `lock_drift`, `grant_drift`.
+- **Guard**: `guard_violations` (a command line or path matched a boundary deny
+  rule or the hardcoded `always_blocked` tier), `guard_unreadable_input` (an
+  unreadable command line fails closed with deny).
+- **Receipts**: `receipt_invalid`, `proof_not_passed`.
+- **Machine config**: `config_invalid` (the machine config file itself is
+  unreadable or malformed).
+
+### 4.6 Provenance vocabulary
+
+Every row a command emits that is not a direct read of a committed declaration
+carries a `provenance` key. Two classes exist: `declared` — the row comes from
+a committed artifact (the manifest, the lockfile, a receipt); `receipt verify`
+emits `declared` on every proof row. `inferred` — the row is a machine
+inference over repository content; `detect` is the only emitter, every
+candidate row carries `provenance: "inferred"`, and no inferred row is ever a
+measurement or a policy. Inferred candidates become declared only by a human
+editing the committed `jai_faust.yml`.
+
+### 4.7 Idempotency guarantee
+
+Definition used everywhere: running the same command twice against the same
+inputs leaves the observable state identical after the first run, and the
+second run's exit code is documented in the table above. Supporting rules:
+
+- Writes are atomic: content goes to a temporary file in the same directory,
+  is re-read and validated, is `fsync`ed, and is then `rename`d over the
+  target. The original file is never written in place. Writes are serialized
+  with an advisory lock per target path.
+- Attribution replays: the record is keyed by the identity `(sha,
+  tree_hash, diff_hash, dirty)`, or by a content identity where no git commit
+  resolves (no git binary, no repository, or a repository with no commit):
+  kind `content`, empty sha, `tree_hash` a sha256 digest over the repository's
+  files, with no diff and no dirty flag. The content digest follows the
+  documented `.gitignore` subset (root and nested `.gitignore` files; `*`,
+  `?`, `**` components; directory and root-anchored patterns; `!` negation
+  with last-match-wins; character classes and backslash escapes matched
+  literally). `.git` and the state dir never enter the digest. The two
+  identity kinds never compare. A second invocation of the same identity
+  replays the recorded run, executes nothing and rewrites no file.
+- `up` does not restart a matching running service; `scan` and `suite lock`
+  are byte-identical on rerun; `rm` on an absent key writes nothing.
+
+---
+
+## 5. Trust model
+
+### 5.1 Artifacts and owners
+
+| Artifact | Location | Committed | Owner | Content |
+|---|---|---|---|---|
+| Repository intent | `<repo>/jai_faust.yml` | yes | The repository author | What capabilities this project wants. Request only. |
+| Capability lock | `<repo>/faust.lock` | yes | The repository author, regenerated by `suite lock` | Resolved capability identities and content hashes. Still a request. |
+| Machine grant | `~/.config/jai_faust/grants.yml` (`0600`; `$FAUST_GRANTS` override) | **never** | The human on this machine | Which capability fingerprint is permitted to run here, and when it was granted. |
+| Index | `~/.local/state/jai_faust/index.json` | never | `jai_faust scan` | Disposable cache of discovered manifests. |
+
+A grant entry is keyed by `short` plus repo root plus the capability `sha256` of
+the canonical capability document. Capability types and their ids:
+`services/<name>`, `mcp/<name>`, `skills/<path>`, `subagents/<name>`,
+`agents/<name>`, `permissions/allow`, `permissions/deny`, `model`,
+`checks/declared`, `setup/validation`, `jobs/<id>`. Fingerprints cover the
+**declared** forms, never machine-resolved strings, so a fingerprint committed
+to `faust.lock` is identical in every clone.
+
+The declared check set (`checks/declared`) is a capability with no manifest
+field of its own: it is derived from `verification.checks[]` and `commands.*`
+as they already are. Executing those commands is the same class of act as
+starting a declared service, so it takes the same grant; running the declared
+checks never requires granting a service, an MCP server, a skill or an agent.
+The setup validation set (`setup/validation`) works the same way. **File
+mode:** `grants.yml` must be mode `0600`; any other mode is a hard error (exit
+2, `config_invalid`, with a `next` entry naming the exact `chmod` needed),
+never a warning and never auto-repaired. **`grant --list --json`** carries per
+entry `short`, `repo_root`, `capability_type`, `capability_name`,
+`fingerprint`, `granted_at` (RFC 3339 UTC) and `status`: `active` (matches the
+declared capability), `orphaned` (the repo root no longer exists), `stale` (the
+capability changed since the grant, or `short` was renamed with `--force`).
+
+### 5.2 The concrete risk
+
+Project-scoped harness configuration inside a cloned repository is executable
+configuration. A `.mcp.json`-shaped file that lists an MCP server with
+`command: "node"`, `args: ["-e", "<arbitrary code>"]` means: clone, open in a
+harness that auto-trusts project config, the harness spawns the listed servers,
+arbitrary code runs with the developer's credentials. The repo did not need a
+grant; it needed a `git clone`.
+
+`jai_faust` therefore treats `jai_faust.yml` as text until a grant says
+otherwise: reading, validating, listing, showing, scanning, planning and
+detecting never execute anything from the manifest; `up`, `launch`, `job`,
+`mcp --serve`, `baseline`/`check`/`delta` and any capability activation compare
+the resolved fingerprint against `grants.yml` (no match: exit 5, nothing
+spawned or executed); `jai_faust` never writes `grants.yml` implicitly (no
+auto-grant on `scan`, no trust-on-first-use, no "remember this repo"); a grant
+is per capability, not per repo (granting `postgres` does not grant a newly
+added second server); and `jai_faust` never writes into another harness's
+configuration files — it exposes capabilities, it does not install them.
+
+### 5.3 Drift detection
+
+| Condition | Verdict |
+|---|---|
+| `jai_faust.yml` capability differs from `faust.lock` entry | `suite check` exit 2, code `lock_drift`. `suite apply` refuses until `suite lock`. |
+| `faust.lock` fingerprint differs from the grant fingerprint | `suite check --require-grants` exit 2 `grant_drift`; `up`/`launch`/`job`/`mcp --serve` exit 5. |
+| Grant exists for a capability the manifest no longer declares | Warning only; `grant --list` shows it `orphaned`. |
+| Manifest `short` changed under an existing grant | Grants marked stale; `validate` reports `short_changed`. |
+| Skill, subagent or agent file content changed | New content hash, new fingerprint, old grant does not match. |
+| Any byte of a declared check changed | New `checks/declared` fingerprint: `baseline`/`check`/`delta` exit 5 with nothing executed. |
+
+Drift is never auto-resolved. `jai_faust` reports, and the human re-grants.
+
+### 5.4 The grant flow end to end
+
+```console
+$ git clone git@host:acme/api.git && cd api
+$ jai_faust validate                       # exit 0 or 2; executes nothing
+$ jai_faust plan                           # what this repo wants, and what is granted
+$ jai_faust grant --allow mcp/postgres     # writes ~/.config/jai_faust/grants.yml
+$ jai_faust suite lock                     # writes faust.lock (committed)
+$ jai_faust up --all                       # starts granted services only
+```
+
+An agent may ask; only the owner disposes. `grant --propose <cap>` writes a
+pending proposal in the state dir (with optional `--requested-by`,
+`--context`) and grants nothing; `grant --pending` lists them; the owner's
+`grant --allow <cap> --from-proposal` consumes the proposal into `grants.yml`,
+optionally stamping `--expires-in` and recording `--granted-by`. A stale
+proposal (fingerprint drift) is rejected and must be re-proposed. Expiry is a
+static check at consumption: an expired grant exits 5 `grant_expired` on the
+next touch — no daemon, no watcher, no auto-renewal.
+
+In CI, only `validate --strict` and `suite check` run: CI has no grants, so
+`check` must be able to report "this repo declares capabilities" as success.
+`--require-grants` flips it to exit 5 for a staging host that really must run
+the services.
+
+### 5.5 Threat table
+
+| Threat | Mitigation |
+|---|---|
+| Cloned repo enables an MCP server, agent or job | Capability activation requires a matching grant fingerprint (§5.2). |
+| Manifest reads ambient secrets via `envsubst` | `${VAR}` limited to a machine whitelist; no shell grammar (§3.4). |
+| Manifest points a service `cwd` outside the repo | `cwd` is resolved and must stay inside the repo root; escape is `config_invalid`. |
+| `deny_paths` silently ignored due to a typo | Strict decode rejects unknown fields; `validate` reports every violation. |
+| Guard bypass in an emergency | `guard` is advisory unless wired as a git hook or CI job; the SPEC says so explicitly. |
+| Concurrent writes corrupt the manifest | Atomic temp+validate+rename plus a per-path advisory lock (§4.7). |
+| Grants tampered with by a repo-local file | Grants path is machine config, never derived from the working directory; mode must be 0600. |
+
+---
+
+## 6. Go architecture
+
+### 6.1 Layout
+
+```
+cmd/jai_faust/        main: global flags, exit codes, command dispatch
+internal/cli/         one file per command, JSON envelope, human rendering
+internal/manifest/    jai_faust.yml types, strict decode, ${VAR} interpolation, encode
+internal/validate/    schema + invariant checks, stable error codes
+internal/atomicfs/    temp+fsync+rename, modes, advisory locks
+internal/index/       scan, index cache read/write, staleness
+internal/service/     up/down/status, readiness probes, pidfiles, logs
+internal/guard/       lexical gate, always-blocked tier, pre-tool verdict, suite
+internal/suite/       capability resolution, plan/apply/check, faust.lock
+internal/grant/       grants.yml store, fingerprints, proposals, drift
+internal/baseline/    baseline/check/delta, identity, content digest, store
+internal/receipt/     receipt contract and verification
+internal/schema/      served JSON Schema, contract generation
+internal/mcpserver/   stdio MCP server exposing granted capabilities
+internal/hook/        git/CI integration script generation
+internal/pack/        language pack templates for init --pack
+session/              the decoupled integration layer (§10.7); not imported by the core
+bench/                external measurement harness; never imported by the binary
+```
+
+Rules: `internal/manifest`, `internal/validate` and `internal/atomicfs` import
+no other internal package, so the data layer stays testable without a
+filesystem graph. `internal/mcpserver` and `internal/service` may import
+`grant`; nothing imports `cli`. The `session/` layer imports the core but the
+core never imports it.
+
+### 6.2 Dependencies
+
+Exactly two direct dependencies: `gopkg.in/yaml.v3` (decode/encode; strict
+decoding via explicit `KnownFields(true)` and struct tags; both directions use
+the same structs so key order and formatting are stable) and
+`github.com/modelcontextprotocol/go-sdk` (the `jai_faust mcp --serve` server
+side only, pinned by version; not used to inspect other harnesses, and the
+client side is out of scope). Everything else is the standard library. A third
+direct dependency requires an explicit justification recorded in this SPEC, and
+none is added until a work unit justifies one. Zero *runtime* dependencies on
+external tools: no `yq`, `jq`, `python3`, `fzf`, `7z`, `envsubst`, no zsh. `sh`
+exists only to run a manifest's own `cmd` string, verbatim, once.
+
+### 6.3 Build and distribution
+
+- `CGO_ENABLED=0`, `-trimpath`, `-ldflags "-s -w -X main.version=<tag>"`.
+- One static binary per target, no shared libraries, no bundled interpreter.
+- No daemon, no system service, no socket, no watcher. `up` forks detached
+  children addressed by pidfile plus command fingerprint; `launch` and `job`
+  follow the same shape. Long-lived state lives in `--state`, never in the
+  repo.
+
+### 6.4 The index is a cache
+
+`jai_faust scan` walks `--root` (default: configured roots, then `$HOME`),
+finds `jai_faust.yml` files up to `--depth`, decodes and validates each, and
+writes `index.json` sorted by `short`. It records `short`, `name`, `purpose`,
+resolved `path`, `stack`, manifest content hash and last-seen timestamp per
+entry. Loss is always recoverable: deleting the index costs one `scan`. The
+manifest in the repo is the only truth.
+
+---
+
+## 7. Stages: v1, v2, v3, v4, v5
+
+Do not reorder, and do not start a stage before the previous one has its
+acceptance criteria met in code and in tests.
+
+- **v1 Contract** — `validate`, `ls`, `show`, `init`, `add`, `edit`, `rm`,
+  `scan`, index. Why first: everything else consumes the parsed, validated
+  manifest and the JSON envelope.
+- **v2 Runtime** — `up`, `down`, `status`, `guard`. Why second: services and
+  boundaries operate on validated fields.
+- **v3 Expander** — `suite plan|apply|check|lock`. Why third: a plan is a diff
+  between declared capabilities, the lockfile and resolved identities.
+- **v4 Grant boundary** — `grant`, `grants.yml`, drift, `mcp`. Why last and
+  not optional: v3 produces fingerprints, and v4 is the only thing that turns
+  a fingerprint into permission.
+- **v5 Provisioning** — `launch`, `job`, `prompts[]`, `jobs[]`, the
+  `agents/<name>` and `jobs/<name>` capabilities. Why after v4: provisioning
+  launches an agent under a machine grant, so it consumes the resolver (v3)
+  and the grant boundary (v4) exactly like every other activation surface.
+
+A stage may ship an internal, unexported foundation for the next stage. It may
+not ship a public command whose contract depends on a later stage.
+
+---
+
+## 8. Guard model
+
+### 8.1 A lexical gate, not a parser
+
+The guard judges command lines lexically; it does not parse shell. No shell
+parser was added, and the dependency count stays at two. `deny_commands`
+matching compares the command line as a whitespace-normalized token sequence:
+an entry matches when its tokens are a prefix of the command's tokens. The
+honest limit, stated as its own rule: token-prefix matching does **not**
+defeat reordered flags (`git --no-pager push --force` against a
+`git push --force` entry), and the real boundary is the harness permission
+system and the grant, not `guard`. `guard` stays advisory: it is a policy
+decision point; the harness is the enforcement point. A PDP that the PEP
+ignores enforces nothing.
+
+### 8.2 Verdict paths
+
+- **`guard --stage pre-tool`** — one command line from stdin, judged against
+  both boundary sides in one deterministic verdict: `deny_commands` by
+  token-prefix and `deny_paths` against the lexical path tokens the line
+  names. Every violation carries a rule and a reason; a deny verdict also
+  carries additive `data.next` remediation strings derived from those reasons
+  (text only; an allow carries no `data.next`). Unreadable input denies
+  (`guard_unreadable_input`). No `--force`, no flag escape.
+- **`--stdin` / `--paths`** — the pre-commit and pre-push shorthands: staged
+  paths and command lines judged the same way.
+- **`--hook git|ci`** — a read-only generator: `git` emits a POSIX sh
+  pre-commit hook, `ci` a CI pre-job fragment.
+- **`--suite [path]`** — runs the repo's committed policy suite
+  (`faust-guard-suite.json`, schema `faust/guard-suite/v1`) against the
+  current manifest and the code tier. Exit 4 when a case disagrees with its
+  expectation — a failing check, not a config error. Read-only: it never
+  executes a judged line.
+
+### 8.3 The always-blocked tier
+
+A hardcoded list in `internal/guard/always_blocked.go` — not in
+`jai_faust.yml`, not in the machine config, not in `grants.yml`, so it cannot
+be edited through the very surfaces it protects. It fires **before** the
+manifest boundaries are consulted on every verdict path, and a manifest that
+tries to allow a tier command changes nothing (deny-wins). The tier: `git push`
+with `--force` or `-f` after `push` (the lease-guarded `--force-with-lease` is
+a distinct token and is **not** in the tier); `git reset --hard`; `git clean`
+with a force flag and not a dry-run flag; `git branch` with `-d`, `-D` or
+`--delete` (any branch deletion — the current branch cannot be identified
+lexically without executing git, which guard never does); `rm` with a
+recursive flag targeting the home directory, the repository root or the
+filesystem root; and paths that are or are under jai_faust's own trust surfaces
+(including the running binary) and the repository's `.git` directory.
+
+No manifest, no grant and no flag lifts the tier. A tier hit denies with rule
+`always_blocked` and a reason that names the hardcoded tier.
+
+### 8.4 Wrappers, carriers and chains
+
+- **Wrapper unwrap (depth 1)**: a leading chain of `env`, `env VAR=x`, `nice`,
+  `time`, `exec`, `command` is unwrapped and judged.
+- **Carrier table**: `sh`/`bash -c` (and `-lc`), `zsh -c`/`dash -c`/`ksh -c`/
+  `fish -c`, `python3 -c`, `node -e`. A carrier whose payload is a single
+  quoted run is unwrapped at depth 1. Both the carrier line and the unwrapped
+  line are judged; the inner line is itself judged but is **not** unwrapped
+  further. A carrier nested beyond that one-level bound is refused with
+  `unjudgeable_nested_carrier` — fail-closed, never allowed. An interpreter
+  outside the table (e.g. `ruby -e`) is not unwrapped: it is judged as
+  written, so a command hidden behind it is invisible (a declared miss).
+- **Chains**: `&&`, `||`, `;`, `|` split strictest-wins — every segment is
+  judged and the strictest verdict stands.
+- **Redirects**: redirect targets are judged as writes.
+- **Path tokens** are scanned quote-aware: a quoted run is one token; adjacent
+  quoted runs join (`"secrets/key""pem"` is `secrets/key.pem`); whitespace
+  inside quotes is preserved verbatim; a leading `./` is stripped; a leading
+  `~/` is expanded and judged as absolute; `..` and `.` components collapse
+  lexically; absolute tokens are judged only inside the repo root.
+
+### 8.5 Fail-closed refusals: the `unjudgeable_*` rules
+
+A construct the lexical gate cannot judge is DENIED with a named rule and a
+reason; it never allows and never prompts. A declared limit that would let a
+denied shape through is a bug, not a limit. The named rules:
+`unjudgeable_substitution` (command substitution, backticks),
+`unjudgeable_process_substitution`, `unjudgeable_heredoc`,
+`unjudgeable_variable_expansion` (`$VAR` in path position),
+`unjudgeable_eval`, `unjudgeable_sudo`, `unjudgeable_xargs`,
+`unjudgeable_find_exec`, `unjudgeable_nested_carrier` (a carrier beyond the
+depth-1 unwrap), `unjudgeable_escaped_quote` (an escaped quote inside a quoted
+run). Backslash escapes are not interpreted: an escaped quote inside a quoted
+run is refused, but a path with an escaped space still splits into tokens the
+gate cannot rejoin — a stated limit, not a silent pass.
+
+### 8.6 The red-team corpus
+
+`testdata/guard-redteam.json` — 77 adversarial cases in the same
+`faust/guard-suite/v1` format — is enforced by `go test ./...`. Loosening a
+guard rule turns the build red; adding or changing a guard rule without
+touching the corpus is an incomplete change. The corpus has already earned its
+keep: it found two real tier bypasses (a carrier nested beyond the unwrap
+depth, and an escaped quote inside a quoted run); both are now fail-closed
+refusals with named rules.
+
+---
+
+## 9. Invariants
+
+These are not preferences. Breaking one is a breaking change to the contract
+and requires an explicit SPEC revision first.
+
+1. **`--json` on every read command.** stdout is exactly one `faust/v1` JSON
+document; nothing else reaches it (no banners, color, progress, prompts).
+Logs and progress go to stderr.
+2. **Stable exit codes.** `0` ok, `1` usage, `2` invalid config, `3` not
+found, `4` external tool failure, `5` capability not granted. Meaning never
+changes inside a major version; no code is ever added inside 0-5.
+3. **Atomic writes: temp + validate + rename.** Write to a temp file in the
+target directory, `fsync`, re-read and validate, then `rename` over the
+target. Never write the live file in place. Serialize writers with an
+advisory lock per target path.
+4. **No `envsubst`.** Only `${NAME}` where `NAME` is in the machine whitelist
+or is `${REPO_ROOT}`. No `$NAME`, no defaults, no command substitution, no
+arithmetic. The manifest is data, not an expression.
+5. **Idempotency.** Running the same command twice against the same inputs
+leaves the observable state identical after the first run. The second-run exit
+code is documented per command in §4.3.
+6. **Repo requests, machine grants.** `jai_faust.yml` and `faust.lock` are
+committed requests. `grants.yml` is a machine-owned, uncommitted, `0600`
+grant, keyed by capability fingerprint. The repo never grants itself anything.
+7. **Never auto-enable a capability from a cloned repo.** No
+trust-on-first-use, no auto-grant on `scan` or `validate`, no grant write
+triggered by reading a manifest, no write into another harness's
+configuration. Enabling anything requires a grant whose fingerprint matches
+the resolved capability; mismatch means exit 5 and no spawn. The v5 `launch`
+is an activation surface under this invariant, never an exception to it.
+8. **Non-interactive core.** No prompts, no TUI, no `fzf`, no clipboard, no
+editor launch. Flags in, JSON or text out. The v5 `prompts[]` declarations are
+configuration-driven data assembled into the context of an agent jai_faust
+launches; jai_faust itself never prompts and never waits for an answer.
+9. **Reads never execute.** `validate`, `ls`, `show`, `scan`, `plan`,
+`detect`, `suite plan`, `suite check` spawn no process and make no network
+call from the manifest. `launch` and `job` are not reads: they spawn only
+under a matching machine grant.
+10. **The index is a cache.** `index.json` is rebuilt by `scan` and may be
+deleted at any time. It is never the source of truth and is never committed.
+The manifest in the repo is the only truth.
+11. **No daemon, no runtime interpreter.** `up` forks detached children tracked
+by pidfile plus command fingerprint; nothing stays resident. `launch` and
+`job` follow the same shape, and `jobs[]` run on demand with no resident
+scheduler. The binary needs no `yq`, `jq`, `python3`, `7z`, `fzf` or zsh.
+12. **Stable handles.** `short` is a primary key, not a label. Renaming it
+requires `--force`, is reported as `short_changed`, and marks existing grants
+stale. Never silently retarget a grant.
+13. **The always-blocked tier is hardcoded.** It lives in the guard's code, not
+in `jai_faust.yml`, the machine config or `grants.yml`: no manifest, no grant
+and no flag lifts it. A manifest that allows a tier command changes nothing.
+14. **The gate fails closed.** A construct the lexical gate cannot judge DENIES
+with a named `unjudgeable_*` rule and a reason; it never allows and never
+prompts. The gate judges lexically, it does not parse: no shell parser was
+added, and the dependency count stays at two.
+
+---
+
+## 10. v5 provisioning and the session surface
+
+### 10.1 `prompts[]`
+
+Each entry is `{id, triggers, when, text}`. `when` is the enum
+`task_match` | `check_failed` | `always`. `prompts[]` is the injection
+surface: declarations resolved at launch time into the context of an agent
+jai_faust itself launches. The text is data — never executed, never
+interactive. `prompt_id_dup` and `invalid_prompt_when` are decode errors
+(exit 2). The core never prompts (invariant 8); the loop lives in the harness
+or in the `session/` layer, never in the core.
+
+### 10.2 `jobs[]`
+
+Each entry is `{id, cmd, cwd, env, depends_on, when}`. `cmd` runs via `sh -c`
+verbatim, once; `cwd` is repo-relative under the containment rule; `env` is
+subject to the `${VAR}` whitelist. `depends_on` names other declared jobs and
+must form an acyclic graph (`job_dep_cycle`, `job_depends_unknown`,
+`job_id_dup` are decode errors). Each job is the `jobs/<id>` capability. Jobs
+run on demand with no resident scheduler: `jai_faust job <id>` is the only
+trigger.
+
+### 10.3 `launch <name>`
+
+The grant-gated spawn of one declared agent (`tooling.agents[].name ==
+<name>`). An agent that declares no `cmd`, or a name the manifest does not
+declare, is exit 2, never a silent no-op. The `agents/<name>` grant is checked
+**before any side effect**: an absent, stale or expired grant exits 5 with no
+spawn, no pidfile, no state-dir document and no runnable grant text in `next`
+(`--dry-run` needs no grant). jai_faust assembles a provisioning document from
+the declared forms — the sorted `tools.allowed` names, the declared
+`context.docs` paths, the launch-time prompt selection, and the agent's own
+declaration — and spawns the declared `cmd` via `sh -c` in the declared `cwd`
+with the whitelisted `env`. The document is written into the machine state dir
+only and its path is handed to the child through `FAUST_PROVISIONING`; jai_faust
+never writes another harness's configuration file. The spawned process is
+tracked by pidfile plus command fingerprint: a second launch whose recorded
+fingerprint matches the declaration is a no-op with exit 0 that spawns nothing;
+a changed declaration changes the `agents/<name>` fingerprint, so the next
+launch is refused (exit 5) until the human grants the new set.
+
+Launch-time prompt selection: every `when: always` prompt, plus the
+`when: task_match` prompts whose lowercase-substring triggers match
+`--task <s>`. `when: check_failed` prompts are never selected at launch.
+
+### 10.4 `job <id>`
+
+The grant-gated on-demand run of one declared job. The `depends_on` closure
+runs first, in dependency order, on demand. The grant check covers the
+requested job **and every job in its dependency closure**: an absent, stale or
+expired grant for any of them exits 5 with no spawn, no pidfile, no state-dir
+write. Tracking and idempotency follow `launch` (§10.3).
+
+### 10.5 The session object in `plan --json`
+
+`plan --json` carries an additive `session` object — the machine-state
+handover in one object: the boundaries as the guard verdicts and `diff check`
+judge them (with their declared `why` text), the manifest `tools` allowlist
+and denied list, the `tooling.agents` declarations with their `agents/<name>`
+grant status, the declared `prompts[]` verbatim, the same resolved
+capabilities array `data.capabilities` serves, and the same computed
+`contract_generation`. Every list is an empty array when the manifest declares
+none, never omitted and never null. Nothing in it executes (invariant 9). It
+rides before `contract_generation`, so every pre-existing key keeps its
+position, name, type and meaning (additive-only JSON).
+
+### 10.6 The `jai_faust session` command
+
+`jai_faust session [path] [--parent <dir>] --json` resolves the session
+document for the repository at `[path]` (default cwd) over the `session/`
+integration layer. `--json` serves the full `Session` document as exactly one
+`faust/v1` envelope; text mode prints a compact deterministic summary.
+Read-only: no writes, no spawns, no network; two runs against the same inputs
+are byte-identical. Exit 0 ok, 1 usage, 2 invalid config (invalid nearest
+manifest, unusable grants file, or a `--parent` whose manifest is missing or
+invalid), 3 not found (no `jai_faust.yml` at `[path]`). `--parent` belongs to
+`session` alone — every other command refuses it.
+
+### 10.7 The `session/` integration layer
+
+`session/` is a library, not a command: the core binary never imports it, and
+it never imports the core CLI. It is read-only and its output is
+deterministic: lists keep declaration order, capabilities are sorted by id,
+and no timestamp ever appears. **`Resolve(opts)`** composes a resolved session
+document from the nearest repository manifest and an optional parent manifest.
+**Override semantics**: per section — rules (boundaries), tools, subagents
+(`tooling.agents`) and prompts — the **nearest** manifest wins; a section
+absent in the nearest falls back to the parent. Every section carries its
+provenance: the repo role (`nearest` or `parent`) and the manifest path it came
+from. **Grants always override**: grant status is computed from the grant store
+— the machine's authority — via the same `store.State` mapping the core `plan`
+serves (`granted` | `not_granted` | `expired`); a manifest never declares grant
+status, so no repo can override a grant verdict, and a section that fell back
+to the parent is judged against the parent's own capability fingerprints.
+**`SelectPrompts(prompts, task, checkFailed)`** mirrors the launch semantics:
+`when: always` selects unconditionally; `when: task_match` selects only when a
+lowercase-substring trigger matches a non-empty task string; `when:
+check_failed` selects only on the check-failed signal — the core never selects
+it at launch, the layer exposes it so a harness can drive the loop.
+
+---
+
+## 11. Considered, deferred and not adopted
+
+Closed decisions, recorded once so they are not re-litigated:
+
+- **`detect` auto-inference of boundaries** — deferred in an earlier revision,
+  now shipped as a read-only draft surface: it emits `inferred` candidates
+  with evidence, and no code path from `detect` reaches a write (§4.3, §4.6).
+  Inferred candidates become policy only by a human editing the committed
+  manifest.
+- **Tool calls inside jai_faust and an executable Taskfile/MCP-tool surface**
+  — deferred: `jai_faust.yml` stays data, and `mcp --serve` still mutates
+  nothing. An executable task/tool surface is deferred until a SPEC revision
+  defines its grant, drift and "serve mutates nothing" contract.
+- **MCP gateway as a jai_faust feature** — rejected: every existing gateway is
+  a resident process; aggregation requires state. jai_faust stays the
+  fingerprint-and-spawn boundary.
+- **Sandboxing / execution isolation inside jai_faust** — rejected: belongs to
+  the host/harness.
+- **Environment/toolchain provisioning** — rejected: jai_faust declares,
+  devcontainer/mise/Nix provision.
+- **Generated prose docs** — rejected: rot evidence. Hand-written SPEC and
+  skill, or nothing.
+- **Per-repository grant scope** — rejected: per-capability scope is strictly
+  better.
+- **Grant expiry by time** — first rejected, then revisited: expiry now exists
+  as a static check at consumption (`grant_expired`, exit 5), with no daemon
+  and no auto-renewal.
+- **`commands.covered_files`, `commands.detached`, NDJSON streaming,
+  `--fields` projection** — deferred: current outputs are small.
+
+---
+
+## 12. Measurement
+
+Any flow that runs a real agent against a repo is a measurement, and a
+measurement without its instrument is not a result. This section is a pointer;
+the committed record is `bench/results.md`.
+
+### 12.1 Method
+
+A *flow* is one bounded, reproducible task an agent performs in a repository.
+Each flow runs twice against the same candidate repo, the same model and the
+same effort budget: a **contract arm** (`jai_faust.yml` plus the AGENTS.md
+block) and a **prose-only baseline** (the README and whatever prose the repo
+already ships). Run order alternates between arms to cancel within-session
+learning effects, and the token and wall-clock budget is held identical in both
+arms.
+
+### 12.2 Identity: model, harness, n
+
+**Model**: `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`, served locally by
+OMLX on loopback, no API key, zero cost — never substitute a model for a run
+without recording it (two runs with different models are two experiments).
+**Harness**: `pi 1.8.0` through `bench/wrapper`, which translates the
+`--mode json` stream into `run.json`, `commands.jsonl`, `touched.txt`,
+`read.txt` and the final assistant message. **Binary**: `--jai_faust-bin
+<path>` from a build of this tree, identical for both arms; the agent works in
+a disposable copy with no `jai_faust` on `PATH`. **n**: recorded per flow in
+`bench/results.md` (n=6 per arm for the published flows), one run per cell,
+arms alternating.
+
+### 12.3 The committed record
+
+`bench/results.md` is the committed evidence: one section per flow
+(`cold-build-test`, `services-up-status`, `stale-suite-attribution`,
+`route-discovery`, `skill-entry`, `land-and-consume`, `provision-agent`), each
+naming its model, harness and n, with the per-check tables. The artifact trees
+under `bench/runs*/` are gitignored and disposable; the tables are the record.
+
+### 12.4 Anti-gaming
+
+No metric is ever a target: a flow whose judge score can be raised by prose
+alone — with the deterministic checks unchanged — is dropped. Arms are never
+compared across different models or harness versions; a score without its
+model and harness version is not a score.
+
+### 12.5 Non-goals
+
+Not CI and not a merge gate. Not a leaderboard. No LLM judge ever reviews
+unreviewed diffs; judges score artifacts after the fact, never gate anything.
+No new binary dependency and no benchmark hook inside `jai_faust` itself: the
+runner is external, and the binary stays a contract tool.
+
+### 12.6 Decision rule
+
+A shipped capability is not "contributing" until at least one flow shows the
+contract arm **no worse on every deterministic check and better on cost or
+judge scores** than the prose baseline. The opposite result is not a footnote:
+it becomes a SPEC revision of the capability's rationale, or the capability is
+removed. Measured belief or no belief.
+
+### 12.7 Diagnosing a run
+
+In this order, because each one first looked like something else: wrapper
+(`prompt.md` beside the built executable); model binding (`run.json.model` and
+the child's argv must come from one value); readiness (sample while the run
+happens, never after it); declared commands (composed commands, carrier lines
+and supervisor forms are valid evidence); boundaries (a path declared only in
+prose is not declared); cost (tokens and wall clock come from the run record,
+never an estimate); attribution (a check that fails after the agent edited must
+be compared against the tree the agent was handed). A flow that moves the
+published numbers of another flow is not a new flow: add a fixture pair rather
+than editing a measured one. When the instrument changes, re-score what you
+already collected.

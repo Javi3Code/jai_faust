@@ -177,16 +177,16 @@ are issued.
 ## Audit readiness
 
 An external security audit is required but has not been performed. A concrete
-preparation kit exists at `docs/ai/AUDIT-READINESS.md` — local scaffolding,
-intentionally not committed: the `docs/` directory is gitignored, the same
-convention as `docs/ai/SPEC.md`. It is preparation, not an audit and not a
-certification.
+preparation kit is published at
+[docs/ai/AUDIT-READINESS.md](docs/ai/AUDIT-READINESS.md). It is preparation,
+not an audit and not a certification.
 
-### Internal self-audit (local)
+### Internal self-audit
 
 An internal self-audit of the public claims that depend on external
-documentation exists at `docs/ai/INTERNAL-AUDIT.md` — local scaffolding, same
-gitignored convention as the kit above. Date: 2026-12-20. Scope: the PDP/PEP
+documentation is published at
+[docs/ai/INTERNAL-AUDIT.md](docs/ai/INTERNAL-AUDIT.md). Date: 2026-12-20.
+Scope: the PDP/PEP
 split and the not-a-sandbox claim, the harness fail-closed contract, SBOM /
 signature / attestation semantics, SHA-256 integrity versus authenticity, and
 the license's section 10(c) third-party use — each with repo evidence

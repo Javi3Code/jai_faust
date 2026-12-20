@@ -468,10 +468,13 @@ Recorded as pending human decisions, never as claims:
 
 - An external security audit (command parser/evaluator, route resolution,
   fingerprints, grant persistence, process management, MCP, hooks, race
-  conditions). Preparation kit: see the Audit readiness section of
-  [SECURITY.md](SECURITY.md) — scope, the PDP/PEP trust boundary, the eight
-  components the audit must cover, the evidence commands and the questions an
-  auditor must answer; preparation, not an audit or a certification.
+  conditions). Preparation kit:
+  [docs/ai/AUDIT-READINESS.md](docs/ai/AUDIT-READINESS.md); internal
+  self-audit: [docs/ai/INTERNAL-AUDIT.md](docs/ai/INTERNAL-AUDIT.md); see
+  also the Audit readiness section of [SECURITY.md](SECURITY.md) — scope, the
+  PDP/PEP trust boundary, the eight components the audit must cover, the
+  evidence commands and the questions an auditor must answer; preparation,
+  not an audit or a certification.
 - An optional real isolation/sandbox layer, should one ever be pursued: it
   would require a SPEC revision, and guard would remain the PDP either way —
   no isolation exists today.
