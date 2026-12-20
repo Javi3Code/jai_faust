@@ -182,6 +182,18 @@ intentionally not committed: the `docs/` directory is gitignored, the same
 convention as `docs/ai/SPEC.md`. It is preparation, not an audit and not a
 certification.
 
+### Internal self-audit (local)
+
+An internal self-audit of the public claims that depend on external
+documentation exists at `docs/ai/INTERNAL-AUDIT.md` — local scaffolding, same
+gitignored convention as the kit above. Date: 2026-12-20. Scope: the PDP/PEP
+split and the not-a-sandbox claim, the harness fail-closed contract, SBOM /
+signature / attestation semantics, SHA-256 integrity versus authenticity, and
+the license's section 10(c) third-party use — each with repo evidence
+(`path:line`), the official reference used, and a verdict. It is an INTERNAL
+self-audit, not an external audit and not a certification; no external auditor
+was hired, and nothing here claims external validation.
+
 The kit's core is a public summary for an external auditor: the eight
 components an audit must cover, each with the exact command or test that
 produces its reproducible evidence (run from the repository root; the binary

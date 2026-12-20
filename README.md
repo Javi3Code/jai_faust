@@ -81,7 +81,12 @@ toolbox       receipt verify  diff check
   declared job (`jobs[]`: cmd, cwd, whitelisted env, `depends_on` closure)
   under its `jobs/<id>` grant, no resident scheduler; `plan` is the resolved
   landing plan: capabilities with grant state, commands, checks, boundaries,
-  context, and the owner-only grant path.
+  context, and the owner-only grant path. Shipping decision: the v5 surface
+  stays as a capability with compliance value only — grant-gated and
+  independently tested, at the measured ~3.4x token cost, with the
+  `MEASURED, NOT CONTRIBUTING` verdict published and no claim of operational
+  benefit (see the provision-agent section of
+  [`bench/results.md`](bench/results.md)).
 - **Session** — `session [path] [--parent <dir>] --json` resolves the
   per-repo session document over the `session/` integration layer: rules,
   tools, subagents and prompts composed with the optional `--parent <dir>`

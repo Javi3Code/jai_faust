@@ -1207,6 +1207,15 @@ behaviour the flow's own build/test checks do not show. This forces a SPEC
 revision or the removal of the flow before v5 ships; the shipping decision
 is left to the human, and this section records the measurement, not a pass.
 
+**Shipping decision: accept with caveat — the v5 surface stays.** The open
+shipping question this section leaves to the human is resolved: the v5
+provisioning surface stays — grant-gated and independently tested — but is
+explicitly classified as a capability with compliance value only. The ~3.4x
+token cost and the `MEASURED, NOT CONTRIBUTING` verdict above are published
+as-is, and no claim of operational benefit is made. This decision removes
+nothing: the flow stays, its contract, commands, capabilities, grants and
+numbers are unchanged, and no SPEC revision is made or claimed.
+
 Framing note (additive; no number, verdict or metadata above changes): every
 check in this flow — `provisioning_declared`, `build_declared`,
 `test_declared` and the contract-expansion counters — is a declared-command
