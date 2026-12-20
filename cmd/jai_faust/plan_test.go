@@ -550,7 +550,7 @@ func TestPlanUsage(t *testing.T) {
 
 // ---- S5/S6: schema --json serves the plan row, everything else byte-identical
 
-const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in jai_faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by jai_faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the jai_faust invocation that exercises it (checks -> jai_faust check, services -> jai_faust up <name>, setup -> jai_faust up, agents -> jai_faust launch <name>, jobs -> jai_faust job <id>; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the additive context_route_triggers array of {id, triggers} mirroring the declared context.tasks routes in declaration order (empty when none); the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); the additive orientation object (schema faust/orientation/v1, source plan): the verbatim self-orientation prompt, the fixed exit-code vocabulary 0-5 (each with code and meaning), the limiting invariants (no daemon, no auto-grant, fail-closed, additive JSON) and an envelope_fingerprint sha256: digest binding the machine facts to the manifest and grants state they were computed from (same state: same digest; a manifest edit or a grants-state change: a different digest); nothing in it executes; a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output; --task <s> embeds the routed contract slice under the additive task_slice key: the same object show --task --json serves (task, route, sections, tokens_estimate, budget_tokens, over_budget, truncated, content, digest, plus the additive routes_declared and matched_triggers), built by the same route selection, measured budget, truncation and route: none full-render fallback; the key is absent without the flag, so plan --json without it stays byte-identical; data.contract_generation rides last in data: the contract-generation identifier schema --json serves for the same binary (computed, never hand-maintained), and the embedded task_slice of plan --task carries the same value because it is the same object show --task --json serves"
+const planSchemaDescription = "resolve the environment plan an agent consumes on landing: manifest_path and grants_path; every declared capability with id, type, name, fingerprint, grant status (granted|not_granted|expired, expires_at when present) and the additive one-line summary stating what the capability is in jai_faust's vocabulary (declaration vs invocation; tooling types are declared and never loaded by jai_faust), on granted and ungranted alike, never presenting an ungranted capability as usable and never naming a runnable grant; a granted capability carries the additive one-line how naming the jai_faust invocation that exercises it (checks -> jai_faust check, services -> jai_faust up <name>, setup -> jai_faust up, agents -> jai_faust launch <name>, jobs -> jai_faust job <id>; types without an invocation omit how); every not_granted/expired capability yields one next entry (by user, command null) naming the capability as type/name and stating that only the machine's owner grants it; counts (total, granted, not_granted, expired); the declared commands and their cmd strings; the declared verification checks in declaration order; boundaries (deny_paths, deny_commands, deny_classes, protected_paths); the context.tasks route ids; the additive context_route_triggers array of {id, triggers} mirroring the declared context.tasks routes in declaration order (empty when none); the manifest's declared context.docs paths as context_docs and context.links ({title, url} objects) as context_links (empty arrays when the manifest declares none); the manifest's version as manifest_version; and the tooling declarations (model, tools allowed/denied names, mcp/skills/subagents/permissions counts); the additive session object: rules (the boundaries as the guard verdicts and diff check judge them — deny_paths, deny_commands and protected_paths entries as {pattern, why} objects carrying the declared why text, deny_classes as class ids), tools (the manifest tools allowlist entries {name, why, cost, when} and the denied list), subagents (the tooling.agents declarations {name, why, when} with grant_status per agents/<name> capability — granted|not_granted|expired, the same store.State mapping data.capabilities uses), prompts (the declared prompts[] verbatim: id, triggers, when, text), capabilities (the same resolved capabilities array data.capabilities serves, fingerprint and status included) and contract_generation (the same computed identifier data carries); every list is an empty array when the manifest declares none, never omitted, and nothing in it executes; the additive orientation object (schema faust/orientation/v1, source plan): the verbatim self-orientation prompt, the fixed exit-code vocabulary 0-5 (each with code and meaning), the limiting invariants (no daemon, no auto-grant, fail-closed, additive JSON) and an envelope_fingerprint sha256: digest binding the machine facts to the manifest and grants state they were computed from (same state: same digest; a manifest edit or a grants-state change: a different digest); nothing in it executes; a pure read: loads nothing, executes nothing, writes nothing, no network call (invariant 9); exit 0 with a valid manifest even when capabilities are ungranted (statuses travel in data), 2 on an invalid manifest or an unusable grants file (mode != 0600 or unparseable, with the chmod next), a missing grants file reports every capability not_granted; next never carries a runnable grant; deterministic: same inputs, byte-identical output; --task <s> embeds the routed contract slice under the additive task_slice key: the same object show --task --json serves (task, route, sections, tokens_estimate, budget_tokens, over_budget, truncated, content, digest, plus the additive routes_declared and matched_triggers), built by the same route selection, measured budget, truncation and route: none full-render fallback; the key is absent without the flag, so plan --json without it stays byte-identical; data.contract_generation rides last in data: the contract-generation identifier schema --json serves for the same binary (computed, never hand-maintained), and the embedded task_slice of plan --task carries the same value because it is the same object show --task --json serves"
 
 func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 	bin := faustBin(t)
@@ -566,10 +566,10 @@ func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 		t.Fatalf("data.commands wrong: %v", data["commands"])
 	}
 
-	// The tree is exactly the SPEC §4.3 set plus `plan`, in contract order.
+	// The tree is exactly the SPEC §4.3 set plus `plan` and `session`, in contract order.
 	wantOrder := []string{
 		"validate", "schema", "detect", "ls", "show", "init", "add", "edit", "rm",
-		"scan", "up", "down", "status", "plan", "baseline", "delta", "check",
+		"scan", "up", "down", "status", "plan", "session", "baseline", "delta", "check",
 		"guard", "diff check", "receipt verify",
 		"suite plan", "suite apply", "suite check", "suite lock",
 		"grant", "launch", "job", "mcp",
@@ -1853,4 +1853,378 @@ func TestPlanJSONCarriesContractGeneration(t *testing.T) {
 	}
 	assertSnapshotUnchanged(t, repo, before)
 	assertStateUntouched(t, state)
+}
+
+// ---- faust-session-config: the additive data.session object ----------------
+
+// planSessionManifest declares the full session surface at once: boundaries
+// with why text on two of the four sides, a tools allowlist entry carrying
+// why/cost/when plus a denied list, one tooling.agents declaration
+// (name/why/when) and one prompts[] entry — enough for every member of the
+// session object to be observed with declared values.
+const planSessionManifest = `version: 1
+name: session
+short: session
+purpose: Fixture for the plan session object.
+path: "."
+stack:
+  - go
+commands:
+  build: go build ./...
+boundaries:
+  deny_paths:
+    - pattern: "secrets/**"
+      why: "key material never leaves the repo"
+    - "ops/prod/**"
+  deny_commands:
+    - "git push --force"
+  deny_classes:
+    - git_hooks
+  protected_paths:
+    - pattern: "go.sum"
+      why: "generated by the toolchain"
+tooling:
+  agents:
+    - name: reviewer
+      why: "reviews every change"
+      when: "before merge"
+tools:
+  allowed:
+    - name: rg
+      why: "fast search"
+      cost: cheap
+      when: "code search"
+  denied:
+    - rm
+prompts:
+  - id: style
+    triggers: ["review"]
+    when: task_match
+    text: "Follow the repo style guide."
+verification:
+  checks:
+    - echo one
+`
+
+// sessionOf extracts data.session from a plan envelope and fails the test
+// when the object is missing or not an object.
+func sessionOf(t *testing.T, r runResult) map[string]any {
+	t.Helper()
+	if r.exit != 0 {
+		t.Fatalf("plan exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	env := oneEnvelope(t, r)
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data is null: %v", env)
+	}
+	sess, ok := data["session"].(map[string]any)
+	if !ok || sess == nil {
+		t.Fatalf("data.session missing or not an object: %v", data["session"])
+	}
+	return sess
+}
+
+// TestPlanJSONSessionGolden: data.session is the additive object with exactly
+// the served keys — rules, tools, subagents, prompts, capabilities,
+// contract_generation — carrying the declared values verbatim: the boundaries
+// with their why text (the same entries the guard verdicts and diff check
+// judge), the tools allowlist entries {name, why, cost, when} and the denied
+// list, the tooling.agents declarations {name, why, when} with grant_status
+// per agents/<name> capability (the same store.State mapping as
+// data.capabilities), the declared prompts[] verbatim, the same resolved
+// capabilities array data.capabilities serves and the same computed
+// contract_generation. Every list is an empty array when the manifest
+// declares none, never omitted; two runs are byte-identical; every
+// pre-existing data key keeps its position, name, type and meaning, and
+// contract_generation stays the last key of data.
+func TestPlanJSONSessionGolden(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, planSessionManifest)
+	grants := filepath.Join(t.TempDir(), "grants.yml") // never written
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	sess := sessionOf(t, r)
+
+	// Exact key set of the session object.
+	wantKeys := []string{"capabilities", "contract_generation", "prompts", "rules", "subagents", "tools"}
+	if got := sortedMapKeys(sess); strings.Join(got, ",") != strings.Join(wantKeys, ",") {
+		t.Fatalf("session keys = %v, want %v", got, wantKeys)
+	}
+
+	// rules: the boundaries as the guard verdicts and diff check judge them,
+	// with the declared why text; entries without why carry an empty why.
+	rules, _ := sess["rules"].(map[string]any)
+	if rules == nil {
+		t.Fatalf("session.rules is null: %v", sess["rules"])
+	}
+	if got := sortedMapKeys(rules); strings.Join(got, ",") != "deny_classes,deny_commands,deny_paths,protected_paths" {
+		t.Fatalf("session.rules keys = %v", got)
+	}
+	wantRules := map[string][]map[string]string{
+		"deny_paths": {
+			{"pattern": "secrets/**", "why": "key material never leaves the repo"},
+			{"pattern": "ops/prod/**", "why": ""},
+		},
+		"deny_commands": {
+			{"pattern": "git push --force", "why": ""},
+		},
+		"protected_paths": {
+			{"pattern": "go.sum", "why": "generated by the toolchain"},
+		},
+	}
+	for key, want := range wantRules {
+		got, _ := rules[key].([]any)
+		if len(got) != len(want) {
+			t.Fatalf("session.rules.%s = %v, want %v", key, got, want)
+		}
+		for i, w := range want {
+			entry, _ := got[i].(map[string]any)
+			if entry == nil {
+				t.Fatalf("session.rules.%s[%d] not an object: %v", key, i, got[i])
+			}
+			if got := sortedMapKeys(entry); strings.Join(got, ",") != "pattern,why" {
+				t.Fatalf("session.rules.%s[%d] keys = %v, want pattern,why", key, i, got)
+			}
+			if entry["pattern"] != w["pattern"] || entry["why"] != w["why"] {
+				t.Fatalf("session.rules.%s[%d] = %v, want %v", key, i, entry, w)
+			}
+		}
+	}
+	classes, _ := rules["deny_classes"].([]any)
+	if len(classes) != 1 || classes[0] != "git_hooks" {
+		t.Fatalf("session.rules.deny_classes = %v, want [git_hooks]", classes)
+	}
+
+	// tools: the manifest tools allowlist (allowed entries with why/cost/when)
+	// and the denied list.
+	tools, _ := sess["tools"].(map[string]any)
+	if tools == nil {
+		t.Fatalf("session.tools is null: %v", sess["tools"])
+	}
+	if got := sortedMapKeys(tools); strings.Join(got, ",") != "allowed,denied" {
+		t.Fatalf("session.tools keys = %v", got)
+	}
+	allowed, _ := tools["allowed"].([]any)
+	if len(allowed) != 1 {
+		t.Fatalf("session.tools.allowed = %v, want one entry", allowed)
+	}
+	toolEntry, _ := allowed[0].(map[string]any)
+	if toolEntry == nil {
+		t.Fatalf("session.tools.allowed[0] not an object: %v", allowed[0])
+	}
+	if got := sortedMapKeys(toolEntry); strings.Join(got, ",") != "cost,name,when,why" {
+		t.Fatalf("session.tools.allowed[0] keys = %v, want cost,name,when,why", got)
+	}
+	for key, want := range map[string]string{"name": "rg", "why": "fast search", "cost": "cheap", "when": "code search"} {
+		if toolEntry[key] != want {
+			t.Fatalf("session.tools.allowed[0].%s = %v, want %q", key, toolEntry[key], want)
+		}
+	}
+	denied, _ := tools["denied"].([]any)
+	if len(denied) != 1 || denied[0] != "rm" {
+		t.Fatalf("session.tools.denied = %v, want [rm]", denied)
+	}
+
+	// subagents: the tooling.agents declarations with grant_status per
+	// agents/<name> capability — not_granted with no grants file.
+	subs, _ := sess["subagents"].([]any)
+	if len(subs) != 1 {
+		t.Fatalf("session.subagents = %v, want one entry", subs)
+	}
+	sub, _ := subs[0].(map[string]any)
+	if sub == nil {
+		t.Fatalf("session.subagents[0] not an object: %v", subs[0])
+	}
+	if got := sortedMapKeys(sub); strings.Join(got, ",") != "grant_status,name,when,why" {
+		t.Fatalf("session.subagents[0] keys = %v, want grant_status,name,when,why", got)
+	}
+	if sub["name"] != "reviewer" || sub["why"] != "reviews every change" || sub["when"] != "before merge" {
+		t.Fatalf("session.subagents[0] declaration wrong: %v", sub)
+	}
+	if sub["grant_status"] != "not_granted" {
+		t.Fatalf("session.subagents[0].grant_status = %v, want not_granted with no grants file", sub["grant_status"])
+	}
+
+	// prompts: the declared prompts[] verbatim.
+	prompts, _ := sess["prompts"].([]any)
+	if len(prompts) != 1 {
+		t.Fatalf("session.prompts = %v, want one entry", prompts)
+	}
+	prompt, _ := prompts[0].(map[string]any)
+	if prompt == nil {
+		t.Fatalf("session.prompts[0] not an object: %v", prompts[0])
+	}
+	if got := sortedMapKeys(prompt); strings.Join(got, ",") != "id,text,triggers,when" {
+		t.Fatalf("session.prompts[0] keys = %v, want id,text,triggers,when", got)
+	}
+	if prompt["id"] != "style" || prompt["when"] != "task_match" || prompt["text"] != "Follow the repo style guide." {
+		t.Fatalf("session.prompts[0] wrong: %v", prompt)
+	}
+	triggers, _ := prompt["triggers"].([]any)
+	if len(triggers) != 1 || triggers[0] != "review" {
+		t.Fatalf("session.prompts[0].triggers = %v, want [review]", prompt["triggers"])
+	}
+
+	// capabilities: the same resolved capabilities array data.capabilities
+	// serves (fingerprint + status included), byte for byte.
+	sessCaps, err := json.Marshal(sess["capabilities"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := oneEnvelope(t, r)
+	data, _ := env["data"].(map[string]any)
+	dataCaps, err := json.Marshal(data["capabilities"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sessCaps) != string(dataCaps) {
+		t.Fatalf("session.capabilities diverges from data.capabilities:\nsession: %s\ndata:    %s", sessCaps, dataCaps)
+	}
+	byID := planCapabilityByID(t, env)
+	agentCap, present := byID["agents/reviewer"]
+	if !present {
+		t.Fatalf("agents/reviewer capability missing: %v", byID)
+	}
+	if fp, _ := agentCap["fingerprint"].(string); !strings.HasPrefix(fp, "sha256:") || len(fp) != len("sha256:")+64 {
+		t.Fatalf("agents/reviewer fingerprint = %q, want sha256:<64 hex>", fp)
+	}
+
+	// contract_generation: the same computed identifier data carries.
+	if sess["contract_generation"] != data["contract_generation"] {
+		t.Fatalf("session.contract_generation = %v, want data's %v", sess["contract_generation"], data["contract_generation"])
+	}
+	if got, _ := sess["contract_generation"].(string); got != servedContractGeneration(t) {
+		t.Fatalf("session.contract_generation = %q, want schema --json's %q", got, servedContractGeneration(t))
+	}
+
+	// PRESERVE: every pre-existing data key is still there, and
+	// contract_generation still rides as the last key of data.
+	for _, key := range []string{"manifest_path", "grants_path", "capabilities", "counts", "commands",
+		"verification_checks", "boundaries", "context_routes", "context_docs", "context_links",
+		"manifest_version", "tooling", "orientation", "context_route_triggers", "contract_generation"} {
+		if _, present := data[key]; !present {
+			t.Fatalf("existing plan key %q missing from data: %v", key, data)
+		}
+	}
+	wantGen, _ := data["contract_generation"].(string)
+	if !strings.Contains(r.stdout, `"contract_generation":"`+wantGen+`"},"warnings":`) {
+		t.Fatalf("contract_generation must still ride as the last key of data: %q", r.stdout)
+	}
+
+	// Determinism: the second run is byte-identical, and the read wrote
+	// nothing (the grants file was never created, the state dir untouched).
+	second := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	if second.exit != r.exit || second.stdout != r.stdout || second.stderr != r.stderr {
+		t.Fatalf("second run diverges:\nfirst:  %q\nsecond: %q", r.stdout, second.stdout)
+	}
+	if _, err := os.Stat(grants); !os.IsNotExist(err) {
+		t.Fatalf("plan must not create the grants file (%v)", err)
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("plan created the state dir (%v)", err)
+	}
+
+	// The grant_status follows the same store.State mapping as the
+	// capabilities: granting agents/reviewer moves it to granted.
+	g := runPlanCLI(t, bin, repo, grants, state, "grant", "--allow", "agents/reviewer")
+	if g.exit != 0 {
+		t.Fatalf("grant --allow agents/reviewer exit = %d (stdout: %q stderr: %q)", g.exit, g.stdout, g.stderr)
+	}
+	r2 := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	sess2 := sessionOf(t, r2)
+	subs2, _ := sess2["subagents"].([]any)
+	if len(subs2) != 1 {
+		t.Fatalf("session.subagents after grant = %v, want one entry", subs2)
+	}
+	sub2, _ := subs2[0].(map[string]any)
+	if sub2["grant_status"] != "granted" {
+		t.Fatalf("session.subagents[0].grant_status after grant = %v, want granted", sub2["grant_status"])
+	}
+}
+
+// TestPlanJSONSessionEmptyListsNeverOmitted: a manifest that declares no
+// agents, no prompts, no tools and no boundaries still gets the session
+// object with every list present as an empty array — never null, never
+// omitted — and the same capabilities/contract_generation members.
+func TestPlanJSONSessionEmptyListsNeverOmitted(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, planLandingManifest)
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	sess := sessionOf(t, r)
+
+	for key := range map[string]bool{"subagents": true, "prompts": true} {
+		arr, present := sess[key].([]any)
+		if !present {
+			t.Fatalf("session.%s must be present even when empty: %v", key, sess)
+		}
+		if sess[key] == nil {
+			t.Fatalf("session.%s must never be null: %v", key, sess)
+		}
+		if len(arr) != 0 {
+			t.Fatalf("session.%s = %v, want an empty array", key, sess[key])
+		}
+	}
+	tools, _ := sess["tools"].(map[string]any)
+	if tools == nil {
+		t.Fatalf("session.tools is null: %v", sess["tools"])
+	}
+	for key := range map[string]bool{"allowed": true, "denied": true} {
+		if tools[key] == nil {
+			t.Fatalf("session.tools.%s must never be null: %v", key, tools)
+		}
+		if arr, _ := tools[key].([]any); len(arr) != 0 {
+			t.Fatalf("session.tools.%s = %v, want an empty array", key, tools[key])
+		}
+	}
+	rules, _ := sess["rules"].(map[string]any)
+	if rules == nil {
+		t.Fatalf("session.rules is null: %v", sess["rules"])
+	}
+	for key := range map[string]bool{"deny_paths": true, "deny_commands": true, "deny_classes": true, "protected_paths": true} {
+		if rules[key] == nil {
+			t.Fatalf("session.rules.%s must never be null: %v", key, rules)
+		}
+		if arr, _ := rules[key].([]any); len(arr) != 0 {
+			t.Fatalf("session.rules.%s = %v, want an empty array", key, rules[key])
+		}
+	}
+	if caps, _ := sess["capabilities"].([]any); len(caps) == 0 {
+		t.Fatalf("session.capabilities must carry the resolved capabilities: %v", sess["capabilities"])
+	}
+	if gen, _ := sess["contract_generation"].(string); gen == "" {
+		t.Fatalf("session.contract_generation must be present: %v", sess)
+	}
+}
+
+// TestPlanJSONSessionToolsEmptyStringsWhenUndeclared: a tools.allowed entry
+// that declares only name and cost carries empty why/when strings — the keys
+// are always present, never omitted.
+func TestPlanJSONSessionToolsEmptyStringsWhenUndeclared(t *testing.T) {
+	bin := faustBin(t)
+	repo := planFixtureRepo(t) // tools.allowed: rg with cost only
+	grants := filepath.Join(t.TempDir(), "grants.yml")
+	state := filepath.Join(t.TempDir(), "state")
+
+	r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+	sess := sessionOf(t, r)
+	tools, _ := sess["tools"].(map[string]any)
+	allowed, _ := tools["allowed"].([]any)
+	if len(allowed) != 1 {
+		t.Fatalf("session.tools.allowed = %v, want one entry", allowed)
+	}
+	entry, _ := allowed[0].(map[string]any)
+	if got := sortedMapKeys(entry); strings.Join(got, ",") != "cost,name,when,why" {
+		t.Fatalf("session.tools.allowed[0] keys = %v, want cost,name,when,why", got)
+	}
+	if entry["name"] != "rg" || entry["cost"] != "cheap" {
+		t.Fatalf("session.tools.allowed[0] = %v, want name rg cost cheap", entry)
+	}
+	if entry["why"] != "" || entry["when"] != "" {
+		t.Fatalf("undeclared why/when must be empty strings, not omitted: %v", entry)
+	}
 }

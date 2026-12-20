@@ -1,0 +1,487 @@
+// Package session is the decoupled integration layer of jai_faust
+// (odd/tasks/faust-session-config.md T2/T4): it composes a resolved session
+// document from the nearest repository manifest and an optional parent
+// manifest, and evaluates prompt `when` conditions for loop-back prompting.
+//
+// The layer is a library, not a command: the core binary never imports it,
+// and it never imports the core CLI. It is read-only — no writes, no spawns,
+// no network — and its output is deterministic: lists keep declaration
+// order, capabilities are sorted by id, and no timestamp ever appears.
+//
+// Override semantics (T2): per section — rules (boundaries), tools,
+// subagents (tooling.agents) and prompts — the NEAREST manifest wins; a
+// section absent in the nearest falls back to the parent. Every section
+// carries its provenance: the repo role ("nearest" or "parent") and the
+// manifest path it came from.
+//
+// Machine grants always override (T2): grant status is computed from the
+// grant store — the machine's authority — via the same store.State mapping
+// the core plan serves (granted | not_granted | expired). A manifest never
+// declares grant status, so no repo can override a grant verdict; a section
+// that fell back to the parent is judged against the parent's own capability
+// fingerprints.
+//
+// Prompt selection mirrors the launch semantics of internal/cli/launch.go:
+// when==always selects unconditionally; when==task_match selects only when a
+// lowercase-substring trigger matches a non-empty task string;
+// when==check_failed selects only on the check-failed signal — the core
+// never selects it at launch (launch.go), the layer exposes it so a harness
+// can drive the loop (T3). The loop itself lives in the harness or here,
+// never in the core (invariant 8).
+package session
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+)
+
+// ManifestFileName is the manifest file name at a repository root, the same
+// name every core read surface resolves.
+const ManifestFileName = "jai_faust.yml"
+
+// Options configures a Resolve call.
+type Options struct {
+	// RepoRoot is the nearest repository root: the directory holding the
+	// jai_faust.yml whose sections win. Required.
+	RepoRoot string
+	// ParentRoot is the optional parent repository root. When set, sections
+	// absent in the nearest manifest fall back to it; it must exist and
+	// decode validly (fail-closed, like every core manifest reader).
+	ParentRoot string
+	// GrantsPath is the grants file to judge capabilities against. When
+	// empty, grant.GrantsPath() resolves it ($FAUST_GRANTS or the machine
+	// config dir).
+	GrantsPath string
+}
+
+// Source records where a resolved section or capability came from: the repo
+// role ("nearest" or "parent") and the manifest file path it was read from.
+type Source struct {
+	Repo string `json:"repo"`
+	Path string `json:"path"`
+}
+
+// RuleEntry is one boundary entry with its declared why documentation: the
+// pattern and the why text (empty string when the manifest declares none).
+type RuleEntry struct {
+	Pattern string `json:"pattern"`
+	Why     string `json:"why"`
+}
+
+// Rules is the resolved boundaries section: the same entries the guard
+// verdicts and `diff check` judge, with their why text.
+type Rules struct {
+	Source         Source      `json:"source"`
+	DenyPaths      []RuleEntry `json:"deny_paths"`
+	DenyCommands   []RuleEntry `json:"deny_commands"`
+	DenyClasses    []string    `json:"deny_classes"`
+	ProtectedPaths []RuleEntry `json:"protected_paths"`
+}
+
+// ToolEntry is one tools.allowed entry as declared: name, why, cost and when.
+type ToolEntry struct {
+	Name string `json:"name"`
+	Why  string `json:"why"`
+	Cost string `json:"cost"`
+	When string `json:"when"`
+}
+
+// Tools is the resolved tools section: the allowlist entries with their
+// declared documentation and the denied names.
+type Tools struct {
+	Source  Source      `json:"source"`
+	Allowed []ToolEntry `json:"allowed"`
+	Denied  []string    `json:"denied"`
+}
+
+// Subagent is one tooling.agents declaration with the grant status of its
+// agents/<name> capability, computed from the grant store (never declared by
+// a manifest) and the provenance of the repo that declared it.
+type Subagent struct {
+	Name        string `json:"name"`
+	Why         string `json:"why"`
+	When        string `json:"when"`
+	GrantStatus string `json:"grant_status"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	Source      Source `json:"source"`
+}
+
+// Prompt is one declared prompts[] entry verbatim, with the provenance of
+// the repo that declared it.
+type Prompt struct {
+	ID       string   `json:"id"`
+	Triggers []string `json:"triggers"`
+	When     string   `json:"when"`
+	Text     string   `json:"text"`
+	Source   Source   `json:"source"`
+}
+
+// Capability is one resolved capability with its store-computed grant status
+// (granted | not_granted | expired) and the repo that declared it.
+type Capability struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+	Status      string `json:"status"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	Source      Source `json:"source"`
+}
+
+// Session is the resolved session document: the sections an agent session at
+// RepoRoot may use, composed with the override semantics of T2, every section
+// carrying its provenance. Every list is an empty array when nothing is
+// declared, never null; nothing in it executes (invariant 9).
+type Session struct {
+	RepoRoot           string       `json:"repo_root"`
+	ParentRoot         string       `json:"parent_root,omitempty"`
+	Rules              Rules        `json:"rules"`
+	Tools              Tools        `json:"tools"`
+	Subagents          []Subagent   `json:"subagents"`
+	Prompts            []Prompt     `json:"prompts"`
+	Capabilities       []Capability `json:"capabilities"`
+	ContractGeneration string       `json:"contract_generation"`
+}
+
+// loadedManifest is one decoded manifest with the root, path and repo role
+// it was read from, so provenance never re-derives paths or roles.
+type loadedManifest struct {
+	root string
+	role string // "nearest" or "parent"
+	path string
+	m    *manifest.Manifest
+}
+
+// loadManifest reads and strictly decodes <root>/jai_faust.yml. A missing,
+// unreadable or invalid manifest is a named error: the layer fails closed
+// like every core manifest reader. role names the repo role ("nearest" or
+// "parent") carried into every provenance record.
+func loadManifest(root, role string) (*loadedManifest, error) {
+	path := filepath.Join(root, ManifestFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("session: cannot read %s: %w", path, err)
+	}
+	m, issues := manifest.Parse(data)
+	if len(issues) > 0 {
+		msgs := make([]string, 0, len(issues))
+		for _, iss := range issues {
+			msgs = append(msgs, iss.Code+": "+iss.Message)
+		}
+		return nil, fmt.Errorf("session: manifest %s invalid: %s", path, strings.Join(msgs, "; "))
+	}
+	return &loadedManifest{root: root, role: role, path: path, m: m}, nil
+}
+
+// Resolve composes the resolved Session document from the nearest manifest at
+// opts.RepoRoot and the optional parent manifest at opts.ParentRoot: per
+// section the nearest wins, absent sections fall back to the parent, and
+// every grant status is computed from the grant store (never declared by a
+// manifest). It is read-only and deterministic.
+func Resolve(opts Options) (*Session, error) {
+	if opts.RepoRoot == "" {
+		return nil, errors.New("session: RepoRoot is required")
+	}
+	nearest, err := loadManifest(opts.RepoRoot, "nearest")
+	if err != nil {
+		return nil, err
+	}
+	var parent *loadedManifest
+	if opts.ParentRoot != "" {
+		parent, err = loadManifest(opts.ParentRoot, "parent")
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	grantsPath := opts.GrantsPath
+	if grantsPath == "" {
+		grantsPath = grant.GrantsPath()
+	}
+	store := grant.NewStore(grantsPath)
+	if err := store.Load(); err != nil {
+		// A grants file the machine cannot trust refuses fail-closed, through
+		// the same load path every core grant reader uses. A missing file is
+		// not an error: every capability is then not_granted.
+		return nil, fmt.Errorf("session: grants: %w", err)
+	}
+
+	// Capabilities per repo, with the store-computed status: the one mapping
+	// the core plan serves (granted | not_granted | expired), never restated
+	// from manifest data.
+	nearestCaps := suite.Resolve(nearest.m, nearest.root)
+	nearestStatus, nearestByID := capabilityStates(store, nearestCaps)
+	var parentStatus map[string]string
+	var parentByID map[string]suite.Capability
+	if parent != nil {
+		parentCaps := suite.Resolve(parent.m, parent.root)
+		parentStatus, parentByID = capabilityStates(store, parentCaps)
+	}
+
+	s := &Session{
+		RepoRoot:           nearest.root,
+		ParentRoot:         opts.ParentRoot,
+		Rules:              composeRules(nearest, parent),
+		Tools:              composeTools(nearest, parent),
+		Subagents:          composeSubagents(nearest, parent, nearestStatus, parentStatus, nearestByID, parentByID, store),
+		Prompts:            composePrompts(nearest, parent),
+		Capabilities:       composeCapabilities(nearest, nearestCaps, nearest.root, parent, parentByID, store),
+		ContractGeneration: schema.ContractGeneration(),
+	}
+	return s, nil
+}
+
+// capabilityStates maps each capability id to its store-computed status and
+// keeps the capability by id for expiry lookups.
+func capabilityStates(store *grant.Store, caps []suite.Capability) (map[string]string, map[string]suite.Capability) {
+	status := make(map[string]string, len(caps))
+	byID := make(map[string]suite.Capability, len(caps))
+	for _, c := range caps {
+		switch store.State(c.Fingerprint) {
+		case grant.GrantActive:
+			status[c.ID] = "granted"
+		case grant.GrantExpired:
+			status[c.ID] = "expired"
+		default:
+			status[c.ID] = "not_granted"
+		}
+		byID[c.ID] = c
+	}
+	return status, byID
+}
+
+// composeRules resolves the boundaries section: nearest wins when it declares
+// one, otherwise the parent.
+func composeRules(nearest, parent *loadedManifest) Rules {
+	src := nearest
+	b := nearest.m.Boundaries
+	if b == nil && parent != nil {
+		b = parent.m.Boundaries
+		src = parent
+	}
+	r := Rules{
+		Source:         Source{Repo: src.role, Path: src.path},
+		DenyPaths:      []RuleEntry{},
+		DenyCommands:   []RuleEntry{},
+		DenyClasses:    []string{},
+		ProtectedPaths: []RuleEntry{},
+	}
+	if b == nil {
+		return r
+	}
+	for _, p := range b.DenyPaths {
+		r.DenyPaths = append(r.DenyPaths, RuleEntry{Pattern: p, Why: b.DenyPathWhys[p]})
+	}
+	for _, p := range b.DenyCommands {
+		r.DenyCommands = append(r.DenyCommands, RuleEntry{Pattern: p, Why: b.DenyCommandWhys[p]})
+	}
+	r.DenyClasses = append(r.DenyClasses, b.DenyClasses...)
+	for _, p := range b.ProtectedPaths {
+		r.ProtectedPaths = append(r.ProtectedPaths, RuleEntry{Pattern: p, Why: b.ProtectedPathWhys[p]})
+	}
+	return r
+}
+
+// composeTools resolves the tools section: nearest wins when it declares one,
+// otherwise the parent.
+func composeTools(nearest, parent *loadedManifest) Tools {
+	src := nearest
+	t := nearest.m.Tools
+	if t == nil && parent != nil {
+		t = parent.m.Tools
+		src = parent
+	}
+	out := Tools{
+		Source:  Source{Repo: src.role, Path: src.path},
+		Allowed: []ToolEntry{},
+		Denied:  []string{},
+	}
+	if t == nil {
+		return out
+	}
+	for _, e := range t.Allowed {
+		out.Allowed = append(out.Allowed, ToolEntry{Name: e.Name, Why: e.Why, Cost: e.Cost, When: e.When})
+	}
+	out.Denied = append(out.Denied, t.Denied...)
+	return out
+}
+
+// composeSubagents resolves the tooling.agents section: nearest wins when it
+// declares agents, otherwise the parent. Each entry carries the grant status
+// of its agents/<name> capability computed from the store against the repo
+// that declared the section — the machine's authority, never a manifest
+// claim.
+func composeSubagents(nearest, parent *loadedManifest,
+	nearestStatus, parentStatus map[string]string,
+	nearestByID, parentByID map[string]suite.Capability,
+	store *grant.Store) []Subagent {
+	src := nearest
+	status := nearestStatus
+	byID := nearestByID
+	agents := agentsOf(nearest.m)
+	if len(agents) == 0 && parent != nil {
+		src = parent
+		status = parentStatus
+		byID = parentByID
+		agents = agentsOf(parent.m)
+	}
+	out := []Subagent{}
+	for _, a := range agents {
+		sa := Subagent{
+			Name:        a.Name,
+			Why:         a.Why,
+			When:        a.When,
+			GrantStatus: status["agents/"+a.Name],
+			Source:      Source{Repo: src.role, Path: src.path},
+		}
+		if sa.GrantStatus == "" {
+			sa.GrantStatus = "not_granted"
+		}
+		if c, ok := byID["agents/"+a.Name]; ok {
+			sa.ExpiresAt = store.Expiry(c.Fingerprint)
+		}
+		out = append(out, sa)
+	}
+	return out
+}
+
+// composePrompts resolves the prompts section: nearest wins when it declares
+// prompts, otherwise the parent.
+func composePrompts(nearest, parent *loadedManifest) []Prompt {
+	src := nearest
+	prompts := nearest.m.Prompts
+	if len(prompts) == 0 && parent != nil {
+		src = parent
+		prompts = parent.m.Prompts
+	}
+	out := []Prompt{}
+	for _, p := range prompts {
+		out = append(out, Prompt{
+			ID:       p.ID,
+			Triggers: append([]string{}, p.Triggers...),
+			When:     p.When,
+			Text:     p.Text,
+			Source:   Source{Repo: src.role, Path: src.path},
+		})
+	}
+	return out
+}
+
+// composeCapabilities lists the nearest repo's capabilities first (sorted by
+// id from suite.Resolve), then the parent's capabilities the nearest does not
+// declare, each tagged with the repo that declared it and the store-computed
+// status.
+func composeCapabilities(nearest *loadedManifest, nearestCaps []suite.Capability, nearestRoot string,
+	parent *loadedManifest, parentByID map[string]suite.Capability, store *grant.Store) []Capability {
+	out := make([]Capability, 0, len(nearestCaps))
+	seen := map[string]bool{}
+	for _, c := range nearestCaps {
+		seen[c.ID] = true
+		out = append(out, capabilityOf(c, "nearest", nearestRoot, store))
+	}
+	if parent != nil {
+		parentCaps := suite.Resolve(parent.m, parent.root)
+		for _, c := range parentCaps {
+			if seen[c.ID] {
+				continue
+			}
+			out = append(out, capabilityOf(c, "parent", parent.root, store))
+		}
+	}
+	return out
+}
+
+func capabilityOf(c suite.Capability, repo, root string, store *grant.Store) Capability {
+	cap := Capability{
+		ID:          c.ID,
+		Type:        c.Type,
+		Name:        c.Name,
+		Fingerprint: c.Fingerprint,
+		Source:      Source{Repo: repo, Path: filepath.Join(root, ManifestFileName)},
+	}
+	state := store.State(c.Fingerprint)
+	switch state {
+	case grant.GrantActive:
+		cap.Status = "granted"
+	case grant.GrantExpired:
+		cap.Status = "expired"
+	default:
+		cap.Status = "not_granted"
+	}
+	if state != grant.GrantMissing {
+		cap.ExpiresAt = store.Expiry(c.Fingerprint)
+	}
+	return cap
+}
+
+// agentsOf returns the declared tooling.agents entries, or nil.
+func agentsOf(m *manifest.Manifest) []manifest.AgentDecl {
+	if m.Tooling == nil {
+		return nil
+	}
+	return m.Tooling.Agents
+}
+
+// SelectPrompts evaluates each prompt's `when` condition and returns the
+// selected prompts in declaration order (copies: the result never aliases the
+// input). The semantics mirror the launch selection of internal/cli/launch.go:
+//
+//   - always: selected unconditionally;
+//   - task_match: selected only when task is non-empty and any trigger is a
+//     lowercase substring of the task string (both sides lowercased at match
+//     time — the same rule context.tasks triggers use);
+//   - check_failed: selected only when checkFailed is true — the
+//     check-failure remediation surface the core never selects at launch
+//     (launch.go), exposed here so a harness can drive the loop (T3).
+func SelectPrompts(prompts []Prompt, task string, checkFailed bool) []Prompt {
+	out := []Prompt{}
+	for _, p := range prompts {
+		switch p.When {
+		case "always":
+			out = append(out, copyPrompt(p))
+		case "task_match":
+			if task != "" && triggersMatch(p.Triggers, task) {
+				out = append(out, copyPrompt(p))
+			}
+		case "check_failed":
+			if checkFailed {
+				out = append(out, copyPrompt(p))
+			}
+		}
+	}
+	return out
+}
+
+// SelectPrompts is the Session method form of SelectPrompts: it evaluates the
+// resolved prompts against a task string and a check-failed signal.
+func (s *Session) SelectPrompts(task string, checkFailed bool) []Prompt {
+	return SelectPrompts(s.Prompts, task, checkFailed)
+}
+
+// copyPrompt returns a prompt whose triggers slice is a copy, so a caller
+// mutating the selection never reaches the session document.
+func copyPrompt(p Prompt) Prompt {
+	p.Triggers = append([]string{}, p.Triggers...)
+	return p
+}
+
+// triggersMatch reports whether any trigger is a lowercase substring of the
+// task string — the same rule the launch selection and context.tasks triggers
+// use (both sides lowercased at match time).
+func triggersMatch(triggers []string, task string) bool {
+	lower := strings.ToLower(task)
+	for _, tr := range triggers {
+		if strings.Contains(lower, strings.ToLower(tr)) {
+			return true
+		}
+	}
+	return false
+}

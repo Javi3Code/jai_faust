@@ -159,6 +159,9 @@ type flags struct {
 	// mcp-only flags (rejected by every other command)
 	McpList  bool // --list (mcp)
 	McpServe bool // --serve
+
+	// session-only flag (rejected by every other command, SPEC §4.3)
+	Parent string // --parent <dir>: optional parent repository root (session)
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
@@ -171,6 +174,7 @@ var contractCommands = map[string]bool{
 	"grant": true, "mcp": true, "launch": true, "job": true,
 	"baseline": true, "check": true, "delta": true,
 	"detect": true,
+	"session": true,
 }
 
 const helpText = `jai_faust — the pact between a repo and your agent
@@ -195,6 +199,7 @@ Commands:
   launch <name>                spawn a declared agent (tooling.agents[].name == <name>) under its agents/<name> grant: assembles the provisioning document (tools allowlist, context docs, launch-time prompt selection) and spawns the declared cmd via sh -c; --task <s> selects the task_match prompts, --dry-run renders the document without spawning (v5 provisioning)
   job <id>                     run a declared job (jobs[].id == <id>) under its jobs/<id> grant: runs the declared cmd via sh -c in the declared cwd with the whitelisted env, the depends_on closure first in dependency order, on demand with no resident scheduler; --dry-run renders the job commands without spawning (v5 provisioning)
   plan                         resolved environment plan an agent consumes on landing (capabilities with a one-line what-they-are summary + grant state + the owner-only grant path, commands, checks, boundaries, context docs/links, manifest version, the additive orientation object; --task <s> embeds the task-routed contract slice, compact digest included, under data.task_slice; read-only)
+  session [path]               resolve the session document for the repo at [path] (default cwd) over the session/ integration layer: rules, tools, subagents and prompts composed with the optional --parent <dir> manifest (per section the nearest wins, absent sections fall back to the parent, every section carrying its provenance), capabilities with the store-computed grant status, and contract_generation; --json serves the resolved document as one faust/v1 envelope; text mode prints a compact deterministic summary (session/parent/rules/tools/subagents/prompts/capabilities/contract_generation lines, "-" for an empty section); read-only: no writes, no spawns, no network, byte-identical on repeat; exit 0 ok, 1 usage, 2 config_invalid (invalid manifest, unusable grants file, or a --parent whose manifest is missing or invalid), 3 not_found (no jai_faust.yml at [path])
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
   diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
                                deny_paths, deny_classes, protected_paths and lifecycle script keys (read-only)
@@ -263,6 +268,12 @@ Detect flags:
   {field, value, evidence: [{kind, path, detail}], evidence_count, provenance} with
   provenance last and always "inferred" (SPEC §4.6). Exit 0 ok, 2 config_invalid,
   3 not_found; repeated invocations are byte-identical and write nothing.
+
+Session flags:
+  --parent <dir>   session: the optional parent repository root; sections absent
+                   in the nearest manifest fall back to it (fail-closed: a
+                   missing or invalid --parent manifest is exit 2). The flag
+                   belongs to session alone — every other command refuses it.
 
 Scan flags:
   --root <dir>       workspace root to scan (repeatable; default: configured roots, then $HOME)
@@ -363,7 +374,12 @@ fingerprint) — a pure read: loads nothing, executes nothing, writes nothing,
 no network call), and detect (the inferred boundaries candidate list: a draft
 for a human, never authority — every row carries provenance "inferred" plus the
 evidence that produced it, --json is mandatory as on schema, and nothing is
-written: the manifest, the lockfile and grants are out of its reach).
+written: the manifest, the lockfile and grants are out of its reach),
+and session (the resolved session document over the session/ integration
+layer: rules, tools, subagents and prompts with nearest-wins override
+against the optional --parent manifest and provenance on every section,
+capabilities with the store-computed grant status, contract_generation —
+read-only, byte-identical on repeat).
 Other commands
 exit 1 (usage).
 `
@@ -481,6 +497,11 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runJob(f, prog, stdout, stderr, positional)
 	case "plan":
 		return runPlan(f, prog, stdout, stderr, positional)
+	case "session":
+		if len(positional) > 2 {
+			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		return runSession(f, prog, positional[1:], stdout, stderr)
 	case "baseline":
 		return runBaseline(f, prog, stdout, stderr, positional)
 	case "check":
@@ -553,6 +574,7 @@ var valueFlagNames = map[string]bool{
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
 	"--stage": true, "--lock": true, "--allow": true, "--revoke": true,
 	"--hook": true, "--ref": true, "--only": true, "--task": true, "--mode": true,
+	"--parent": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -630,6 +652,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	showCmd := cmdName == "show"
 	planCmd := cmdName == "plan"
 	launchCmd := cmdName == "launch"
+	sessionCmd := cmdName == "session"
 	suiteSub := suiteSubcommand(args)
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
@@ -653,6 +676,9 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	if baselineCmd || checkCmd || deltaCmd {
 		valueFlags["--ref"] = &f.BtRef
 		valueFlags["--only"] = &f.BtOnly
+	}
+	if sessionCmd {
+		valueFlags["--parent"] = &f.Parent
 	}
 	if downCmd {
 		valueFlags["--signal"] = &f.RtSignal

@@ -212,6 +212,19 @@ type planData struct {
 	// The array is a pure function of the manifest declaration —
 	// deterministic (invariant 5).
 	ContextRouteTriggers []planContextRouteTrigger `json:"context_route_triggers"`
+	// Session is the additive session object (faust-session-config): the
+	// machine-state handover in one object — the boundaries as the guard
+	// verdicts and `diff check` judge them (with their declared why text),
+	// the manifest tools allowlist and denied list, the tooling.agents
+	// declarations with their agents/<name> grant status, the declared
+	// prompts[] verbatim, the same resolved capabilities array
+	// data.capabilities serves and the same computed contract_generation.
+	// Every list is an empty array when the manifest declares none, never
+	// omitted; nothing in it executes (invariant 9). It rides before
+	// contract_generation, so every pre-existing key — including
+	// contract_generation's documented last position — keeps its position,
+	// name, type and meaning (additive-only JSON).
+	Session planSession `json:"session"`
 	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
 	// deterministic identifier of the contract generation this binary serves,
 	// the same value `schema --json` carries in its data. It is the last key
@@ -227,6 +240,82 @@ type planData struct {
 type planContextRouteTrigger struct {
 	ID       string   `json:"id"`
 	Triggers []string `json:"triggers"`
+}
+
+// planSession is the additive session object of the plan payload
+// (faust-session-config): one object carrying the session facts a landing
+// agent consumes — the boundaries as the guard verdicts and `diff check`
+// judge them, the manifest tools allowlist and denied list, the
+// tooling.agents declarations with their agents/<name> grant status, the
+// declared prompts[] verbatim, the same resolved capabilities array
+// data.capabilities serves and the same computed contract_generation.
+// Field order is the declaration order below (deterministic); every list
+// is an empty array when the manifest declares none, never omitted and
+// never null. Nothing in it executes (invariant 9).
+type planSession struct {
+	Rules              planSessionRules      `json:"rules"`
+	Tools              planSessionTools      `json:"tools"`
+	Subagents          []planSessionSubagent `json:"subagents"`
+	Prompts            []planSessionPrompt   `json:"prompts"`
+	Capabilities       []planCapability      `json:"capabilities"`
+	ContractGeneration string                `json:"contract_generation"`
+}
+
+// planSessionRules carries the boundaries as the guard verdicts and
+// `diff check` judge them: the pattern lists as {pattern, why} objects
+// (why the declared documentation of the entry, empty when the manifest
+// declares none) and the deny_classes as bare class ids. The entries are
+// the same declaration-order patterns data.boundaries serves.
+type planSessionRules struct {
+	DenyPaths      []planSessionRuleEntry `json:"deny_paths"`
+	DenyCommands   []planSessionRuleEntry `json:"deny_commands"`
+	DenyClasses    []string               `json:"deny_classes"`
+	ProtectedPaths []planSessionRuleEntry `json:"protected_paths"`
+}
+
+// planSessionRuleEntry is one boundary entry with its why text: the pattern
+// and the declared why documentation (empty string when the manifest
+// declares none — the key is always present).
+type planSessionRuleEntry struct {
+	Pattern string `json:"pattern"`
+	Why     string `json:"why"`
+}
+
+// planSessionTools carries the manifest tools section: the allowlist
+// entries with their declared why/cost/when (empty strings when the
+// manifest declares none) and the denied names.
+type planSessionTools struct {
+	Allowed []planSessionToolEntry `json:"allowed"`
+	Denied  []string               `json:"denied"`
+}
+
+// planSessionToolEntry is one tools.allowed entry as declared: name,
+// why, cost and when, every key always present (empty string when the
+// manifest declares none).
+type planSessionToolEntry struct {
+	Name string `json:"name"`
+	Why  string `json:"why"`
+	Cost string `json:"cost"`
+	When string `json:"when"`
+}
+
+// planSessionSubagent is one tooling.agents declaration ({name, why, when})
+// with the grant status of its agents/<name> capability: the same
+// store.State mapping data.capabilities uses (granted|not_granted|expired).
+type planSessionSubagent struct {
+	Name        string `json:"name"`
+	Why         string `json:"why"`
+	When        string `json:"when"`
+	GrantStatus string `json:"grant_status"`
+}
+
+// planSessionPrompt is one declared prompts[] entry verbatim: id, triggers,
+// when and text exactly as the manifest declares them.
+type planSessionPrompt struct {
+	ID       string   `json:"id"`
+	Triggers []string `json:"triggers"`
+	When     string   `json:"when"`
+	Text     string   `json:"text"`
 }
 
 func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
@@ -280,6 +369,10 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 	// same sorted-by-id order as data.capabilities; granted ones contribute
 	// nothing and next stays an empty array, never null.
 	next := []NextEntry{}
+	// statusByID maps a capability id to its grant status, so the session
+	// object's agents/<name> rows reuse the same store.State mapping the
+	// capabilities array serves — one mapping, never restated.
+	statusByID := map[string]string{}
 
 	for _, cap := range caps {
 		state := store.State(cap.Fingerprint)
@@ -294,6 +387,7 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 		default:
 			data.Counts.NotGranted++
 		}
+		statusByID[cap.ID] = status
 		pc := planCapability{
 			ID:          cap.ID,
 			Type:        cap.Type,
@@ -404,6 +498,77 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 		slice := buildTaskSlice(res.Manifest, filepath.Dir(res.ManifestPath), f.Task)
 		data.TaskSlice = &slice
 	}
+
+	// faust-session-config: the additive session object binds the session
+	// facts into one object — the boundaries as the guard verdicts and
+	// `diff check` judge them (with their declared why text), the manifest
+	// tools allowlist and denied list, the tooling.agents declarations with
+	// their agents/<name> grant status (the same statusByID mapping the
+	// capabilities array serves), the declared prompts[] verbatim, the same
+	// resolved capabilities array data.capabilities serves and the same
+	// computed contract_generation. Every list is an empty array when the
+	// manifest declares none, never omitted; nothing here executes
+	// (invariant 9) and the object is a pure function of the manifest and
+	// the grants state (deterministic, invariant 5).
+	session := planSession{
+		Rules: planSessionRules{
+			DenyPaths:      []planSessionRuleEntry{},
+			DenyCommands:   []planSessionRuleEntry{},
+			DenyClasses:    []string{},
+			ProtectedPaths: []planSessionRuleEntry{},
+		},
+		Tools: planSessionTools{
+			Allowed: []planSessionToolEntry{},
+			Denied:  []string{},
+		},
+		Subagents:          []planSessionSubagent{},
+		Prompts:            []planSessionPrompt{},
+		Capabilities:       data.Capabilities,
+		ContractGeneration: data.ContractGeneration,
+	}
+	if b := m.Boundaries; b != nil {
+		for _, p := range b.DenyPaths {
+			session.Rules.DenyPaths = append(session.Rules.DenyPaths,
+				planSessionRuleEntry{Pattern: p, Why: b.DenyPathWhys[p]})
+		}
+		for _, p := range b.DenyCommands {
+			session.Rules.DenyCommands = append(session.Rules.DenyCommands,
+				planSessionRuleEntry{Pattern: p, Why: b.DenyCommandWhys[p]})
+		}
+		session.Rules.DenyClasses = append(session.Rules.DenyClasses, b.DenyClasses...)
+		for _, p := range b.ProtectedPaths {
+			session.Rules.ProtectedPaths = append(session.Rules.ProtectedPaths,
+				planSessionRuleEntry{Pattern: p, Why: b.ProtectedPathWhys[p]})
+		}
+	}
+	if tools := m.Tools; tools != nil {
+		for _, e := range tools.Allowed {
+			session.Tools.Allowed = append(session.Tools.Allowed, planSessionToolEntry{
+				Name: e.Name, Why: e.Why, Cost: e.Cost, When: e.When,
+			})
+		}
+		session.Tools.Denied = append(session.Tools.Denied, tools.Denied...)
+	}
+	if t := m.Tooling; t != nil {
+		for _, a := range t.Agents {
+			// The agents/<name> capability always resolves for a declared
+			// agent; the fallback keeps the status vocabulary total.
+			status := statusByID["agents/"+a.Name]
+			if status == "" {
+				status = "not_granted"
+			}
+			session.Subagents = append(session.Subagents, planSessionSubagent{
+				Name: a.Name, Why: a.Why, When: a.When, GrantStatus: status,
+			})
+		}
+	}
+	for _, p := range m.Prompts {
+		triggers := append([]string{}, p.Triggers...)
+		session.Prompts = append(session.Prompts, planSessionPrompt{
+			ID: p.ID, Triggers: triggers, When: p.When, Text: p.Text,
+		})
+	}
+	data.Session = session
 
 	if f.JSON {
 		writeJSON(stdout, Envelope{
