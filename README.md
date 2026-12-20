@@ -75,7 +75,9 @@ toolbox       receipt verify  diff check
   `--suite` committed policy suite, `--hook git|ci` integration scripts).
 - **Provisioning (v5)** — `launch <name>` spawns a declared agent
   (`tooling.agents[]`) under its `agents/<name>` grant, assembling tools,
-  context docs and `prompts[]` (selected by `--task`); `job <id>` runs a
+  context docs and `prompts[]` (selected by `--task`); selected prompts are
+  repository-declared data, not authority — lower-trust context, never
+  system-level instructions (see [SECURITY.md](SECURITY.md)). `job <id>` runs a
   declared job (`jobs[]`: cmd, cwd, whitelisted env, `depends_on` closure)
   under its `jobs/<id>` grant, no resident scheduler; `plan` is the resolved
   landing plan: capabilities with grant state, commands, checks, boundaries,
@@ -87,7 +89,11 @@ toolbox       receipt verify  diff check
   provenance), capabilities with the store-computed grant status, and
   `contract_generation`. Read-only: no writes, no spawns, byte-identical on
   repeat. `plan --json` carries the same handover as the additive `session`
-  object.
+  object. A harness consuming `session` must treat selected `prompts[]` as
+  lower-trust context, never auto-elevating them to system-level or
+  maximum-authority instructions: prompts are repo-declared data, and grants
+  and guard are the only authorization source (see
+  [SECURITY.md](SECURITY.md)).
 - **Expander (v3)** — `suite plan|apply|check|lock` resolves declared
   capabilities against the lockfile (`faust.lock`) and resolved identities.
 - **Grants (v4)** — `grant` (`--list`, `--add`, `--allow`, `--revoke`,
@@ -207,8 +213,12 @@ between jai_faust and the harness — lives in [SECURITY.md](SECURITY.md).
 The integration contract, in one paragraph: the harness pipes one command line
 into `jai_faust guard --stage pre-tool` on stdin and acts on the verdict —
 exit 0 allow; non-zero deny, with the rule, the reason and the additive
-`data.next` remediation strings. `guard --hook git|ci` prints the integration
-scripts for git and CI.
+`data.next` remediation strings. On the failure paths — a guard error,
+non-zero exit, unreadable input or timeout — the harness must DENY (fail
+closed), never fall back to allow and never retry around the verdict; the
+full harness-side (PEP) contract lives in
+[SECURITY.md](SECURITY.md#harness-enforcement-contract-the-pep-side).
+`guard --hook git|ci` prints the integration scripts for git and CI.
 
 Builders of agents consume the session layer either as the library
 `github.com/Javi3Code/jai_faust/session` (`Resolve`, `SelectPrompts`) or via

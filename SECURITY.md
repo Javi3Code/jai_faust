@@ -28,6 +28,14 @@ Two trust spaces, deliberately separated:
 - **The machine grants.** `~/.config/jai_faust/grants.yml` (or `$FAUST_GRANTS`)
   is machine-owned, uncommitted, and must be mode `0600` — a wrong mode is a
   hard error (exit 2), never a silent fallback.
+- **Prompts are data, not authority.** `prompts[]` in `jai_faust.yml` is
+  repository-declared content: untrusted input like every other repo
+  declaration, never authority. A harness consuming `session`, or an agent
+  launched by jai_faust, must treat selected prompts as lower-trust context
+  and never auto-elevate them to system-level or maximum-authority
+  instructions. Grants and guard remain the only authorization source. The
+  core does not reinterpret, filter or sanitize prompt text — this separation
+  is the integrator's responsibility.
 
 Grants are keyed by capability **fingerprint**: `sha256:` over the canonical
 JSON of the capability document (`internal/suite/suite.go`). A fingerprint
@@ -80,6 +88,21 @@ the very surfaces it protects.
 
 Enforcement depends entirely on the harness actually routing commands through
 the gate. A harness that ignores the verdict gets no protection.
+
+## Harness enforcement contract (the PEP side)
+
+The guard is the PDP; the harness is the PEP, and enforcement exists only
+when the PEP acts on every verdict — including the failure paths. An
+integration must therefore:
+
+- treat a guard error, a non-zero exit, unreadable input or a timeout as
+  **DENY** — fail closed;
+- never fall back to allow when the verdict cannot be obtained or parsed;
+- never retry around the verdict to fish for a different answer.
+
+This documents the PEP half of the PDP/PEP split; it changes nothing in
+guard's evaluator or exit codes. A harness that ignores the verdict, or that
+treats a failure to reach it as permission, gets no protection.
 
 ## Threat model
 
