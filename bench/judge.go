@@ -2,6 +2,7 @@ package bench
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,7 +12,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -823,14 +826,81 @@ func judgeLaunchCommand(flagValue string, getenv func(string) string) string {
 // launcher (a non-empty launch command, from --judge-agent or
 // BENCH_JUDGE_AGENT) replaces the Pi judge for ANY harness with no code
 // change: another harness supplies its own judge runs through its wrapper.
-// An empty launch keeps the default Pi path identical — judgeAgentFactory
-// exactly as before.
-func resolveJudgeAgent(launch, model, harness string) JudgeAgent {
+// timeoutMS bounds every launcher call (the wall-clock deadline of
+// R1-003/R3-002). An empty launch keeps the default Pi path identical —
+// judgeAgentFactory exactly as before.
+func resolveJudgeAgent(launch, model, harness string, timeoutMS int64) JudgeAgent {
 	if launch == "" {
 		return judgeAgentFactory(model, harness)
 	}
-	return judgeShellAgent(launch, model, harness)
+	return judgeShellAgent(launch, model, harness, timeoutMS)
 }
+
+// The judge launcher hardening constants (S6, R1-003/R3-002).
+const (
+	// defaultJudgeTimeoutMS bounds one judge launcher call when neither
+	// --judge-timeout nor BENCH_JUDGE_TIMEOUT_MS is set. It is generous
+	// enough for any legitimate launcher run and short enough that a hung
+	// launcher fails as unjudgeable (exit 4) instead of blocking the batch
+	// forever.
+	defaultJudgeTimeoutMS = 30 * 60 * 1000
+
+	// judgeStreamCapBytes bounds each captured launcher stream (stdout and
+	// stderr) so a chatty launcher cannot grow the judge's memory without
+	// limit: overflow is dropped, never stored.
+	judgeStreamCapBytes = 4 << 20 // 4 MiB
+
+	// judgeStderrTailBytes bounds the launcher's stderr inside the error a
+	// failed call returns: the tail carries the diagnosis, the head is noise.
+	judgeStderrTailBytes = 2000
+
+	// judgeWaitDelay bounds how long the command waits for the launcher's
+	// I/O after the deadline kill: a grandchild that inherited the pipes is
+	// cut off instead of holding the batch open forever.
+	judgeWaitDelay = 5 * time.Second
+)
+
+// resolveJudgeTimeoutMS resolves the launcher wall-clock deadline in the
+// same style as judgeLaunchCommand: the --judge-timeout flag wins, then
+// BENCH_JUDGE_TIMEOUT_MS, then the safe default. An unparseable or
+// non-positive environment value is an error naming the variable, never a
+// silent fallback; a flag value still wins over one.
+func resolveJudgeTimeoutMS(flagMS int64, getenv func(string) string) (int64, error) {
+	if flagMS > 0 {
+		return flagMS, nil
+	}
+	if v := getenv("BENCH_JUDGE_TIMEOUT_MS"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			return 0, fmt.Errorf("BENCH_JUDGE_TIMEOUT_MS %q is not a positive integer", v)
+		}
+		return n, nil
+	}
+	return defaultJudgeTimeoutMS, nil
+}
+
+// cappedStream is an io.Writer that captures at most cap bytes; overflow is
+// dropped (every Write reports the full length with no error so the os/exec
+// copy never breaks the child's pipe). It bounds the judge's in-memory
+// capture of a launcher's stdout and stderr (R1-003).
+type cappedStream struct {
+	buf bytes.Buffer
+	cap int
+}
+
+func (c *cappedStream) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := c.cap - c.buf.Len(); room < n {
+		if room <= 0 {
+			return n, nil
+		}
+		p = p[:room]
+	}
+	c.buf.Write(p)
+	return n, nil
+}
+
+func (c *cappedStream) String() string { return c.buf.String() }
 
 // judgeShellAgent runs the configured launcher per judge call: the launch
 // command executes via `sh -c`, receives the complete neutral prompt on
@@ -838,21 +908,34 @@ func resolveJudgeAgent(launch, model, harness string) JudgeAgent {
 // reads. The child environment stays the minimal judge environment plus
 // the leg identity (BENCH_JUDGE_MODEL, BENCH_JUDGE_HARNESS) so a
 // per-harness launcher can pick the right model and harness; no BENCH_ARM,
-// BENCH_FLOW or artifact path ever reaches it. A non-zero exit is an
-// error naming the launch command and the launcher's own stderr tail: a
-// failed launcher makes the tree unjudgeable, never a silent pass.
-func judgeShellAgent(launch, model, harness string) JudgeAgent {
+// BENCH_FLOW or artifact path ever reaches it. The call runs under a
+// wall-clock deadline (timeoutMS): a launcher that outlives it is killed
+// and the call fails with an error naming the launcher and the timeout, so
+// a hung launcher makes the tree unjudgeable (exit 4) instead of blocking
+// the batch forever. Captured stdout and stderr are bounded
+// (judgeStreamCapBytes) and the failure error carries only the launcher's
+// stderr tail. A non-zero exit is an error naming the launch command and
+// the launcher's own stderr tail: a failed launcher makes the tree
+// unjudgeable, never a silent pass.
+func judgeShellAgent(launch, model, harness string, timeoutMS int64) JudgeAgent {
 	return func(prompt string) (string, error) {
-		cmd := exec.Command("sh", "-c", launch)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMS)*time.Millisecond)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "sh", "-c", launch)
+		cmd.WaitDelay = judgeWaitDelay
 		cmd.Env = append(judgeChildEnv(),
 			"BENCH_JUDGE_MODEL="+model,
 			"BENCH_JUDGE_HARNESS="+harness,
 		)
 		cmd.Stdin = strings.NewReader(prompt)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		stdout := &cappedStream{cap: judgeStreamCapBytes}
+		stderr := &cappedStream{cap: judgeStreamCapBytes}
+		cmd.Stdout, cmd.Stderr = stdout, stderr
 		if err := cmd.Run(); err != nil {
-			return "", fmt.Errorf("judge launcher %q: %w: %s", launch, err, strings.TrimSpace(stderr.String()))
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("judge launcher %q: timed out after %dms: %w", launch, timeoutMS, ctx.Err())
+			}
+			return "", fmt.Errorf("judge launcher %q: %w: %s", launch, err, tailText(strings.TrimSpace(stderr.String()), judgeStderrTailBytes))
 		}
 		return stdout.String(), nil
 	}

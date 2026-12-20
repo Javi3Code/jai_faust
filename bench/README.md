@@ -157,9 +157,17 @@ No Go change is needed; two artifacts per harness:
    wins over the environment). The launcher runs via `sh -c`, receives the
    neutral judge prompt on stdin, and writes the final assistant message on
    stdout; it is handed the leg identity as `BENCH_JUDGE_MODEL` and
-   `BENCH_JUDGE_HARNESS`. A non-zero exit makes the tree unjudgeable (exit
+   `BENCH_JUDGE_HARNESS`. Each launcher call runs under a wall-clock
+   deadline: `--judge-timeout <ms>` (or `BENCH_JUDGE_TIMEOUT_MS` when the
+   flag is absent; default 1800000 ms = 30 minutes), and a launcher that
+   outlives it is killed, so a hung launcher makes the tree unjudgeable
+   (exit 4) instead of blocking the batch. Captured stdout and stderr are
+   bounded (4 MiB per stream) and the failure error carries only the
+   launcher's stderr tail. A non-zero exit makes the tree unjudgeable (exit
    4), never a silent pass. With neither set, the default Pi judge path is
-   byte-for-byte the one the published numbers used.
+   byte-for-byte the one the published numbers used. `--judge-agent` and
+   `--judge-timeout` belong to `bench judge` only: `bench run` and
+   `bench score` reject them (exit 1).
 
 ```
 # Example: measure a Codex wrapper against the same fixture pair.

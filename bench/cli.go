@@ -74,7 +74,7 @@ Commands:
       unscorable). Prints the per-run checks, the per-arm aggregate and
       the decision.
   bench judge --flow <name> --out <dir> --model <id> [--harness <id>]
-      [--judge-agent <cmd>]
+      [--judge-agent <cmd>] [--judge-timeout <ms>]
       Scores every completed run of both arms under <out>/<flow> with two
       blind agent judges on disjoint lenses (task execution; communication
       and recovery). The two lenses see the same neutral bundle: the
@@ -86,10 +86,18 @@ Commands:
       replaces the Pi judge with a launcher of any harness: the command runs
       via sh -c, reads the neutral prompt on stdin and writes the final
       assistant message on stdout; the default Pi path is unchanged when
-      neither is set. judge.json is written atomically in each artifact dir.
-      Re-running with the same model/harness skips the tree; a different
-      identity is an error, never an overwrite. Model and harness are the
-      run's identity (SPEC §12.4). Exit 0 ok, 1 usage, 4 external failure.
+      neither is set. Each launcher call runs under a wall-clock deadline:
+      --judge-timeout <ms> (or BENCH_JUDGE_TIMEOUT_MS when the flag is
+      absent; default 1800000 = 30 minutes) bounds one call, a launcher
+      that outlives it is killed and its tree reported unjudgeable (exit 4),
+      and captured launcher stdout/stderr are bounded (4 MiB per stream; the
+      failure error carries only the stderr tail). --judge-agent and
+      --judge-timeout are accepted by bench judge only; bench run and bench
+      score reject them. judge.json is written atomically in each artifact
+      dir. Re-running with the same model/harness skips the tree; a
+      different identity is an error, never an overwrite. Model and harness
+      are the run's identity (SPEC §12.4). Exit 0 ok, 1 usage, 4 external
+      failure.
   bench help
       Shows this text.
 
@@ -168,6 +176,7 @@ type benchFlags struct {
 	model          string
 	harness        string
 	judgeAgent     string
+	judgeTimeout   int64
 	faustBin       string
 	help           bool
 }
@@ -280,6 +289,18 @@ func flagsOf(args []string, stderr io.Writer) (*benchFlags, bool) {
 			}
 			f.judgeAgent = v
 			i++
+		case "--judge-timeout":
+			if v, ok = get(i+1, args[i]); !ok {
+				return nil, false
+			}
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n < 1 {
+				fmt.Fprintf(stderr, "bench: --judge-timeout %q is not a positive integer\n", v)
+				usageExit(stderr)
+				return nil, false
+			}
+			f.judgeTimeout = n
+			i++
 		case "--jai_faust-bin":
 			if v, ok = get(i+1, args[i]); !ok {
 				return nil, false
@@ -312,6 +333,27 @@ func loadFlowOrUse(flowValue, flowsDir string, stderr io.Writer) (Flow, bool) {
 	return flow, true
 }
 
+// rejectJudgeOnlyFlags refuses the judge-leg flags on subcommands that
+// ignore them (R3-003): flagsOf is shared, so --judge-agent and
+// --judge-timeout would otherwise be silently accepted and ignored on bench
+// run and bench score. A usage error (exit 1), consistent with the other
+// flag errors. True when a flag was rejected.
+func rejectJudgeOnlyFlags(f *benchFlags, stderr io.Writer) bool {
+	rejected := false
+	if f.judgeAgent != "" {
+		fmt.Fprintln(stderr, "bench: --judge-agent is only accepted on bench judge")
+		rejected = true
+	}
+	if f.judgeTimeout > 0 {
+		fmt.Fprintln(stderr, "bench: --judge-timeout is only accepted on bench judge")
+		rejected = true
+	}
+	if rejected {
+		usageExit(stderr)
+	}
+	return rejected
+}
+
 // cliRun executes the two-arm loop with the real agent executor.
 func cliRun(args []string, stdout, stderr io.Writer) int {
 	f, ok := flagsOf(args, stderr)
@@ -321,6 +363,9 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 	if f.help {
 		fmt.Fprint(stdout, usage)
 		return exitOK
+	}
+	if rejectJudgeOnlyFlags(f, stderr) {
+		return exitUsage
 	}
 	if f.flow == "" || f.runs == 0 || f.agent == "" || f.candidateFaust == "" || f.candidateProse == "" || f.out == "" {
 		fmt.Fprintln(stderr, "bench run: --flow, --runs, --agent, --candidate-jai_faust, --candidate-prose and --out are required")
@@ -432,6 +477,9 @@ func cliScore(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, usage)
 		return exitOK
 	}
+	if rejectJudgeOnlyFlags(f, stderr) {
+		return exitUsage
+	}
 	flow, ok := loadFlowOrUse(f.flow, f.flows, stderr)
 	if !ok {
 		return exitUsage
@@ -516,6 +564,15 @@ func cliJudge(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return exitUsage
 	}
+	// The launcher deadline is resolved before the walk: a misconfigured
+	// BENCH_JUDGE_TIMEOUT_MS fails loudly (exit 1) instead of being silently
+	// ignored, and the failure does not depend on the tree shape.
+	timeoutMS, err := resolveJudgeTimeoutMS(f.judgeTimeout, os.Getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "bench: %v\n", err)
+		usageExit(stderr)
+		return exitUsage
+	}
 	base := filepath.Join(f.out, flow.Flow)
 	runs, unscorable := collectScoredRuns(base, flow, stderr)
 	if len(runs) == 0 {
@@ -526,7 +583,7 @@ func cliJudge(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "bench: no completed runs under %s\n", base)
 		return exitOK
 	}
-	agent := resolveJudgeAgent(judgeLaunchCommand(f.judgeAgent, os.Getenv), f.model, f.harness)
+	agent := resolveJudgeAgent(judgeLaunchCommand(f.judgeAgent, os.Getenv), f.model, f.harness, timeoutMS)
 	failed := 0
 	for _, r := range runs {
 		rec, err := judgeArtifact(flow, r.dir, f.model, f.harness, agent)

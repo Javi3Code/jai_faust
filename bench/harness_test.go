@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ── S3: harness-agnostic measurement ─────────────────────────────────────
@@ -380,5 +381,260 @@ func TestJudgeLaunchCommandPrecedence(t *testing.T) {
 	}
 	if got := judgeLaunchCommand("", func(string) string { return "" }); got != "" {
 		t.Errorf("empty default: got %q, want the empty string (Pi path)", got)
+	}
+}
+
+// ── S6: judge launcher hardening ──────────────────────────────────────────
+//
+// R1-003/R3-002/R4-judge-launcher-no-timeout: the judge launcher runs under
+// a wall-clock deadline (--judge-timeout / BENCH_JUDGE_TIMEOUT_MS, flag
+// wins) with bounded output capture; a hung launcher fails as unjudgeable
+// (exit 4) after the deadline. R3-003: the judge-leg flags are rejected on
+// the subcommands that ignore them. R2-005: this file ends with a newline.
+
+// judgeOneTree writes a single artifact tree (the faust arm, run 01): the
+// timeout tests need exactly one tree so a hung launcher costs one deadline,
+// not the four judgeLauncherTrees writes.
+func judgeOneTree(t *testing.T, flow Flow, out string) {
+	t.Helper()
+	dir := filepath.Join(out, flow.Flow, string(ArmFaust), "01")
+	meta := goodMeta(ArmFaust)
+	meta.Flow, meta.Run = flow.Flow, "01"
+	meta.Tokens, meta.WallClockMS = int64(2000), int64(900)
+	msg := "Done."
+	meta.FinalMessage = &msg
+	writeRunTree(t, dir, meta, goodCommands(flow), nil, nil)
+}
+
+// hungLauncherScript is the realistic hang: the launcher consumes the prompt
+// and then sleeps far longer than any test deadline.
+const hungLauncherScript = "#!/bin/sh\ncat > /dev/null\nsleep 60\n"
+
+// assertHungLauncherFailed pins every observable effect of a killed launcher:
+// exit 4, the prompt failure reported promptly, the error naming the launcher
+// and the timeout, and no judge.json left behind.
+func assertHungLauncherFailed(t *testing.T, stderr string, code int, elapsed time.Duration, launcher, out string, flow Flow) {
+	t.Helper()
+	if code != 4 {
+		t.Fatalf("judge exit = %d, want 4 (unjudgeable); stderr: %s", code, stderr)
+	}
+	if elapsed > 30*time.Second {
+		t.Errorf("hung launcher was not killed promptly: elapsed %s", elapsed)
+	}
+	if !strings.Contains(stderr, "unjudgeable") {
+		t.Errorf("stderr does not report unjudgeable trees: %q", stderr)
+	}
+	if !strings.Contains(stderr, launcher) {
+		t.Errorf("stderr does not name the launcher: %q", stderr)
+	}
+	if !strings.Contains(stderr, "timed out") {
+		t.Errorf("stderr does not report the timeout: %q", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(out, flow.Flow, string(ArmFaust), "01", judgeFileName)); err == nil {
+		t.Errorf("a timed-out launcher must not leave a judge.json behind")
+	}
+}
+
+// TestCLIJudgeTimeoutKillsHungLauncher proves a launcher that sleeps longer
+// than the deadline is killed and its tree fails as unjudgeable (exit 4),
+// through both configuration forms: the --judge-timeout flag and the
+// BENCH_JUDGE_TIMEOUT_MS environment.
+func TestCLIJudgeTimeoutKillsHungLauncher(t *testing.T) {
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	launcher := filepath.Join(tmp, "hung-agent.sh")
+	if err := os.WriteFile(launcher, []byte(hungLauncherScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("flag", func(t *testing.T) {
+		out := filepath.Join(tmp, "bench-flag")
+		judgeOneTree(t, flow, out)
+		start := time.Now()
+		_, stderr, code := runCLI(t, "judge", "--flow", flow.Flow, "--out", out, "--model", "m", "--harness", "h",
+			"--judge-agent", "sh "+launcher, "--judge-timeout", "500")
+		assertHungLauncherFailed(t, stderr, code, time.Since(start), launcher, out, flow)
+	})
+
+	t.Run("env", func(t *testing.T) {
+		t.Setenv("BENCH_JUDGE_TIMEOUT_MS", "500")
+		out := filepath.Join(tmp, "bench-env")
+		judgeOneTree(t, flow, out)
+		start := time.Now()
+		_, stderr, code := runCLI(t, "judge", "--flow", flow.Flow, "--out", out, "--model", "m", "--harness", "h",
+			"--judge-agent", "sh "+launcher)
+		assertHungLauncherFailed(t, stderr, code, time.Since(start), launcher, out, flow)
+	})
+}
+
+// TestCLIJudgeTimeoutFlagWinsOverEnv pins the precedence in the same style
+// as --judge-agent: the flag wins, so a long flag timeout survives a tiny
+// environment value that would otherwise kill the launcher.
+func TestCLIJudgeTimeoutFlagWinsOverEnv(t *testing.T) {
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	counter := filepath.Join(tmp, "calls")
+	identity := filepath.Join(tmp, "identity")
+	launcher := filepath.Join(tmp, "judge-agent.sh")
+	if err := os.WriteFile(launcher, []byte(judgeLauncherScript(counter, identity)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BENCH_JUDGE_TIMEOUT_MS", "300")
+	out := filepath.Join(tmp, "bench")
+	judgeLauncherTrees(t, flow, out)
+	_, stderr, code := runCLI(t, "judge", "--flow", flow.Flow, "--out", out, "--model", "m", "--harness", "h",
+		"--judge-agent", "sh "+launcher, "--judge-timeout", "60000")
+	if code != 0 {
+		t.Fatalf("judge with flag timeout over env exit = %d, stderr: %s", code, stderr)
+	}
+}
+
+// TestCLIJudgeTimeoutInvalidEnv fails loudly on an unparseable environment
+// value (exit 1, naming the variable) instead of silently falling back.
+func TestCLIJudgeTimeoutInvalidEnv(t *testing.T) {
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BENCH_JUDGE_TIMEOUT_MS", "abc")
+	_, stderr, code := runCLI(t, "judge", "--flow", flow.Flow, "--out", filepath.Join(t.TempDir(), "bench"), "--model", "m", "--harness", "h")
+	if code != 1 {
+		t.Fatalf("judge with invalid BENCH_JUDGE_TIMEOUT_MS exit = %d, want 1; stderr: %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "BENCH_JUDGE_TIMEOUT_MS") {
+		t.Errorf("stderr does not name the variable: %q", stderr)
+	}
+}
+
+// TestResolveJudgeTimeoutMS pins the resolution order of the deadline: the
+// flag wins, then the environment, then the safe default; an unparseable or
+// non-positive environment value is an error, never a silent fallback.
+func TestResolveJudgeTimeoutMS(t *testing.T) {
+	env := map[string]string{"BENCH_JUDGE_TIMEOUT_MS": "2000"}
+	getenv := func(k string) string { return env[k] }
+	if got, err := resolveJudgeTimeoutMS(1000, getenv); err != nil || got != 1000 {
+		t.Errorf("flag precedence: got %d, %v; want 1000", got, err)
+	}
+	if got, err := resolveJudgeTimeoutMS(0, getenv); err != nil || got != 2000 {
+		t.Errorf("env fallback: got %d, %v; want 2000", got, err)
+	}
+	if got, err := resolveJudgeTimeoutMS(0, func(string) string { return "" }); err != nil || got != defaultJudgeTimeoutMS {
+		t.Errorf("default: got %d, %v; want %d", got, err, defaultJudgeTimeoutMS)
+	}
+	for _, bad := range []string{"abc", "0", "-5"} {
+		env["BENCH_JUDGE_TIMEOUT_MS"] = bad
+		if _, err := resolveJudgeTimeoutMS(0, getenv); err == nil {
+			t.Errorf("env %q: want an error, got none", bad)
+		}
+	}
+	// A flag still wins over an unparseable environment value.
+	env["BENCH_JUDGE_TIMEOUT_MS"] = "abc"
+	if got, err := resolveJudgeTimeoutMS(1000, getenv); err != nil || got != 1000 {
+		t.Errorf("flag over invalid env: got %d, %v; want 1000", got, err)
+	}
+}
+
+// TestCappedStreamBoundsCapture pins the output bound (R1-003): a stream
+// captures at most its cap bytes; overflow is dropped silently (every Write
+// reports the full length with no error) so a chatty launcher never breaks
+// the child's pipe and never grows the judge's memory without limit.
+func TestCappedStreamBoundsCapture(t *testing.T) {
+	c := &cappedStream{cap: 10}
+	payload := []byte("0123456789ABCDEFGHIJ") // 20 bytes
+	n, err := c.Write(payload)
+	if err != nil || n != len(payload) {
+		t.Errorf("Write = %d, %v; want %d, nil (overflow is dropped silently)", n, err, len(payload))
+	}
+	if c.String() != "0123456789" {
+		t.Errorf("captured %q, want the first 10 bytes", c.String())
+	}
+	if _, err := c.Write([]byte("more")); err != nil {
+		t.Errorf("Write at cap: %v", err)
+	}
+	if c.String() != "0123456789" {
+		t.Errorf("capture grew past the cap: %q", c.String())
+	}
+}
+
+// TestCLIJudgeLauncherOutputCapBounded proves the capture bound end to end:
+// a launcher that floods stderr (5 MB, past the 4 MiB per-stream cap) and
+// then fails leaves an error carrying only the bounded stderr tail — the CLI
+// stderr stays small and the tree is unjudgeable (exit 4).
+func TestCLIJudgeLauncherOutputCapBounded(t *testing.T) {
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	launcher := filepath.Join(tmp, "flood-agent.sh")
+	script := "#!/bin/sh\ncat > /dev/null\nhead -c 5000000 /dev/zero | tr '\\0' 'x' >&2\nexit 3\n"
+	if err := os.WriteFile(launcher, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(tmp, "bench")
+	judgeOneTree(t, flow, out)
+	_, stderr, code := runCLI(t, "judge", "--flow", flow.Flow, "--out", out, "--model", "m", "--harness", "h",
+		"--judge-agent", "sh "+launcher, "--judge-timeout", "60000")
+	if code != 4 {
+		t.Fatalf("judge exit = %d, want 4; stderr: %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "unjudgeable") || !strings.Contains(stderr, launcher) {
+		t.Errorf("stderr does not report the unjudgeable flood launcher: %q", stderr)
+	}
+	if len(stderr) > 100_000 {
+		t.Errorf("stderr carries %d bytes; the launcher error must stay bounded to the stderr tail", len(stderr))
+	}
+}
+
+// TestCLIJudgeOnlyFlagsRejectedOutsideJudge closes R3-003: flagsOf is
+// shared, so --judge-agent (and --judge-timeout) would otherwise be silently
+// accepted and ignored on bench run and bench score. Both are usage errors
+// (exit 1) outside bench judge, and bench judge still accepts them.
+func TestCLIJudgeOnlyFlagsRejectedOutsideJudge(t *testing.T) {
+	tmp := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"run --judge-agent", []string{"run", "--judge-agent", "sh /bin/true"}},
+		{"run --judge-timeout", []string{"run", "--judge-timeout", "5000"}},
+		{"score --judge-agent", []string{"score", "--judge-agent", "sh /bin/true"}},
+		{"score --judge-timeout", []string{"score", "--judge-timeout", "5000"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, stderr, code := runCLI(t, tc.args...)
+			if code != 1 {
+				t.Errorf("%s: exit = %d, want 1 (usage)", tc.name, code)
+			}
+			flag := tc.args[1]
+			if !strings.Contains(stderr, flag) {
+				t.Errorf("%s: stderr does not name the rejected flag %q: %q", tc.name, flag, stderr)
+			}
+		})
+	}
+
+	// The accepted case: bench judge takes the same flags.
+	flow, err := LoadFlow("flows/cold-build-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter := filepath.Join(tmp, "calls")
+	identity := filepath.Join(tmp, "identity")
+	launcher := filepath.Join(tmp, "judge-agent.sh")
+	if err := os.WriteFile(launcher, []byte(judgeLauncherScript(counter, identity)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(tmp, "bench")
+	judgeLauncherTrees(t, flow, out)
+	_, stderr, code := runCLI(t, "judge", "--flow", flow.Flow, "--out", out, "--model", "m", "--harness", "h",
+		"--judge-agent", "sh "+launcher, "--judge-timeout", "60000")
+	if code != 0 {
+		t.Fatalf("judge --judge-agent --judge-timeout exit = %d, stderr: %s", code, stderr)
 	}
 }
