@@ -26,15 +26,27 @@ die() {
   exit 1
 }
 
-# fetch URL DEST — curl with a wget fallback.
+# fetch URL DEST — curl with a wget fallback. Bounded retry: up to 3 attempts
+# with a small backoff (2s, then 4s) so a transient network failure does not
+# kill the install; the final failure is loud.
 fetch() {
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL -o "$2" "$1" || die "download failed: $1"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -q -O "$2" "$1" || die "download failed: $1"
-  else
-    die "neither curl nor wget is available"
-  fi
+  _url="$1"
+  _dest="$2"
+  _attempt=1
+  while :; do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL -o "$_dest" "$_url" && return 0
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -O "$_dest" "$_url" && return 0
+    else
+      die "neither curl nor wget is available"
+    fi
+    if [ "$_attempt" -ge 3 ]; then
+      die "download failed after 3 attempts: $_url"
+    fi
+    sleep $(( _attempt * 2 ))
+    _attempt=$((_attempt + 1))
+  done
 }
 
 # detect_platform — sets OS and ARCH from uname; fails loudly otherwise.
@@ -59,7 +71,7 @@ resolve_tag() {
     TAG="${JAI_FAUST_VERSION#v}"
   else
     _body="$WORK_DIR/latest.json"
-    fetch "$LATEST_API" "$_body" || die "could not fetch latest release info from $LATEST_API"
+    fetch "$LATEST_API" "$_body"
     TAG=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$_body" | head -n 1)
     [ -n "$TAG" ] || die "could not resolve a latest release tag from $LATEST_API"
     TAG="${TAG#v}"
@@ -93,18 +105,24 @@ verify_checksum() {
 main() {
   detect_platform
   WORK_DIR=$(mktemp -d)
-  trap 'rm -rf "$WORK_DIR"' EXIT INT TERM
+  trap 'rm -rf "$WORK_DIR" "${_tmp:-}"' EXIT INT TERM
   resolve_tag
   ASSET="jai_faust_${TAG}_${OS}_${ARCH}"
   BASE="https://github.com/${REPO}/releases/download/${TAG}"
-  fetch "${BASE}/${ASSET}" "$WORK_DIR/$ASSET" || die "missing release asset: ${BASE}/${ASSET}"
-  fetch "${BASE}/SHA256SUMS" "$WORK_DIR/SHA256SUMS" || die "missing SHA256SUMS at ${BASE}/SHA256SUMS"
+  fetch "${BASE}/${ASSET}" "$WORK_DIR/$ASSET"
+  fetch "${BASE}/SHA256SUMS" "$WORK_DIR/SHA256SUMS"
   verify_checksum "$ASSET"
   INSTALL_DIR="${JAI_FAUST_INSTALL_DIR:-$HOME/.local/bin}"
   mkdir -p "$INSTALL_DIR"
   DEST="$INSTALL_DIR/jai_faust"
-  cp "$WORK_DIR/$ASSET" "$DEST"
-  chmod 0755 "$DEST"
+  # Overwriting an existing install is intended: this is the upgrade path.
+  # The write is atomic — a temp file in the destination directory is filled
+  # first and moved over the destination — so a failed or interrupted copy
+  # never leaves a truncated binary or destroys a working install.
+  _tmp=$(mktemp "$INSTALL_DIR/.jai_faust.XXXXXX")
+  cp "$WORK_DIR/$ASSET" "$_tmp"
+  chmod 0755 "$_tmp"
+  mv "$_tmp" "$DEST"
   printf 'installed %s (%s)\n' "$DEST" "$TAG"
 }
 

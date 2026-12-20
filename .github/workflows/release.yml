@@ -18,14 +18,11 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - run: go build ./...
-      - run: go vet ./...
-      - run: go test ./... -count=1
-
       # Assumption: the tag name is only safe as a filename component if it
       # matches ^v[0-9A-Za-z._-]+$ — no `/`, shell metacharacters, or other
-      # path-hostile chars. Reject loudly instead of ever interpolating an
-      # unsafe tag into a filename.
+      # path-hostile chars. Reject loudly — and before any build step, so an
+      # unsafe tag fails fast — instead of ever interpolating an unsafe tag
+      # into a filename.
       - name: Validate tag name
         env:
           TAG: ${{ github.ref_name }}
@@ -35,6 +32,10 @@ jobs:
             echo "refusing to build: unsafe tag name '$TAG'" >&2
             exit 1
           fi
+
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test ./... -count=1
 
       - name: Build static binaries
         env:
@@ -72,21 +73,31 @@ jobs:
         run: |
           set -eu
           VERSION="${TAG#v}"
+          # sha() reports failure through its exit status, NOT through `exit
+          # 1`: a bare `exit 1` inside the $(...) that expands into a sed
+          # argument would not abort the step under bash -e, and the missing
+          # sha would render as `sha256 ""` past the placeholder guard. Each
+          # result is assigned with `|| exit 1` so a missing entry fails the
+          # step loudly — before the formula file is even written.
           sha() {
             v=$(awk -v f="jai_faust_${TAG}_$1_$2" '$2 == f { print $1; exit }' dist/SHA256SUMS)
             if [ -z "$v" ]; then
               echo "missing sha256 for jai_faust_${TAG}_$1_$2 in dist/SHA256SUMS" >&2
-              exit 1
+              return 1
             fi
             printf '%s' "$v"
           }
+          SHA_DARWIN_AMD64=$(sha darwin amd64) || exit 1
+          SHA_DARWIN_ARM64=$(sha darwin arm64) || exit 1
+          SHA_LINUX_AMD64=$(sha linux amd64) || exit 1
+          SHA_LINUX_ARM64=$(sha linux arm64) || exit 1
           cp packaging/homebrew/jai_faust.rb.tmpl dist/jai_faust.rb
           sed -i \
             -e "s/__VERSION__/${VERSION}/g" \
-            -e "s/__SHA256_DARWIN_AMD64__/$(sha darwin amd64)/" \
-            -e "s/__SHA256_DARWIN_ARM64__/$(sha darwin arm64)/" \
-            -e "s/__SHA256_LINUX_AMD64__/$(sha linux amd64)/" \
-            -e "s/__SHA256_LINUX_ARM64__/$(sha linux arm64)/" \
+            -e "s/__SHA256_DARWIN_AMD64__/${SHA_DARWIN_AMD64}/" \
+            -e "s/__SHA256_DARWIN_ARM64__/${SHA_DARWIN_ARM64}/" \
+            -e "s/__SHA256_LINUX_AMD64__/${SHA_LINUX_AMD64}/" \
+            -e "s/__SHA256_LINUX_ARM64__/${SHA_LINUX_ARM64}/" \
             dist/jai_faust.rb
           if grep -qE '__[A-Za-z0-9_]+__' dist/jai_faust.rb; then
             echo "formula rendering left unsubstituted placeholders:" >&2
