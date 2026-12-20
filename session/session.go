@@ -314,14 +314,16 @@ func composeTools(nearest, parent *loadedManifest) Tools {
 	return out
 }
 
-// composeSubagents resolves the tooling.agents section by presence: an
-// absent section (nil after decode) falls back to the parent; an explicitly
-// empty list (agents: []) is present and overrides with an empty result;
-// declared entries mean nearest wins. An explicit YAML null (agents: with no
-// list) is absence by YAML semantics — it decodes to nil and therefore
-// inherits from the parent; only a present list ([] or entries) overrides
-// (faust-audit-backlog S3). Each entry carries the grant status of
-// its agents/<name> capability computed from the store against the repo that
+// Section presence rule (faust-audit-backlog S3), stated once here and
+// referenced by every composer that resolves a section by presence: a section
+// is absent when its YAML key is missing or an explicit null (`key:` with no
+// list) — both decode to nil and fall back to the parent. Only a present list
+// overrides: an explicitly empty list (`key: []`) is present and wins with an
+// empty result; declared entries mean nearest wins.
+
+// composeSubagents resolves the tooling.agents section by the section
+// presence rule stated above. Each entry carries the grant status of its
+// agents/<name> capability computed from the store against the repo that
 // declared the section — the machine's authority, never a manifest claim.
 func composeSubagents(nearest, parent *loadedManifest,
 	nearestStatus, parentStatus map[string]string,
@@ -357,13 +359,8 @@ func composeSubagents(nearest, parent *loadedManifest,
 	return out
 }
 
-// composePrompts resolves the prompts section by presence: an absent section
-// (nil after decode) falls back to the parent; an explicitly empty list
-// (prompts: []) is present and overrides with an empty result; declared
-// entries mean nearest wins. An explicit YAML null (prompts: with no list)
-// is absence by YAML semantics — it decodes to nil and therefore inherits
-// from the parent; only a present list ([] or entries) overrides
-// (faust-audit-backlog S3).
+// composePrompts resolves the prompts section by the section presence rule
+// stated above composeSubagents.
 func composePrompts(nearest, parent *loadedManifest) []Prompt {
 	src := nearest
 	prompts := nearest.m.Prompts
