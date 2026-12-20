@@ -1212,7 +1212,13 @@ check in this flow — `provisioning_declared`, `build_declared`,
 `test_declared` and the contract-expansion counters — is a declared-command
 check. It measures procedure compliance, whether the agent ran the declared
 commands, not the quality of the final outcome or a semantic understanding of
-the contract. This is the same limitation the `land-and-consume` section
+the contract. Stated as dimensions, the benchmark should measure three
+simultaneously — Compliance (did the agent follow the declared procedure),
+Outcome (is the task result better because of jai_faust) and Economics (tokens
+and wall clock) — and today only Compliance is well covered: every published
+check is a declared-command compliance check, Outcome is claimed by no run
+recorded here, and Economics is measured only as tokens and wall clock. This
+is the same limitation the `land-and-consume` section
 states: the records prove what was recorded, not what was understood. The
 current numbers therefore do not demonstrate an outcome improvement
 attributable to jai_faust; they demonstrate contract usage. Measuring the

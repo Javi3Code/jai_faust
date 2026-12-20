@@ -164,25 +164,59 @@ are issued.
   named path — read-only: it judges with the same guard checks as the verdict
   paths and never executes any judged line.
 - `bench/results.md` — measured agentic flows (cold-build-test,
-  services-up-status, stale-suite-attribution, route-discovery, skill-entry),
-  recording model, harness and n per batch. The committed record claims no
-  general efficiency or understanding: the contract buys declared-procedure
-  compliance and declared-route use, several flows cost more tokens than
-  prose, and honest attribution did not improve. The honest reading lives in
-  [README.md](README.md).
+  services-up-status, stale-suite-attribution, route-discovery, skill-entry,
+  land-and-consume and provision-agent), recording model, harness and n per
+  batch. The provision-agent flow carries the honest verdict `MEASURED, NOT
+  CONTRIBUTING`: the contract arm bought the declared checks at a higher token
+  cost, and the shipping decision is left to the human. The committed record
+  claims no general efficiency or understanding: the contract buys
+  declared-procedure compliance and declared-route use, several flows cost
+  more tokens than prose, and honest attribution did not improve. The honest
+  reading lives in [README.md](README.md).
 
 ## Audit readiness
 
 An external security audit is required but has not been performed. A concrete
 preparation kit exists at `docs/ai/AUDIT-READINESS.md` — local scaffolding,
 intentionally not committed: the `docs/` directory is gitignored, the same
-convention as `docs/ai/SPEC.md`. The kit records the audit scope and
-non-goals, the PDP/PEP trust boundary, the eight components the audit must
-cover (command evaluator, route resolution, capability fingerprints, grant
-persistence, process management, MCP, hooks, race conditions), the exact
-commands that produce reproducible evidence for each, and how to reproduce the
-test suite and the guard red-team corpus. It is preparation, not an audit and
-not a certification.
+convention as `docs/ai/SPEC.md`. It is preparation, not an audit and not a
+certification.
+
+The kit's core is a public summary for an external auditor: the eight
+components an audit must cover, each with the exact command or test that
+produces its reproducible evidence (run from the repository root; the binary
+is `go build -o jai_faust ./cmd/jai_faust` or `go run ./cmd/jai_faust …`):
+
+1. **Command evaluator** (the lexical gate) —
+   `go test ./internal/guard/... -count=1`, including the committed red-team
+   corpus `testdata/guard-redteam.json` (77 cases, `redteam_test.go`);
+   `jai_faust guard --suite [path]` runs a committed `faust/guard-suite/v1`
+   policy suite read-only and never executes a judged line.
+2. **Route resolution** — `go test ./internal/cli/... ./session/... -count=1`
+   (`show --task` / `plan --task` and the `session/` layer resolve declared
+   sections under budget and fall back to `route: none`).
+3. **Capability fingerprints** — `go test ./internal/suite/...
+   ./internal/grant/... -count=1`; a fingerprint mismatch is exit 5, no spawn.
+4. **Grant persistence** — `go test ./internal/grant/...
+   ./internal/atomicfs/... -count=1` (machine-owned `grants.yml`, mode `0600`
+   hard error, atomic-write failure-injection tests).
+5. **Process management** — `go test ./internal/service/... -count=1` and
+   `go test ./e2e/smoke -count=1` (`up`/`down`/`status`, `launch` and `job`
+   spawn only under a matching grant).
+6. **MCP** — `go test ./internal/mcpserver/... -count=1` (the server exposes
+   exactly the granted capabilities; an ungranted call errors, never spawns).
+7. **Hooks** — `go test ./e2e/smoke -run TestSmokeS11GuardHookGit -count=1
+   -v` (`guard --hook git|ci` is a read-only generator applying the same
+   fail-closed gate).
+8. **Race conditions** — `go test -race ./... -count=1` over the whole tree,
+   plus `go test ./internal/atomicfs/... -count=1 -v` (atomic-write failure
+   injection at every step).
+
+The whole tree reproduces with `go test ./... -count=1` (the full suite,
+including the e2e and bench packages) and `go test -race ./... -count=1` (the
+race detector). No audit has been performed and none of this is a
+certification: the commands produce evidence; interpretation and any verdict
+belong to the external audit when it happens.
 
 ## Limits and non-goals
 
