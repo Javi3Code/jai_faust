@@ -95,6 +95,189 @@ prompts:
     text: "always text"
 `
 
+// --- runtime-derived truncation budgets (S1, faust-ci-env-tests) -----------
+
+// sessionTaskProbeBudget is the budget the probe fixture is served under:
+// far above any plausible measurement, so the slice is always served
+// untruncated and its measurement is the fixture's natural size.
+const sessionTaskProbeBudget = 1000000
+
+// sessionTaskBudgetMarginTokens is the slack every anchored derived budget
+// keeps from the window edge it is anchored to. The probe measures the slice
+// as served under the probe budget (different budget digits, zeroed estimate
+// and flags), while the assertion run serves the derived budget with the
+// real estimate and flags: the two serializations differ by a few tokens.
+// The margin absorbs that drift so a derived budget never lands on a window
+// edge.
+const sessionTaskBudgetMarginTokens = 8
+
+// sessionTaskSliceProbe holds the measurements of the untruncated serialized
+// task slice of one fixture, all of the FINAL serialized form (the exact
+// bytes the JSON face serves), so a test can derive its truncation budget at
+// runtime instead of hardcoding one. Every field comes from the one
+// measurement function measureSessionTaskSlice: content is the marginal
+// serialized cost of the content member — the difference of the whole and
+// the content-emptied measurements — never a mixed estimateTokens reading.
+type sessionTaskSliceProbe struct {
+	full     int // the whole untruncated slice, content included
+	retained int // the slice with the content emptied (authorization facts + mapped sections)
+	content  int // the marginal serialized cost of the content member (full - retained)
+}
+
+// probeSessionTaskSlice measures the fixture repo AS SERVED under its probe
+// budget — the same repo the assertion run reuses, so the provenance paths
+// (and every other byte the slice carries) are identical between measurement
+// and assertion. The serialized slice carries the provenance paths of
+// t.TempDir(), whose length varies between hosts (a long local temp path and
+// a short CI runner path measure differently), so a hardcoded budget paired
+// with a truncation assertion is environment-dependent: the same fixture can
+// truncate on one host and fit under the budget on another. Tests derive
+// their budget from these measurements instead.
+func probeSessionTaskSlice(t *testing.T, repo, task string) sessionTaskSliceProbe {
+	t.Helper()
+	code, stdout := runCLI(t, "session", "--task", task, "--json", repo)
+	if code != 0 {
+		t.Fatalf("probe: exit = %d, want 0\n%s", code, stdout)
+	}
+	var doc struct {
+		Data struct {
+			TaskSlice *sessionTaskSlice `json:"task_slice"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	ts := doc.Data.TaskSlice
+	if ts == nil {
+		t.Fatalf("probe: data.task_slice missing: %s", stdout)
+	}
+	if ts.Truncated {
+		t.Fatalf("probe: the slice must be served untruncated under the probe budget %d: %v", sessionTaskProbeBudget, ts)
+	}
+	// Mirror the production first measurement: the estimate and the flags
+	// ride the slice only after it is measured.
+	full := *ts
+	full.TokensEstimate = 0
+	full.OverBudget = false
+	full.Truncated = false
+	retained := full
+	retained.Content = ""
+	fullMeasure := measureSessionTaskSlice(full)
+	retainedMeasure := measureSessionTaskSlice(retained)
+	return sessionTaskSliceProbe{
+		full:     fullMeasure,
+		retained: retainedMeasure,
+		content:  fullMeasure - retainedMeasure,
+	}
+}
+
+// replaceManifestBudget rewrites the declared route budget of a manifest
+// fixture, anchored on the full line: the digits must be followed by the
+// line end, so a value can never match as a numeric prefix of another
+// (rewriting 100 must not touch budget_tokens: 1000).
+func replaceManifestBudget(t *testing.T, manifestYAML string, oldBudget, newBudget int) string {
+	t.Helper()
+	out := strings.Replace(manifestYAML,
+		fmt.Sprintf("budget_tokens: %d\n", oldBudget),
+		fmt.Sprintf("budget_tokens: %d\n", newBudget), 1)
+	if out == manifestYAML {
+		t.Fatalf("fixture does not declare budget_tokens: %d", oldBudget)
+	}
+	return out
+}
+
+// rewriteFixtureManifest replaces the manifest of an existing fixture repo in
+// place: the repo path — and every provenance path the slice carries — stays
+// identical between the probe measurement and the assertion run.
+func rewriteFixtureManifest(t *testing.T, repo, manifestYAML string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(repo, session.ManifestFileName), []byte(manifestYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// derivedTightBudget returns a budget anchored at the retained-members
+// measurement plus the margin, inside the window [retained, full): below the
+// whole slice the route truncates, at or above the retained members the
+// served slice converges within the budget (over_budget false). When the
+// window is too narrow for the anchored margin, the midpoint is the
+// practical fallback.
+func derivedTightBudget(t *testing.T, probe sessionTaskSliceProbe) int {
+	t.Helper()
+	if probe.full <= probe.retained {
+		t.Fatalf("probe: the fixture content must contribute to the measurement: full = %d, retained = %d", probe.full, probe.retained)
+	}
+	budget := probe.retained + sessionTaskBudgetMarginTokens
+	if budget >= probe.full {
+		budget = probe.retained + (probe.full-probe.retained)/2
+	}
+	if budget < manifest.ContextTaskBudgetFloor {
+		t.Fatalf("derived budget %d below the manifest floor %d", budget, manifest.ContextTaskBudgetFloor)
+	}
+	return budget
+}
+
+// derivedContentFittingBudget returns a budget anchored at the
+// retained-members measurement minus the margin, inside the window
+// [content, retained): the content alone fits the budget (a content-only
+// measurement would not truncate), but the whole serialized slice does not,
+// so the route truncates. When the window is too narrow for the anchored
+// margin, the midpoint is the practical fallback.
+func derivedContentFittingBudget(t *testing.T, probe sessionTaskSliceProbe) int {
+	t.Helper()
+	if probe.retained <= probe.content {
+		t.Fatalf("probe: the retained members must exceed the content: retained = %d, content = %d", probe.retained, probe.content)
+	}
+	budget := probe.retained - sessionTaskBudgetMarginTokens
+	if budget <= probe.content {
+		budget = probe.content + (probe.retained-probe.content)/2
+	}
+	if budget < manifest.ContextTaskBudgetFloor {
+		t.Fatalf("derived budget %d below the manifest floor %d", budget, manifest.ContextTaskBudgetFloor)
+	}
+	return budget
+}
+
+// derivedOverRetainedBudget returns a budget below the retained-members
+// measurement of the probe (and above the manifest floor): the retained
+// members alone exceed it, so the slice is served over budget with the
+// content emptied. Half the measurement keeps the widest practical slack
+// below the binding edge.
+func derivedOverRetainedBudget(t *testing.T, probe sessionTaskSliceProbe) int {
+	t.Helper()
+	budget := probe.retained / 2
+	if budget < manifest.ContextTaskBudgetFloor {
+		t.Fatalf("derived budget %d below the manifest floor %d (retained = %d)", budget, manifest.ContextTaskBudgetFloor, probe.retained)
+	}
+	return budget
+}
+
+// sessionTaskOverBudgetManifest builds the over-budget truncation fixture:
+// 60 long deny paths whose retained members alone exceed any plausible
+// budget, under the given route budget.
+func sessionTaskOverBudgetManifest(budget int) string {
+	var b strings.Builder
+	b.WriteString(`version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+boundaries:
+  deny_paths:
+`)
+	for i := 0; i < 60; i++ {
+		fmt.Fprintf(&b, "    - \"verylongdeniedpathsegment%02d/**\"\n", i)
+	}
+	fmt.Fprintf(&b, `context:
+  tasks:
+    - id: build
+      triggers: [build]
+      sections: [boundaries]
+      budget_tokens: %d
+`, budget)
+	return b.String()
+}
+
 // --- matched route slice ----------------------------------------------------
 
 // A task matching a route: data carries the session document AND the extra
@@ -392,26 +575,15 @@ func TestSessionWithoutFlagOutputUnchanged(t *testing.T) {
 // stays within the budget, and the text mode announces the truncation.
 func TestSessionTaskSliceTruncationOverBudget(t *testing.T) {
 	hermeticCLI(t)
-	var b strings.Builder
-	b.WriteString(`version: 1
-name: demo
-short: demo
-purpose: A demo repository.
-path: "."
-boundaries:
-  deny_paths:
-`)
-	for i := 0; i < 60; i++ {
-		fmt.Fprintf(&b, "    - \"verylongdeniedpathsegment%02d/**\"\n", i)
-	}
-	b.WriteString(`context:
-  tasks:
-    - id: build
-      triggers: [build]
-      sections: [boundaries]
-      budget_tokens: 100
-`)
-	repo := envelopeFixtureRepo(t, b.String())
+	// The budget is derived at runtime from the measured untruncated slice of
+	// the SAME fixture repo the assertion run serves (S1, faust-ci-env-tests):
+	// the derived budget sits below the retained-members measurement, so the
+	// retained members alone exceed it on any host regardless of the temp
+	// path length the provenance carries.
+	repo := envelopeFixtureRepo(t, sessionTaskOverBudgetManifest(sessionTaskProbeBudget))
+	probe := probeSessionTaskSlice(t, repo, "build")
+	budget := derivedOverRetainedBudget(t, probe)
+	rewriteFixtureManifest(t, repo, sessionTaskOverBudgetManifest(budget))
 
 	code, stdout := runCLI(t, "session", "--task", "build", "--json", repo)
 	if code != 0 {
@@ -426,18 +598,18 @@ boundaries:
 	if ts == nil {
 		t.Fatalf("data.task_slice missing: %v", data)
 	}
-	if ts["budget_tokens"] != float64(100) {
-		t.Fatalf("budget_tokens = %v, want the declared 100", ts["budget_tokens"])
+	if ts["budget_tokens"] != float64(budget) {
+		t.Fatalf("budget_tokens = %v, want the declared %d", ts["budget_tokens"], budget)
 	}
 	if ts["over_budget"] != true || ts["truncated"] != true {
 		t.Fatalf("over_budget/truncated must both be true: %v", ts)
 	}
 	est, _ := ts["tokens_estimate"].(float64)
-	if est <= 100 {
-		t.Fatalf("tokens_estimate = %v, want > 100 (the final slice stays over budget: the retained members alone exceed it)", est)
+	if est <= float64(budget) {
+		t.Fatalf("tokens_estimate = %v, want > %d (the final slice stays over budget: the retained members alone exceed it)", est, budget)
 	}
 	content, _ := ts["content"].(string)
-	if got := (len([]rune(content)) + 3) / 4; got > 100 {
+	if got := (len([]rune(content)) + 3) / 4; got > budget {
 		t.Fatalf("rendered content estimate = %d, must stay within the budget", got)
 	}
 
@@ -693,11 +865,17 @@ context:
 // retained (authorization facts).
 func TestSessionTaskSliceBudgetBoundsSerializedPayload(t *testing.T) {
 	hermeticCLI(t)
-	// The content of this slice renders to roughly 91 tokens, but its whole
-	// serialized form (structured members + content) is several hundred tokens.
-	// A budget of 300 fits the content alone — the content-only measurement
-	// would not truncate — but not the whole slice.
-	repo := envelopeFixtureRepo(t, strings.Replace(sessionTaskManifest, "budget_tokens: 1000", "budget_tokens: 300", 1))
+	// The budget is derived at runtime from the measured untruncated slice of
+	// the SAME fixture repo the assertion run serves (S1, faust-ci-env-tests):
+	// it sits between the content measurement and the retained-members
+	// measurement, so the content alone fits the budget — the content-only
+	// measurement would not truncate — but the whole serialized slice does
+	// not, on any host regardless of the temp path length the provenance
+	// carries.
+	repo := envelopeFixtureRepo(t, replaceManifestBudget(t, sessionTaskManifest, 1000, sessionTaskProbeBudget))
+	probe := probeSessionTaskSlice(t, repo, "please build the project")
+	budget := derivedContentFittingBudget(t, probe)
+	rewriteFixtureManifest(t, repo, replaceManifestBudget(t, sessionTaskManifest, 1000, budget))
 
 	code, stdout := runCLI(t, "session", "--task", "please build the project", "--json", repo)
 	if code != 0 {
@@ -734,15 +912,29 @@ func TestSessionTaskSliceBudgetBoundsSerializedPayload(t *testing.T) {
 
 // --- old-budget migration boundary (RED, faust-advisory-final T8/S9) ---------
 
-// A manifest declaring the pre-bump budget value (500 — the fixture budget
-// before the whole-slice measurement forced the bump to 1000) still
-// converges: exit 0, the route still matches, the slice is truncated, and
-// the served slice fits the old budget instead of hanging or failing. The
-// migration boundary is the whole-slice measurement: an old-budget manifest
-// is served truncated, never an error and never a spin.
+// A manifest declaring a tight budget below the fixture's measured slice
+// size still converges: exit 0, the route still matches, the slice is
+// truncated, and the served slice fits the budget instead of hanging or
+// failing. The boundary is the whole-slice measurement: a tight-budget
+// manifest is served truncated, never an error and never a spin.
+//
+// The budget is derived at runtime from the measured untruncated slice of
+// the same fixture (S1, faust-ci-env-tests): the serialized slice carries
+// the provenance paths of t.TempDir(), whose length varies between hosts, so
+// a hardcoded budget paired with a truncation assertion flips between a long
+// local path and a short CI runner path. The derived budget sits between the
+// retained-members measurement and the whole-slice measurement: below the
+// whole slice the route truncates, at or above the retained members the
+// served slice converges within the budget.
 func TestSessionTaskSliceOldBudgetConverges(t *testing.T) {
 	hermeticCLI(t)
-	repo := envelopeFixtureRepo(t, strings.Replace(sessionTaskManifest, "budget_tokens: 1000", "budget_tokens: 500", 1))
+	// Probe and assertion share ONE fixture repo: the derived budget is
+	// measured on the exact bytes the assertion run serves, provenance paths
+	// included (S1, faust-ci-env-tests).
+	repo := envelopeFixtureRepo(t, replaceManifestBudget(t, sessionTaskManifest, 1000, sessionTaskProbeBudget))
+	probe := probeSessionTaskSlice(t, repo, "please build the project")
+	budget := derivedTightBudget(t, probe)
+	rewriteFixtureManifest(t, repo, replaceManifestBudget(t, sessionTaskManifest, 1000, budget))
 
 	code, stdout := runCLI(t, "session", "--task", "please build the project", "--json", repo)
 	if code != 0 {
@@ -761,11 +953,11 @@ func TestSessionTaskSliceOldBudgetConverges(t *testing.T) {
 		t.Fatalf("route = %v, want build", ts["route"])
 	}
 	if ts["truncated"] != true {
-		t.Fatalf("truncated = %v, want true: the whole slice exceeds the old budget 500", ts["truncated"])
+		t.Fatalf("truncated = %v, want true: the whole slice exceeds the derived budget %d", ts["truncated"], budget)
 	}
 	est, _ := ts["tokens_estimate"].(float64)
-	if est > 500 {
-		t.Fatalf("tokens_estimate = %v, want <= 500: the served slice converged within the old budget", est)
+	if est > float64(budget) {
+		t.Fatalf("tokens_estimate = %v, want <= %d: the served slice converged within the budget", est, budget)
 	}
 	if ts["over_budget"] != false {
 		t.Fatalf("over_budget = %v, want false: the FINAL slice as served fits the budget", ts["over_budget"])
@@ -795,7 +987,13 @@ func TestSessionTaskSliceOldBudgetConverges(t *testing.T) {
 // understating it, and over_budget reflects the final measurement.
 func TestSessionTaskSliceEstimateIsPostTruncation(t *testing.T) {
 	hermeticCLI(t)
-	repo := envelopeFixtureRepo(t, strings.Replace(sessionTaskManifest, "budget_tokens: 1000", "budget_tokens: 500", 1))
+	// The budget is derived at runtime from the measured untruncated slice of
+	// the SAME fixture repo the assertion run serves (S1, faust-ci-env-tests)
+	// — see TestSessionTaskSliceOldBudgetConverges for the window rationale.
+	repo := envelopeFixtureRepo(t, replaceManifestBudget(t, sessionTaskManifest, 1000, sessionTaskProbeBudget))
+	probe := probeSessionTaskSlice(t, repo, "please build the project")
+	budget := derivedTightBudget(t, probe)
+	rewriteFixtureManifest(t, repo, replaceManifestBudget(t, sessionTaskManifest, 1000, budget))
 
 	code, stdout := runCLI(t, "session", "--task", "please build the project", "--json", repo)
 	if code != 0 {
@@ -817,7 +1015,7 @@ func TestSessionTaskSliceEstimateIsPostTruncation(t *testing.T) {
 		t.Fatalf("data.task_slice missing: %s", stdout)
 	}
 	if !ts.Truncated {
-		t.Fatalf("truncated = false, want true: the whole slice exceeds the budget 500")
+		t.Fatalf("truncated = false, want true: the whole slice exceeds the derived budget %d", ts.BudgetTokens)
 	}
 	final := *ts
 	final.TokensEstimate = 0
@@ -832,6 +1030,72 @@ func TestSessionTaskSliceEstimateIsPostTruncation(t *testing.T) {
 	}
 	if ts.OverBudget {
 		t.Fatalf("over_budget = true, want false: the FINAL slice as served fits the budget")
+	}
+}
+
+// --- legacy budget 500 graceful serving (R4-legacy-budget-coverage) ---------
+
+// The literal historical budget value (500 — the fixture budget before the
+// whole-slice measurement forced the bump to 1000) is served gracefully on
+// ANY host: exit 0, deterministic bytes, no hang. Whether the slice
+// truncates or fits depends on the host's provenance path length, so this
+// case never requires truncation — it pins graceful degradation at the real
+// legacy value, which is what short-path CI runners actually serve. The
+// truncation CONVERGENCE at a tight budget is pinned by
+// TestSessionTaskSliceOldBudgetConverges with its runtime-derived budget.
+func TestSessionTaskSliceLegacyBudget500ServesGracefully(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, strings.Replace(sessionTaskManifest, "budget_tokens: 1000", "budget_tokens: 500", 1))
+
+	code, stdout := runCLI(t, "session", "--task", "please build the project", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (the legacy budget 500 is served gracefully, never an error):\n%s", code, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	ts, ok := data["task_slice"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.task_slice missing: %v", data)
+	}
+	if ts["route"] != "build" {
+		t.Fatalf("route = %v, want build", ts["route"])
+	}
+	if ts["budget_tokens"] != float64(500) {
+		t.Fatalf("budget_tokens = %v, want the declared legacy 500", ts["budget_tokens"])
+	}
+	// Graceful serving: the measurement is internally consistent — the
+	// estimate rides the served slice and over_budget reflects it — whether
+	// or not the host's path length pushed the slice over the budget.
+	est, okEst := ts["tokens_estimate"].(float64)
+	over, okOver := ts["over_budget"].(bool)
+	trunc, okTrunc := ts["truncated"].(bool)
+	if !okEst || !okOver || !okTrunc {
+		t.Fatalf("tokens_estimate/over_budget/truncated missing: %v", ts)
+	}
+	if over != (est > 500) {
+		t.Fatalf("over_budget = %v, want est > 500 (est = %v): the measurement must be consistent with the budget", over, est)
+	}
+	if !trunc && over {
+		t.Fatalf("over_budget = true but truncated = false: an over-budget slice must have been truncated")
+	}
+	// Authorization facts survive whatever the host's path length did.
+	capsSlice, _ := json.Marshal(ts["capabilities"])
+	capsDoc, _ := json.Marshal(data["capabilities"])
+	if len(capsSlice) == 0 || string(capsSlice) == "null" || string(capsSlice) != string(capsDoc) {
+		t.Fatalf("task_slice.capabilities = %s, want the document capabilities %s", capsSlice, capsDoc)
+	}
+	if ts["contract_generation"] != data["contract_generation"] || ts["contract_generation"] == "" {
+		t.Fatalf("task_slice.contract_generation = %v, want the document value", ts["contract_generation"])
+	}
+
+	// Determinism: the legacy-budget run is byte-identical on repeat (no
+	// hang, no drift).
+	_, stdout2 := runCLI(t, "session", "--task", "please build the project", "--json", repo)
+	if stdout != stdout2 {
+		t.Fatalf("session --task on a legacy-budget manifest is not deterministic:\n%q\n%q", stdout, stdout2)
 	}
 }
 
