@@ -150,6 +150,29 @@ func SelectTaskRoute(tasks []ContextTask, task string) *ContextTask {
 	return route
 }
 
+// MatchTaskRoutes returns the ids of every declared route that matches the
+// task string — at least one of its triggers is a lowercase substring of the
+// task — in declaration order. It returns [] (never nil) when no route
+// matches or no route is declared, so an empty task or an unknown one simply
+// matches nothing. The matching rule is exactly the selector's rule (one
+// lowercase-substring rule, never a second opinion): MatchTaskRoutes never
+// picks a winner and never changes the routing outcome — it reports which
+// routes the task touches, and SelectTaskRoute still decides which one wins
+// (faust-audit-round2 S2).
+func MatchTaskRoutes(tasks []ContextTask, task string) []string {
+	lower := strings.ToLower(task)
+	ids := []string{}
+	for i := range tasks {
+		for _, tr := range tasks[i].Triggers {
+			if strings.Contains(lower, strings.ToLower(tr)) {
+				ids = append(ids, tasks[i].ID)
+				break
+			}
+		}
+	}
+	return ids
+}
+
 // SelectTaskRouteWithMatches is the observing form of SelectTaskRoute
 // (faust-intent-precision S2): it returns the same winning route plus the
 // literal trigger strings of that route which matched the task string, in

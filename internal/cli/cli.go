@@ -87,6 +87,7 @@ type flags struct {
 	HasMode bool
 	Cost    bool // --cost: show --agents-md reports the block's deterministic token cost on stderr (faust-context-budget S1)
 	Toolkit bool // --toolkit: show renders the deterministic toolkit pseudo-language block (faust-toolkit-language S1)
+	Routes  bool // --routes: show lists the declared context.tasks routes deterministically (faust-audit-round2 S2)
 
 	// scan-only flags (rejected by every other command, SPEC §4.3)
 	ScanRoots []string
@@ -250,7 +251,7 @@ Add/edit/rm flags:
   --if-exists        rm: exit 0 with no write when the key is absent
 
 Show flags:
-  --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget, plus the additive compact digest (route, sections, commands, boundaries, capability/grant status) in data.digest; a task matching no route falls back to the full render, marked route: none; plan: embed the same slice, digest included, under data.task_slice for a one-call landing (read-only); launch: select the prompts[] whose when==task_match triggers match <s> (lowercase substring, the context.tasks rule) into the provisioning document — the when==always prompts are always selected and when==check_failed never is; without --task only the always prompts are selected
+  --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget, plus the additive compact digest (route, sections, commands, boundaries, capability/grant status) in data.digest and the additive matched_route_ids (every route id whose triggers match <s>, in declaration order; [] when none match); a task matching no route falls back to the full render, marked route: none; plan: embed the same slice, digest included, under data.task_slice for a one-call landing (read-only); launch: select the prompts[] whose when==task_match triggers match <s> (lowercase substring, the context.tasks rule) into the provisioning document — the when==always prompts are always selected and when==check_failed never is; without --task only the always prompts are selected
   --mode <pointer|compiled>  show|init --agents-md: pointer emits a short block naming the contract and the commands that expand it (no compiled copy to rot); compiled is the default and the full delivery block; show is read-only, init installs the chosen block atomically and idempotently
   --cost             show --agents-md: report the deterministic token cost of the rendered block on stderr —
                      one line tokens_estimate: N (mode: compiled|pointer) — stdout stays byte-identical;
@@ -261,6 +262,12 @@ Show flags:
                      verbatim with newlines flattened, missing values as -, empty sections omitted;
                      text-only: --toolkit with --json, --agents-md or --task is exit 1 (usage);
                      no new exit code, error code, manifest field or JSON key
+  --routes           show: list the manifest's declared context.tasks routes deterministically — one line
+                     per route with id, sections, budget, trigger count and hint count; works in text and
+                     --json (faust/v1 envelope carrying the additive data.routes array and
+                     data.routes_declared); exit 0 even when the manifest declares no routes; two runs are
+                     byte-identical; pure read: no spawn, no network, no write; mutually exclusive with
+                     --task, --agents-md and --toolkit (exit 1 usage)
 
 Detect flags:
   detect takes no flags of its own: --json is mandatory (as on schema; without it exit 1 usage).
@@ -472,6 +479,19 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		}
 		if f.AgentsMD && f.HasTask {
 			return usageError(prog, f, "flags --agents-md and --task are mutually exclusive", cmdName, stdout, stderr)
+		}
+		// faust-audit-round2 S2: --routes renders the route listing alone —
+		// with --task, --agents-md or --toolkit it would put more than the
+		// listing on stdout, so it is mutually exclusive with all three (the
+		// existing show-flag mutual-exclusion pattern).
+		if f.Routes && f.HasTask {
+			return usageError(prog, f, "flags --routes and --task are mutually exclusive", cmdName, stdout, stderr)
+		}
+		if f.Routes && f.AgentsMD {
+			return usageError(prog, f, "flags --routes and --agents-md are mutually exclusive", cmdName, stdout, stderr)
+		}
+		if f.Routes && f.Toolkit {
+			return usageError(prog, f, "flags --routes and --toolkit are mutually exclusive", cmdName, stdout, stderr)
 		}
 		return runShow(f, positional[1:], stdout, stderr)
 	case "init":
@@ -862,6 +882,14 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.Toolkit = true
+			case "--routes":
+				// faust-audit-round2 S2: --routes belongs to show alone — it lists
+				// the declared context.tasks routes, and every other command keeps
+				// the plain unknown-flag refusal.
+				if !showCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.Routes = true
 			case "--strict":
 				f.Strict = true
 			case "--root":

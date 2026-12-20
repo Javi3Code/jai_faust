@@ -236,6 +236,16 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	m := res.Manifest
+	// faust-audit-round2 S2: --routes lists the manifest's declared
+	// context.tasks routes deterministically — route id, sections, budget,
+	// trigger count, hint count — without the full render. Pure read: no
+	// spawn, no network, no write (invariant 9); exit 0 even when the
+	// manifest declares no routes; two runs are byte-identical (invariant 5).
+	// Warnings go to stdout, like the --task branch: the listing stays the
+	// whole document of the read.
+	if f.Routes {
+		return runShowRoutes(f, m, res, stdout)
+	}
 	// faust-toolkit-language S1.1-S1.3: --toolkit renders the deterministic
 	// pseudo-language block — the one compact rendering of the declared
 	// toolkit — as exactly one block on stdout: two runs on the same
@@ -859,6 +869,17 @@ type showTaskData struct {
 	// never a second matching rule, and they report the match, never re-route.
 	RoutesDeclared  int      `json:"routes_declared"`
 	MatchedTriggers []string `json:"matched_triggers"`
+	// MatchedRouteIDs is the additive faust-audit-round2 S2 surface: every
+	// route id whose triggers match the task string, in declaration order
+	// ([] when none match and when the manifest declares no routes, so the key
+	// is always present and never null). It rides after matched_triggers and
+	// before the omitempty keys, so every pre-existing key keeps its name,
+	// type and meaning, and contract_generation keeps its documented last
+	// position. The matching rule is exactly the selector's rule
+	// (manifest.MatchTaskRoutes) — one lowercase-substring rule, never a
+	// second opinion — and it reports which routes the task touches; the
+	// winning route is still the one SelectTaskRoute picks.
+	MatchedRouteIDs []string `json:"matched_route_ids"`
 	// Hints is the additive S2 surface (faust-agent-contract-ergonomics):
 	// the winning route's declared hints actually emitted in the budgeted
 	// content, in declaration order — a hint cut by truncation does not ride,
@@ -943,12 +964,17 @@ func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.
 func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 	var route *manifest.ContextTask
 	var matched []string
+	var matchedRouteIDs []string
 	routesDeclared := 0
 	if m.Context != nil {
 		routesDeclared = len(m.Context.Tasks)
 		// One selection pass: the winner and its matched literal triggers are
 		// observed together (faust-intent-precision S2.2), never re-matched.
 		route, matched = manifest.SelectTaskRouteWithMatches(m.Context.Tasks, task)
+		// faust-audit-round2 S2: the additive matched_route_ids ride the same
+		// selection surface — every route the task touches, declaration order —
+		// observed with the selector's one matching rule, never a winner change.
+		matchedRouteIDs = manifest.MatchTaskRoutes(m.Context.Tasks, task)
 	}
 	routeID := "none"
 	sections := []string{}
@@ -1039,8 +1065,90 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 		Digest:             buildTaskDigest(m, repoRoot, routeID, sections),
 		RoutesDeclared:     routesDeclared,
 		MatchedTriggers:    nonNilStrings(matched),
+		MatchedRouteIDs:    nonNilStrings(matchedRouteIDs),
 		Hints:              nonNilStrings(hints),
 	}
+}
+
+// ── route listing (faust-audit-round2 S2) ────────────────────────────────
+//
+// show --routes is the compact discovery read: it lists the manifest's
+// declared context.tasks routes — id, sections, budget, trigger count, hint
+// count — without the full render, so an agent can choose a task phrase
+// before spending a slice. Pure read: no spawn, no network, no write;
+// deterministic (declaration order, no timestamps); exit 0 even when the
+// manifest declares no routes.
+
+// showRoutesData is the additive faust/v1 data payload of show --routes: the
+// declared routes in declaration order and their count.
+type showRoutesData struct {
+	Routes         []showRoute `json:"routes"`
+	RoutesDeclared int         `json:"routes_declared"`
+}
+
+// showRoute is one declared context.tasks route in its compact face: the id,
+// the declared sections, the effective budget (the declared value, or
+// ContextTaskBudgetDefault when the route declares none — the same effective
+// budget the task slice renders under), the trigger count and the hint count.
+type showRoute struct {
+	ID           string   `json:"id"`
+	Sections     []string `json:"sections"`
+	BudgetTokens int      `json:"budget_tokens"`
+	TriggerCount int      `json:"trigger_count"`
+	HintCount    int      `json:"hint_count"`
+}
+
+// buildRoutesList lists the declared routes in declaration order, each with
+// its effective budget; an empty manifest section yields an empty list, never
+// nil, so the JSON face serializes routes as [] and never null.
+func buildRoutesList(m *manifest.Manifest) []showRoute {
+	routes := []showRoute{}
+	if m.Context == nil {
+		return routes
+	}
+	for _, t := range m.Context.Tasks {
+		budget := manifest.ContextTaskBudgetDefault
+		if t.BudgetTokens != nil {
+			budget = *t.BudgetTokens
+		}
+		routes = append(routes, showRoute{
+			ID:           t.ID,
+			Sections:     nonNilStrings(t.Sections),
+			BudgetTokens: budget,
+			TriggerCount: len(t.Triggers),
+			HintCount:    len(t.Hints),
+		})
+	}
+	return routes
+}
+
+// runShowRoutes serves the route listing: one faust/v1 envelope with the
+// additive data.routes and data.routes_declared on --json, or the compact
+// text listing — exit 0 in both faces, even with no routes declared.
+func runShowRoutes(f flags, m *manifest.Manifest, res *validate.Result, stdout io.Writer) int {
+	routes := buildRoutesList(m)
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema:   "faust/v1",
+			Command:  "show",
+			OK:       true,
+			Data:     showRoutesData{Routes: routes, RoutesDeclared: len(routes)},
+			Warnings: nonNil(res.Warnings),
+			Error:    nil,
+			Meta:     Meta{ExitCode: 0},
+			Next:     []NextEntry{},
+		})
+		return 0
+	}
+	fmt.Fprintf(stdout, "routes: %d\n", len(routes))
+	for _, r := range routes {
+		fmt.Fprintf(stdout, "- %s: sections=%s budget_tokens=%d triggers=%d hints=%d\n",
+			r.ID, strings.Join(r.Sections, ","), r.BudgetTokens, r.TriggerCount, r.HintCount)
+	}
+	for _, wmsg := range res.Warnings {
+		fmt.Fprintf(stdout, "warning: %s\n", wmsg)
+	}
+	return 0
 }
 
 // composeRuleLines renders the S3 rule composition of a route (faust-agent-
