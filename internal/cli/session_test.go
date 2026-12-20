@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/session"
 )
 
@@ -384,8 +385,10 @@ func TestSessionWithoutFlagOutputUnchanged(t *testing.T) {
 
 // --- truncation over budget --------------------------------------------------
 
-// A route whose rendered slice exceeds its budget: over_budget and truncated
-// are true, the estimate reports the untruncated cost, the rendered content
+// A route whose rendered slice exceeds its budget and whose retained members
+// alone exceed it: over_budget and truncated are true, the estimate is the
+// measurement of the FINAL serialized slice as served (still over budget —
+// content was emptied, authorization facts retained), the rendered content
 // stays within the budget, and the text mode announces the truncation.
 func TestSessionTaskSliceTruncationOverBudget(t *testing.T) {
 	hermeticCLI(t)
@@ -431,7 +434,7 @@ boundaries:
 	}
 	est, _ := ts["tokens_estimate"].(float64)
 	if est <= 100 {
-		t.Fatalf("tokens_estimate = %v, want > 100 (the untruncated cost)", est)
+		t.Fatalf("tokens_estimate = %v, want > 100 (the final slice stays over budget: the retained members alone exceed it)", est)
 	}
 	content, _ := ts["content"].(string)
 	if got := (len([]rune(content)) + 3) / 4; got > 100 {
@@ -726,5 +729,248 @@ func TestSessionTaskSliceBudgetBoundsSerializedPayload(t *testing.T) {
 	}
 	if ts["contract_generation"] != data["contract_generation"] || ts["contract_generation"] == "" {
 		t.Fatalf("task_slice.contract_generation = %v, want the document value", ts["contract_generation"])
+	}
+}
+
+// --- old-budget migration boundary (RED, faust-advisory-final T8/S9) ---------
+
+// A manifest declaring the pre-bump budget value (500 — the fixture budget
+// before the whole-slice measurement forced the bump to 1000) still
+// converges: exit 0, the route still matches, the slice is truncated, and
+// the served slice fits the old budget instead of hanging or failing. The
+// migration boundary is the whole-slice measurement: an old-budget manifest
+// is served truncated, never an error and never a spin.
+func TestSessionTaskSliceOldBudgetConverges(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, strings.Replace(sessionTaskManifest, "budget_tokens: 1000", "budget_tokens: 500", 1))
+
+	code, stdout := runCLI(t, "session", "--task", "please build the project", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (an old-budget manifest is served truncated, never an error):\n%s", code, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	ts, ok := data["task_slice"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.task_slice missing: %v", data)
+	}
+	if ts["route"] != "build" {
+		t.Fatalf("route = %v, want build", ts["route"])
+	}
+	if ts["truncated"] != true {
+		t.Fatalf("truncated = %v, want true: the whole slice exceeds the old budget 500", ts["truncated"])
+	}
+	est, _ := ts["tokens_estimate"].(float64)
+	if est > 500 {
+		t.Fatalf("tokens_estimate = %v, want <= 500: the served slice converged within the old budget", est)
+	}
+	if ts["over_budget"] != false {
+		t.Fatalf("over_budget = %v, want false: the FINAL slice as served fits the budget", ts["over_budget"])
+	}
+	// Authorization facts survive the truncation.
+	capsSlice, _ := json.Marshal(ts["capabilities"])
+	capsDoc, _ := json.Marshal(data["capabilities"])
+	if len(capsSlice) == 0 || string(capsSlice) == "null" || string(capsSlice) != string(capsDoc) {
+		t.Fatalf("task_slice.capabilities = %s, want the document capabilities %s", capsSlice, capsDoc)
+	}
+	if ts["contract_generation"] != data["contract_generation"] || ts["contract_generation"] == "" {
+		t.Fatalf("task_slice.contract_generation = %v, want the document value", ts["contract_generation"])
+	}
+
+	// Determinism: the old-budget run is byte-identical on repeat.
+	_, stdout2 := runCLI(t, "session", "--task", "please build the project", "--json", repo)
+	if stdout != stdout2 {
+		t.Fatalf("session --task on an old-budget manifest is not deterministic:\n%q\n%q", stdout, stdout2)
+	}
+}
+
+// --- post-truncation estimate accuracy (RED, faust-advisory-final T8/S9) ----
+
+// tokens_estimate is measured on the FINAL serialized slice as served: it
+// equals the estimate of the exact bytes the JSON face carries (recomputed
+// here from the served document), it matches the payload instead of
+// understating it, and over_budget reflects the final measurement.
+func TestSessionTaskSliceEstimateIsPostTruncation(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, strings.Replace(sessionTaskManifest, "budget_tokens: 1000", "budget_tokens: 500", 1))
+
+	code, stdout := runCLI(t, "session", "--task", "please build the project", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, stdout)
+	}
+	// Decode the served document into the typed slice and recompute the
+	// measurement of the FINAL serialized form: the reported estimate must
+	// be exactly that value, so it can never understate the payload.
+	var doc struct {
+		Data struct {
+			TaskSlice *sessionTaskSlice `json:"task_slice"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	ts := doc.Data.TaskSlice
+	if ts == nil {
+		t.Fatalf("data.task_slice missing: %s", stdout)
+	}
+	if !ts.Truncated {
+		t.Fatalf("truncated = false, want true: the whole slice exceeds the budget 500")
+	}
+	final := *ts
+	final.TokensEstimate = 0
+	final.OverBudget = false
+	final.Truncated = false
+	want := measureSessionTaskSlice(final)
+	if ts.TokensEstimate != want {
+		t.Fatalf("tokens_estimate = %d, want %d: the estimate must be the measurement of the FINAL serialized slice as served", ts.TokensEstimate, want)
+	}
+	if want > ts.BudgetTokens {
+		t.Fatalf("tokens_estimate = %d, want <= %d: the served slice converged within the budget", want, ts.BudgetTokens)
+	}
+	if ts.OverBudget {
+		t.Fatalf("over_budget = true, want false: the FINAL slice as served fits the budget")
+	}
+}
+
+// --- tiny/zero budget convergence (RED, faust-advisory-final T8/S9) ---------
+
+// A tiny or zero route budget — unreachable through YAML validation (the
+// floor is ContextTaskBudgetFloor) but reachable through the Go API — must
+// terminate: the defensive iteration cap bounds the truncation loop, the
+// slice is served over budget with an accurate final estimate, content is
+// emptied, and the authorization facts stay retained.
+func TestSessionTaskSliceTinyBudgetConverges(t *testing.T) {
+	hermeticCLI(t)
+	s := &session.Session{
+		Rules: session.Rules{
+			DenyPaths:      []session.RuleEntry{{Pattern: "secret/**", Why: "never read"}},
+			DenyCommands:   []session.RuleEntry{},
+			DenyClasses:    []string{},
+			ProtectedPaths: []session.RuleEntry{},
+		},
+		Tools:              session.Tools{Allowed: []session.ToolEntry{}, Denied: []string{}},
+		Subagents:          []session.Subagent{},
+		Prompts:            []session.Prompt{},
+		Capabilities:       []session.Capability{{ID: "cap-x", Status: "not_granted"}},
+		ContractGeneration: "gen-tiny",
+	}
+
+	for _, budget := range []int{0, 1} {
+		b := budget
+		m := &manifest.Manifest{Context: &manifest.Context{Tasks: []manifest.ContextTask{{
+			ID:           "tiny",
+			Triggers:     []string{"build"},
+			Sections:     []string{"boundaries", "tools"},
+			BudgetTokens: &b,
+		}}}}
+		slice := buildSessionTaskSlice(m, s, "build")
+		if slice.Route != "tiny" {
+			t.Fatalf("budget %d: route = %q, want tiny", budget, slice.Route)
+		}
+		if !slice.Truncated || !slice.OverBudget {
+			t.Fatalf("budget %d: truncated/over_budget = %t/%t, want true/true: the retained members alone exceed a %d-token budget",
+				budget, slice.Truncated, slice.OverBudget, budget)
+		}
+		if slice.Content != "" {
+			t.Fatalf("budget %d: content = %q, want empty: the slice converged to the retained members", budget, slice.Content)
+		}
+		// The estimate is the accurate measurement of the final slice.
+		final := slice
+		final.TokensEstimate = 0
+		final.OverBudget = false
+		final.Truncated = false
+		if slice.TokensEstimate != measureSessionTaskSlice(final) {
+			t.Fatalf("budget %d: tokens_estimate = %d, want %d (the final serialized measurement)",
+				budget, slice.TokensEstimate, measureSessionTaskSlice(final))
+		}
+		// Authorization facts stay retained.
+		if len(slice.Capabilities) != 1 || slice.Capabilities[0].ID != "cap-x" || slice.ContractGeneration != "gen-tiny" {
+			t.Fatalf("budget %d: authorization facts dropped: caps=%v contract=%q", budget, slice.Capabilities, slice.ContractGeneration)
+		}
+	}
+}
+
+// --- dropped-section observability (RED, faust-advisory-final T8/S9) --------
+
+// A declared route section that maps to no session member is never a silent
+// drop: the additive task_slice.dropped_sections array observes it (in
+// declaration order), the text mode carries the marker, and a route with no
+// dropped sections serves an empty array — the key is always present.
+func TestSessionTaskSliceDroppedSectionsObservable(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+boundaries:
+  deny_paths:
+    - "secret/**"
+context:
+  tasks:
+    - id: build
+      triggers: [build]
+      sections: [boundaries, commands, environment]
+      budget_tokens: 1000
+`)
+
+	code, stdout := runCLI(t, "session", "--task", "build", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	ts, ok := data["task_slice"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.task_slice missing: %v", data)
+	}
+	// The known section still maps; the unknown ones are observed, not dropped.
+	secs, _ := ts["sections"].([]any)
+	if len(secs) != 1 || secs[0] != "boundaries" {
+		t.Fatalf("sections = %v, want [boundaries]", ts["sections"])
+	}
+	dropped, present := ts["dropped_sections"]
+	if !present {
+		t.Fatalf("task_slice.dropped_sections missing: %v — a declared section with no session member must never be a silent drop", ts)
+	}
+	arr, _ := dropped.([]any)
+	if len(arr) != 2 || arr[0] != "commands" || arr[1] != "environment" {
+		t.Fatalf("dropped_sections = %v, want [commands environment] in declaration order", dropped)
+	}
+
+	// Text mode carries the marker.
+	code, text := runCLI(t, "session", "--task", "build", repo)
+	if code != 0 {
+		t.Fatalf("text exit = %d, want 0\n%s", code, text)
+	}
+	if !strings.Contains(text, "dropped_sections: commands, environment") {
+		t.Fatalf("text mode must carry the dropped-section marker:\n%s", text)
+	}
+
+	// A route with no dropped sections serves the additive key as an empty
+	// array — always present, never null.
+	plainRepo := envelopeFixtureRepo(t, sessionTaskManifest)
+	code, stdout = runCLI(t, "session", "--task", "please build the project", "--json", plainRepo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, stdout)
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = doc["data"].(map[string]any)
+	ts, _ = data["task_slice"].(map[string]any)
+	dropped, present = ts["dropped_sections"]
+	if !present {
+		t.Fatalf("task_slice.dropped_sections missing on a no-drop route: %v", ts)
+	}
+	arr, isArr := dropped.([]any)
+	if !isArr || len(arr) != 0 {
+		t.Fatalf("dropped_sections = %v, want an empty array", dropped)
 	}
 }

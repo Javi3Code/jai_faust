@@ -280,8 +280,12 @@ type sessionTaskData struct {
 // sessionTaskSlice is the additive task_slice object: the route the task
 // matched ("none" when nothing matched), the mapped session sections, the
 // always-retained authorization facts, and the same budget measurement
-// `show --task` serves (tokens_estimate is the untruncated cost; content is
-// the rendered slice, truncated at the budget when over).
+// `show --task` serves. tokens_estimate, over_budget and truncated are
+// measured on the FINAL serialized slice as served, so the reported estimate
+// matches the JSON face and can never understate the payload; content is the
+// rendered slice, truncated at the budget when over. dropped_sections is the
+// additive observability of declared route sections that map to no session
+// member — never a silent drop.
 type sessionTaskSlice struct {
 	Task               string               `json:"task"`
 	Route              string               `json:"route"`
@@ -297,6 +301,11 @@ type sessionTaskSlice struct {
 	OverBudget         bool                 `json:"over_budget"`
 	Truncated          bool                 `json:"truncated"`
 	Content            string               `json:"content"`
+	// DroppedSections rides after every pre-existing key (additive-only
+	// JSON): the declared route sections that map to no session member, in
+	// declaration order. Always present — an empty array when nothing was
+	// dropped, never null.
+	DroppedSections []string `json:"dropped_sections"`
 }
 
 // sessionTaskSliceFor loads the nearest manifest the session was composed
@@ -367,6 +376,7 @@ func buildSessionTaskSlice(m *manifest.Manifest, s *session.Session, task string
 	}
 	routeID := "none"
 	sections := []string{}
+	dropped := []string{}
 	budget := manifest.ContextTaskBudgetDefault
 	rules := emptySessionRules()
 	tools := emptySessionTools()
@@ -379,11 +389,13 @@ func buildSessionTaskSlice(m *manifest.Manifest, s *session.Session, task string
 		}
 		// The single source of truth for the section mapping: each declared
 		// section name is looked up in sessionTaskSectionMap. A name the
-		// mapping does not know hits the explicit unknown-section default and
-		// is skipped — never advertised in `sections` without data.
+		// mapping does not know has no session member: it is never advertised
+		// in `sections` without data, and never a silent drop either — it is
+		// observed in the additive dropped_sections array and the text marker.
 		for _, sec := range route.Sections {
 			id, known := sessionTaskSectionMap[sec]
 			if !known {
+				dropped = append(dropped, sec)
 				continue
 			}
 			sections = append(sections, sec)
@@ -410,7 +422,8 @@ func buildSessionTaskSlice(m *manifest.Manifest, s *session.Session, task string
 		Capabilities:       s.Capabilities,
 		ContractGeneration: s.ContractGeneration,
 		BudgetTokens:       budget,
-		Content:            renderSessionSliceText(routeID, sections, rules, tools, subs, prompts, s.Capabilities, s.ContractGeneration),
+		Content:            renderSessionSliceText(routeID, sections, dropped, rules, tools, subs, prompts, s.Capabilities, s.ContractGeneration),
+		DroppedSections:    dropped,
 	}
 	// The route budget bounds the whole serialized task slice, not only its
 	// content string: the measurement runs against the serialized slice — the
@@ -426,28 +439,49 @@ func buildSessionTaskSlice(m *manifest.Manifest, s *session.Session, task string
 	if over {
 		truncated = true
 		working := estimate
-		for slice.Content != "" {
-			// Cut content by the excess measurement (one token per four runes)
-			// plus an eight-rune margin that absorbs the JSON escaping of the
-			// serialized form, at a line boundary. Each pass strictly shrinks
-			// content, so the loop terminates at the budget or at empty content.
+		// Cut content toward the budget reusing the one source of truth for
+		// the conversion ratio — estimateTokens measures, truncateToBudget
+		// cuts at a line boundary — plus the named margin that absorbs the
+		// JSON escaping of the serialized form; no inline ratio duplicate.
+		// Each pass strictly shrinks content, so the loop converges at the
+		// budget or at empty content; the defensive iteration cap bounds it
+		// even for a tiny or zero route budget, which then serves over budget
+		// with the accurate final estimate instead of spinning.
+		for iter := 0; slice.Content != "" && iter < sessionTruncationMaxIterations; iter++ {
 			excess := working - budget
-			keep := len([]rune(slice.Content)) - excess*4 - 8
-			if keep < 0 {
-				keep = 0
+			keepTokens := estimateTokens(slice.Content) - excess - sessionTruncationMarginTokens
+			if keepTokens < 0 {
+				keepTokens = 0
 			}
-			slice.Content = truncateToBudget(slice.Content, keep/4)
+			slice.Content = truncateToBudget(slice.Content, keepTokens)
 			working = measureSessionTaskSlice(slice)
 			if working <= budget {
 				break
 			}
 		}
 	}
-	slice.TokensEstimate = estimate
-	slice.OverBudget = over
+	// The reported measurement is the FINAL serialized slice as served: the
+	// estimate matches the JSON face and can never understate the payload.
+	finalEstimate := measureSessionTaskSlice(slice)
+	slice.TokensEstimate = finalEstimate
+	slice.OverBudget = finalEstimate > budget
 	slice.Truncated = truncated
 	return slice
 }
+
+// sessionTruncationMarginTokens is the one source of truth for the
+// truncation margin: the eight-rune buffer (two tokens at the documented
+// one-token-per-four-runes ratio) the truncation pass keeps back to absorb
+// the JSON escaping of the serialized form. The conversion ratio itself
+// lives in estimateTokens/truncateToBudget, which the truncation math above
+// reuses instead of inlining it.
+const sessionTruncationMarginTokens = 2
+
+// sessionTruncationMaxIterations is the defensive cap on the truncation
+// loop: the loop converges on its own (every pass strictly shrinks content),
+// but a tiny or zero route budget must never spin — after the cap the slice
+// is served as-is, over budget, with the accurate final estimate.
+const sessionTruncationMaxIterations = 64
 
 // measureSessionTaskSlice is the one measurement of the task slice: the
 // estimate of its whole serialized form — the exact bytes the JSON face
@@ -489,11 +523,16 @@ func emptySessionTools() session.Tools {
 // an empty section — the same rendering discipline as renderSessionText.
 // It is both the text-mode summary body and the content the budget measures
 // and truncates.
-func renderSessionSliceText(routeID string, sections []string, rules session.Rules, tools session.Tools,
+func renderSessionSliceText(routeID string, sections []string, dropped []string, rules session.Rules, tools session.Tools,
 	subs []session.Subagent, prompts []session.Prompt, caps []session.Capability, contractGeneration string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "route: %s\n", routeID)
 	fmt.Fprintf(&b, "sections: %s\n", joinOrDash(sections))
+	if len(dropped) > 0 {
+		// The text marker for declared route sections with no session member:
+		// never a silent drop.
+		fmt.Fprintf(&b, "dropped_sections: %s\n", strings.Join(dropped, ", "))
+	}
 	if len(rules.DenyPaths) > 0 {
 		patterns := make([]string, 0, len(rules.DenyPaths))
 		for _, e := range rules.DenyPaths {
