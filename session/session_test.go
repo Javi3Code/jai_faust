@@ -1,0 +1,520 @@
+package session
+
+// Tests for the decoupled integration layer (odd/tasks/faust-session-config.md
+// T2/T4): override composition across repos (nearest-wins per section, parent
+// fallback, machine grants always authoritative), prompt `when` evaluation
+// (task_match / check_failed / always), determinism and provenance.
+//
+// Every test keeps its state in t.TempDir() and points FAUST_CONFIG_DIR at a
+// fresh temp dir, so the machine config and the grants file never touch the
+// real home directory.
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+)
+
+const nearestManifest = `version: 1
+name: nearest-repo
+boundaries:
+  deny_paths:
+    - pattern: "secrets/**"
+      why: "secrets are owner-only"
+  deny_commands:
+    - "rm -rf /"
+  deny_classes:
+    - git_hooks
+  protected_paths:
+    - "generated/**"
+tools:
+  allowed:
+    - name: rg
+      why: "fast search"
+      cost: cheap
+      when: "always"
+  denied:
+    - curl
+tooling:
+  agents:
+    - name: helper
+      why: "helps with tasks"
+      when: "on demand"
+    - name: helper2
+      why: "another helper"
+    - name: helper3
+      why: "an expired one"
+prompts:
+  - id: p-always
+    triggers: ["anything"]
+    when: always
+    text: "always text"
+  - id: p-task
+    triggers: ["deploy"]
+    when: task_match
+    text: "task text"
+  - id: p-check
+    triggers: ["check"]
+    when: check_failed
+    text: "check text"
+`
+
+const parentManifest = `version: 1
+name: parent-repo
+boundaries:
+  deny_paths:
+    - "parent-secret/**"
+tools:
+  allowed:
+    - name: git
+      why: "version control"
+tooling:
+  agents:
+    - name: parent-agent
+      why: "parent helper"
+prompts:
+  - id: p-parent
+    triggers: ["parent"]
+    when: always
+    text: "parent text"
+`
+
+// minimalManifest declares only boundaries: tools, agents and prompts are
+// absent, so they must fall back to the parent.
+const minimalManifest = `version: 1
+name: minimal-repo
+boundaries:
+  deny_paths:
+    - "mine/**"
+`
+
+func writeManifest(t *testing.T, root, content string) string {
+	t.Helper()
+	path := filepath.Join(root, "jai_faust.yml")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	return path
+}
+
+// hermetic points FAUST_CONFIG_DIR at a fresh temp dir so the machine config
+// whitelist read is deterministic and never touches the real home.
+func hermetic(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("FAUST_CONFIG_DIR", dir)
+	return dir
+}
+
+// grantCapability writes a grants file holding one grant for the capability
+// with the given id in the manifest at repoRoot, and returns the grants path.
+func grantCapability(t *testing.T, repoRoot, capID, expiresAt string) string {
+	t.Helper()
+	m, issues := parseFile(t, filepath.Join(repoRoot, "jai_faust.yml"))
+	if len(issues) > 0 {
+		t.Fatalf("manifest invalid: %v", issues)
+	}
+	caps := suite.Resolve(m, repoRoot)
+	var target *suite.Capability
+	for i := range caps {
+		if caps[i].ID == capID {
+			target = &caps[i]
+			break
+		}
+	}
+	if target == nil {
+		t.Fatalf("capability %s not declared in %s", capID, repoRoot)
+	}
+	gp := filepath.Join(t.TempDir(), "grants.yml")
+	store := grant.NewStore(gp)
+	if !store.Add(target.Fingerprint, repoRoot, target.Type, target.Name, target.Doc, m.Short, expiresAt, "tester") {
+		t.Fatalf("grant add failed for %s", capID)
+	}
+	if err := store.Save(); err != nil {
+		t.Fatalf("grant save: %v", err)
+	}
+	return gp
+}
+
+func parseFile(t *testing.T, path string) (*manifest.Manifest, []manifest.Issue) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	m, issues := manifest.Parse(data)
+	return m, issues
+}
+
+// TestNearestWinsPerSection: when both repos declare every section, the
+// nearest manifest's values win and every section carries nearest provenance.
+func TestNearestWinsPerSection(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	nearestPath := writeManifest(t, nearest, nearestManifest)
+	writeManifest(t, parent, parentManifest)
+
+	s, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	if s.Rules.Source.Repo != "nearest" || s.Rules.Source.Path != nearestPath {
+		t.Errorf("rules provenance = %+v, want nearest %s", s.Rules.Source, nearestPath)
+	}
+	if len(s.Rules.DenyPaths) != 1 || s.Rules.DenyPaths[0].Pattern != "secrets/**" ||
+		s.Rules.DenyPaths[0].Why != "secrets are owner-only" {
+		t.Errorf("rules deny_paths = %+v, want nearest entry", s.Rules.DenyPaths)
+	}
+	if len(s.Rules.DenyClasses) != 1 || s.Rules.DenyClasses[0] != "git_hooks" {
+		t.Errorf("rules deny_classes = %+v, want nearest", s.Rules.DenyClasses)
+	}
+	if s.Tools.Source.Repo != "nearest" || s.Tools.Source.Path != nearestPath {
+		t.Errorf("tools provenance = %+v, want nearest %s", s.Tools.Source, nearestPath)
+	}
+	if len(s.Tools.Allowed) != 1 || s.Tools.Allowed[0].Name != "rg" {
+		t.Errorf("tools allowed = %+v, want nearest rg", s.Tools.Allowed)
+	}
+	if len(s.Tools.Denied) != 1 || s.Tools.Denied[0] != "curl" {
+		t.Errorf("tools denied = %+v, want nearest curl", s.Tools.Denied)
+	}
+	if len(s.Subagents) != 3 {
+		t.Fatalf("subagents = %d, want nearest 3", len(s.Subagents))
+	}
+	for _, sa := range s.Subagents {
+		if sa.Source.Repo != "nearest" || sa.Source.Path != nearestPath {
+			t.Errorf("subagent %s provenance = %+v, want nearest", sa.Name, sa.Source)
+		}
+	}
+	if len(s.Prompts) != 3 {
+		t.Fatalf("prompts = %d, want nearest 3", len(s.Prompts))
+	}
+	for _, p := range s.Prompts {
+		if p.Source.Repo != "nearest" || p.Source.Path != nearestPath {
+			t.Errorf("prompt %s provenance = %+v, want nearest", p.ID, p.Source)
+		}
+	}
+	if s.ParentRoot != parent {
+		t.Errorf("ParentRoot = %q, want %q", s.ParentRoot, parent)
+	}
+}
+
+// TestParentFallback: sections absent in the nearest manifest fall back to
+// the parent with parent provenance; the section the nearest does declare
+// stays nearest.
+func TestParentFallback(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	nearestPath := writeManifest(t, nearest, minimalManifest)
+	parentPath := writeManifest(t, parent, parentManifest)
+
+	s, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	// boundaries: nearest declares them, so nearest wins.
+	if s.Rules.Source.Repo != "nearest" || s.Rules.Source.Path != nearestPath {
+		t.Errorf("rules provenance = %+v, want nearest %s", s.Rules.Source, nearestPath)
+	}
+	if len(s.Rules.DenyPaths) != 1 || s.Rules.DenyPaths[0].Pattern != "mine/**" {
+		t.Errorf("rules deny_paths = %+v, want nearest mine/**", s.Rules.DenyPaths)
+	}
+	// tools: absent in nearest → parent.
+	if s.Tools.Source.Repo != "parent" || s.Tools.Source.Path != parentPath {
+		t.Errorf("tools provenance = %+v, want parent %s", s.Tools.Source, parentPath)
+	}
+	if len(s.Tools.Allowed) != 1 || s.Tools.Allowed[0].Name != "git" {
+		t.Errorf("tools allowed = %+v, want parent git", s.Tools.Allowed)
+	}
+	// subagents: absent in nearest → parent.
+	if len(s.Subagents) != 1 || s.Subagents[0].Name != "parent-agent" {
+		t.Fatalf("subagents = %+v, want parent parent-agent", s.Subagents)
+	}
+	if s.Subagents[0].Source.Repo != "parent" || s.Subagents[0].Source.Path != parentPath {
+		t.Errorf("subagent provenance = %+v, want parent %s", s.Subagents[0].Source, parentPath)
+	}
+	// prompts: absent in nearest → parent.
+	if len(s.Prompts) != 1 || s.Prompts[0].ID != "p-parent" {
+		t.Fatalf("prompts = %+v, want parent p-parent", s.Prompts)
+	}
+	if s.Prompts[0].Source.Repo != "parent" || s.Prompts[0].Source.Path != parentPath {
+		t.Errorf("prompt provenance = %+v, want parent %s", s.Prompts[0].Source, parentPath)
+	}
+}
+
+// TestNoParent: without a parent root the document resolves from the nearest
+// manifest alone; absent sections stay empty, never null.
+func TestNoParent(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	writeManifest(t, nearest, minimalManifest)
+
+	s, err := Resolve(Options{RepoRoot: nearest})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if s.ParentRoot != "" {
+		t.Errorf("ParentRoot = %q, want empty", s.ParentRoot)
+	}
+	if len(s.Tools.Allowed) != 0 || s.Tools.Allowed == nil {
+		t.Errorf("tools allowed = %+v, want empty non-nil", s.Tools.Allowed)
+	}
+	if s.Subagents == nil || len(s.Subagents) != 0 {
+		t.Errorf("subagents = %+v, want empty non-nil", s.Subagents)
+	}
+	if s.Prompts == nil || len(s.Prompts) != 0 {
+		t.Errorf("prompts = %+v, want empty non-nil", s.Prompts)
+	}
+}
+
+// TestGrantStatusFromStore: grant status is computed from the grant store and
+// never declared by a manifest: granted, not_granted and expired all come
+// from the store, including for a subagent that fell back to the parent.
+func TestGrantStatusFromStore(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	writeManifest(t, nearest, nearestManifest)
+	writeManifest(t, parent, parentManifest)
+
+	expired := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	gp := filepath.Join(t.TempDir(), "grants.yml")
+	store := grant.NewStore(gp)
+	// Grant agents/helper (nearest) and agents/parent-agent (parent, fallback
+	// case); leave helper2 ungranted and helper3 expired.
+	for _, spec := range []struct {
+		root, id, expires string
+	}{
+		{nearest, "agents/helper", ""},
+		{parent, "agents/parent-agent", ""},
+		{nearest, "agents/helper3", expired},
+	} {
+		m, issues := parseFile(t, filepath.Join(spec.root, "jai_faust.yml"))
+		if len(issues) > 0 {
+			t.Fatalf("manifest invalid: %v", issues)
+		}
+		caps := suite.Resolve(m, spec.root)
+		var target *suite.Capability
+		for i := range caps {
+			if caps[i].ID == spec.id {
+				target = &caps[i]
+				break
+			}
+		}
+		if target == nil {
+			t.Fatalf("capability %s not declared in %s", spec.id, spec.root)
+		}
+		store.Add(target.Fingerprint, spec.root, target.Type, target.Name, target.Doc, m.Short, spec.expires, "tester")
+	}
+	if err := store.Save(); err != nil {
+		t.Fatalf("grant save: %v", err)
+	}
+
+	s, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent, GrantsPath: gp})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	byName := map[string]Subagent{}
+	for _, sa := range s.Subagents {
+		byName[sa.Name] = sa
+	}
+	if byName["helper"].GrantStatus != "granted" {
+		t.Errorf("helper status = %q, want granted", byName["helper"].GrantStatus)
+	}
+	if byName["helper2"].GrantStatus != "not_granted" {
+		t.Errorf("helper2 status = %q, want not_granted", byName["helper2"].GrantStatus)
+	}
+	if byName["helper3"].GrantStatus != "expired" {
+		t.Errorf("helper3 status = %q, want expired", byName["helper3"].GrantStatus)
+	}
+	if byName["helper3"].ExpiresAt == "" {
+		t.Errorf("helper3 expires_at empty, want the stored expiry")
+	}
+	// The capabilities array carries the same store-computed statuses.
+	capStatus := map[string]string{}
+	for _, c := range s.Capabilities {
+		capStatus[c.ID] = c.Status
+	}
+	if capStatus["agents/helper"] != "granted" || capStatus["agents/helper2"] != "not_granted" ||
+		capStatus["agents/helper3"] != "expired" {
+		t.Errorf("capability statuses = %+v, want granted/not_granted/expired", capStatus)
+	}
+	if capStatus["agents/parent-agent"] != "granted" {
+		t.Errorf("parent-agent capability status = %q, want granted", capStatus["agents/parent-agent"])
+	}
+}
+
+// TestFallbackSubagentGrantStatus: a subagent that fell back to the parent
+// carries the grant status computed from the PARENT capability fingerprint —
+// the store is the authority for whichever repo declared the section.
+func TestFallbackSubagentGrantStatus(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	writeManifest(t, nearest, minimalManifest) // no agents → fallback
+	writeManifest(t, parent, parentManifest)
+
+	gp := grantCapability(t, parent, "agents/parent-agent", "")
+	s, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent, GrantsPath: gp})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(s.Subagents) != 1 {
+		t.Fatalf("subagents = %+v, want one parent agent", s.Subagents)
+	}
+	if s.Subagents[0].GrantStatus != "granted" {
+		t.Errorf("fallback subagent status = %q, want granted", s.Subagents[0].GrantStatus)
+	}
+}
+
+// TestSelectPrompts covers all three `when` values with the launch selection
+// semantics: always always selects; task_match selects only on a
+// lowercase-substring trigger match with a non-empty task; check_failed
+// selects only on the check-failed signal.
+func TestSelectPrompts(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, nearestManifest)
+	s, err := Resolve(Options{RepoRoot: root})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	ids := func(ps []Prompt) string {
+		out := make([]string, 0, len(ps))
+		for _, p := range ps {
+			out = append(out, p.ID)
+		}
+		return strings.Join(out, ",")
+	}
+
+	if got := ids(s.SelectPrompts("", false)); got != "p-always" {
+		t.Errorf("no task, no check failure: got [%s], want [p-always]", got)
+	}
+	if got := ids(s.SelectPrompts("deploy the service", false)); got != "p-always,p-task" {
+		t.Errorf("task match: got [%s], want [p-always,p-task]", got)
+	}
+	if got := ids(s.SelectPrompts("DEPLOY now", false)); got != "p-always,p-task" {
+		t.Errorf("task match case-insensitive: got [%s], want [p-always,p-task]", got)
+	}
+	if got := ids(s.SelectPrompts("unrelated task", false)); got != "p-always" {
+		t.Errorf("no trigger match: got [%s], want [p-always]", got)
+	}
+	if got := ids(s.SelectPrompts("", true)); got != "p-always,p-check" {
+		t.Errorf("check failed: got [%s], want [p-always,p-check]", got)
+	}
+	if got := ids(s.SelectPrompts("deploy", true)); got != "p-always,p-task,p-check" {
+		t.Errorf("task + check failed: got [%s], want [p-always,p-task,p-check]", got)
+	}
+	// Declaration order is preserved and the result never aliases the input.
+	sel := s.SelectPrompts("deploy", true)
+	if len(sel) != 3 {
+		t.Fatalf("selection = %+v, want three prompts", sel)
+	}
+	sel[0].Text = "mutated"
+	if s.Prompts[0].Text != "always text" {
+		t.Errorf("selection aliases the session prompts: %q", s.Prompts[0].Text)
+	}
+}
+
+// TestDeterminism: Resolve and SelectPrompts are pure functions of their
+// inputs — repeated calls emit byte-identical JSON.
+func TestDeterminism(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	writeManifest(t, nearest, nearestManifest)
+	writeManifest(t, parent, parentManifest)
+
+	a, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent})
+	if err != nil {
+		t.Fatalf("Resolve a: %v", err)
+	}
+	b, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent})
+	if err != nil {
+		t.Fatalf("Resolve b: %v", err)
+	}
+	ja, err := json.Marshal(a)
+	if err != nil {
+		t.Fatalf("marshal a: %v", err)
+	}
+	jb, err := json.Marshal(b)
+	if err != nil {
+		t.Fatalf("marshal b: %v", err)
+	}
+	if string(ja) != string(jb) {
+		t.Errorf("Resolve is not deterministic:\n%s\n---\n%s", ja, jb)
+	}
+	sa := a.SelectPrompts("deploy", true)
+	sb := b.SelectPrompts("deploy", true)
+	jsa, _ := json.Marshal(sa)
+	jsb, _ := json.Marshal(sb)
+	if string(jsa) != string(jsb) {
+		t.Errorf("SelectPrompts is not deterministic:\n%s\n---\n%s", jsa, jsb)
+	}
+}
+
+// TestResolveErrors: a missing or invalid manifest at either root is a named
+// error; an empty RepoRoot is refused.
+func TestResolveErrors(t *testing.T) {
+	hermetic(t)
+	empty := t.TempDir()
+	if _, err := Resolve(Options{}); err == nil {
+		t.Error("empty RepoRoot: want error, got nil")
+	}
+	if _, err := Resolve(Options{RepoRoot: empty}); err == nil {
+		t.Error("missing manifest: want error, got nil")
+	}
+	bad := t.TempDir()
+	writeManifest(t, bad, "version: 1\nname: x\nbogus_field: true\n")
+	if _, err := Resolve(Options{RepoRoot: bad}); err == nil {
+		t.Error("invalid manifest: want error, got nil")
+	}
+	good := t.TempDir()
+	writeManifest(t, good, minimalManifest)
+	badParent := t.TempDir()
+	writeManifest(t, badParent, "version: 2\nname: x\n")
+	if _, err := Resolve(Options{RepoRoot: good, ParentRoot: badParent}); err == nil {
+		t.Error("invalid parent manifest: want error, got nil")
+	}
+}
+
+// TestCapabilitiesProvenance: capabilities carry the repo that declared them;
+// the nearest repo's capabilities come first, parent-only ones follow.
+func TestCapabilitiesProvenance(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	writeManifest(t, nearest, minimalManifest) // no agents
+	writeManifest(t, parent, parentManifest)
+
+	s, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	seen := map[string]string{}
+	for _, c := range s.Capabilities {
+		seen[c.ID] = c.Source.Repo
+	}
+	if seen["agents/parent-agent"] != "parent" {
+		t.Errorf("agents/parent-agent source = %q, want parent", seen["agents/parent-agent"])
+	}
+	for _, c := range s.Capabilities {
+		if c.Source.Repo != "nearest" && c.Source.Repo != "parent" {
+			t.Errorf("capability %s source repo = %q, want nearest|parent", c.ID, c.Source.Repo)
+		}
+		if c.Status != "not_granted" && c.Status != "granted" && c.Status != "expired" {
+			t.Errorf("capability %s status = %q, outside the vocabulary", c.ID, c.Status)
+		}
+	}
+}
