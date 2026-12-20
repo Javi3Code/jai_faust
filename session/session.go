@@ -28,6 +28,15 @@
 // never selects it at launch (launch.go), the layer exposes it so a harness
 // can drive the loop (T3). The loop itself lives in the harness or here,
 // never in the core (invariant 8).
+//
+// Ergonomic integration helpers (faust-audit-v112 S3) sit on top of the same
+// read-only machinery so a harness can integrate jai_faust without learning
+// the internals: ResolveRepo (the one-call Resolve), Session.GetCapabilities
+// and Session.GetGrantStatus (copies/reads of the resolved document, never a
+// re-read of manifests or grants) and SelectTask (the nearest manifest's
+// context.tasks routes mapped to the resolved sections with the same
+// lowercase-substring rule). They are strictly additive: Resolve and every
+// existing JSON/CLI behavior stay byte-identical.
 package session
 
 import (
@@ -187,18 +196,26 @@ func loadManifest(root, role string) (*loadedManifest, error) {
 // every grant status is computed from the grant store (never declared by a
 // manifest). It is read-only and deterministic.
 func Resolve(opts Options) (*Session, error) {
+	s, _, err := resolveSession(opts)
+	return s, err
+}
+
+// resolveSession is Resolve plus the loaded nearest manifest, so SelectTask
+// can read context.tasks without a second read of the same file. Resolve's
+// behavior and its JSON output are unchanged.
+func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 	if opts.RepoRoot == "" {
-		return nil, errors.New("session: RepoRoot is required")
+		return nil, nil, errors.New("session: RepoRoot is required")
 	}
 	nearest, err := loadManifest(opts.RepoRoot, "nearest")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var parent *loadedManifest
 	if opts.ParentRoot != "" {
 		parent, err = loadManifest(opts.ParentRoot, "parent")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
@@ -211,7 +228,7 @@ func Resolve(opts Options) (*Session, error) {
 		// A grants file the machine cannot trust refuses fail-closed, through
 		// the same load path every core grant reader uses. A missing file is
 		// not an error: every capability is then not_granted.
-		return nil, fmt.Errorf("session: grants: %w", err)
+		return nil, nil, fmt.Errorf("session: grants: %w", err)
 	}
 
 	// Capabilities per repo, with the store-computed status: the one mapping
@@ -236,7 +253,116 @@ func Resolve(opts Options) (*Session, error) {
 		Capabilities:       composeCapabilities(nearest, nearestCaps, nearest.root, parent, parentByID, store),
 		ContractGeneration: schema.ContractGeneration(),
 	}
-	return s, nil
+	return s, nearest, nil
+}
+
+// ResolveRepo is the one-call integration entry point (faust-audit-v112 S3):
+// it resolves the session at repoRoot with the default grants path
+// (grant.GrantsPath(): $FAUST_GRANTS or the machine config dir) and no parent
+// manifest. It is exactly Resolve(Options{RepoRoot: repoRoot}) — same
+// document, same bytes — for callers that do not need the full Options.
+func ResolveRepo(repoRoot string) (*Session, error) {
+	return Resolve(Options{RepoRoot: repoRoot})
+}
+
+// GetCapabilities returns a copy of the resolved capabilities (faust-audit-
+// v112 S3): the store-computed statuses of the resolved document, never a
+// re-read of the grant store or the manifests. Mutating the result never
+// reaches the session document; an empty result is non-nil.
+func (s *Session) GetCapabilities() []Capability {
+	out := make([]Capability, len(s.Capabilities))
+	copy(out, s.Capabilities)
+	return out
+}
+
+// GetGrantStatus returns the store-computed grant status (granted |
+// not_granted | expired) of the capability with the given id, read from the
+// resolved document — never a re-read of the grant store — and "not_granted"
+// when the session declares no such capability (faust-audit-v112 S3).
+func (s *Session) GetGrantStatus(id string) string {
+	for _, c := range s.Capabilities {
+		if c.ID == id {
+			return c.Status
+		}
+	}
+	return "not_granted"
+}
+
+// TaskView is the result of SelectTask (faust-audit-v112 S3): the matched
+// route of the nearest manifest's context.tasks and the resolved session
+// sections that route names. The sections a route maps onto are the ones the
+// session resolves: "boundaries" → Rules, "tools" → Tools, "tooling" →
+// Subagents; the remaining declared section names (commands, commands.<key>,
+// services, context, environment) are contract sections the session does not
+// resolve and appear in Sections only.
+//
+// On the no-route fallback — no trigger matched, the task is empty, or the
+// manifest declares no context.tasks — Matched is false, RouteID and Sections
+// are empty, and Rules/Tools/Subagents carry the FULL resolved session: the
+// documented default the core's route selector falls back to.
+type TaskView struct {
+	// RouteID is the id of the matched context.tasks route; empty on the
+	// no-route fallback.
+	RouteID string `json:"route_id"`
+	// Matched reports whether a route matched the task string.
+	Matched bool `json:"matched"`
+	// Sections are the matched route's declared section names, in declaration
+	// order; empty (never nil) on the fallback.
+	Sections []string `json:"sections"`
+	// Rules is the resolved boundaries section when the route declares
+	// "boundaries" (or on the fallback); nil otherwise.
+	Rules *Rules `json:"rules"`
+	// Tools is the resolved tools section when the route declares "tools"
+	// (or on the fallback); nil otherwise.
+	Tools *Tools `json:"tools"`
+	// Subagents is the resolved tooling.agents section when the route declares
+	// "tooling" (or on the fallback); nil otherwise.
+	Subagents []Subagent `json:"subagents"`
+}
+
+// SelectTask resolves the session at opts and maps the task string to the
+// nearest manifest's context.tasks routes (faust-audit-v112 S3). Matching is
+// the SAME lowercase-substring rule the package and the core use — the
+// manifest package's SelectTaskRoute: most trigger hits wins, ties by
+// declaration order, both sides lowercased at match time. The view exposes
+// the matched route id, its section names and the resolved session sections
+// those names carry; when nothing matches, the full resolved session is the
+// fallback (see TaskView). Read-only and deterministic.
+func SelectTask(opts Options, task string) (*TaskView, error) {
+	s, nearest, err := resolveSession(opts)
+	if err != nil {
+		return nil, err
+	}
+	var tasks []manifest.ContextTask
+	if nearest.m.Context != nil {
+		tasks = nearest.m.Context.Tasks
+	}
+	route := manifest.SelectTaskRoute(tasks, task)
+	if route == nil {
+		// No-route fallback: the full resolved session, deterministically.
+		return &TaskView{
+			Sections:  []string{},
+			Rules:     &s.Rules,
+			Tools:     &s.Tools,
+			Subagents: append([]Subagent{}, s.Subagents...),
+		}, nil
+	}
+	tv := &TaskView{
+		RouteID:  route.ID,
+		Matched:  true,
+		Sections: append([]string{}, route.Sections...),
+	}
+	for _, name := range route.Sections {
+		switch name {
+		case "boundaries":
+			tv.Rules = &s.Rules
+		case "tools":
+			tv.Tools = &s.Tools
+		case "tooling":
+			tv.Subagents = append([]Subagent{}, s.Subagents...)
+		}
+	}
+	return tv, nil
 }
 
 // capabilityStates maps each capability id to its store-computed status and

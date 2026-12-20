@@ -714,6 +714,316 @@ func TestResolveErrors(t *testing.T) {
 	}
 }
 
+// taskRoutedManifest declares context.tasks routes (faust-audit-v112 S3):
+// the build route names boundaries, tools and tooling; the release route
+// names only boundaries.
+const taskRoutedManifest = `version: 1
+name: task-routed-repo
+boundaries:
+  deny_paths:
+    - "secrets/**"
+tools:
+  allowed:
+    - name: rg
+      why: "fast search"
+      cost: cheap
+      when: "always"
+tooling:
+  agents:
+    - name: helper
+      why: "helps with tasks"
+context:
+  tasks:
+    - id: build
+      triggers: [build, compile]
+      sections: [boundaries, tools, tooling]
+    - id: release
+      triggers: [release, ship]
+      sections: [boundaries]
+`
+
+// TestResolveRepoDefaultGrants: ResolveRepo is the one-call integration form
+// of Resolve — default grants path, no parent — and emits the byte-identical
+// document; a missing manifest and an empty root are refused the same way.
+func TestResolveRepoDefaultGrants(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, nearestManifest)
+
+	s, err := ResolveRepo(root)
+	if err != nil {
+		t.Fatalf("ResolveRepo: %v", err)
+	}
+	if s.RepoRoot != root || s.ParentRoot != "" {
+		t.Errorf("ResolveRepo roots = (%q, %q), want (%q, \"\")", s.RepoRoot, s.ParentRoot, root)
+	}
+	r, err := Resolve(Options{RepoRoot: root})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	js, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("marshal ResolveRepo: %v", err)
+	}
+	jr, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("marshal Resolve: %v", err)
+	}
+	if string(js) != string(jr) {
+		t.Errorf("ResolveRepo JSON differs from Resolve:\n%s\n---\n%s", js, jr)
+	}
+
+	if _, err := ResolveRepo(""); err == nil {
+		t.Error("ResolveRepo empty root: want error, got nil")
+	}
+	missing := t.TempDir()
+	if _, err := ResolveRepo(missing); err == nil {
+		t.Error("ResolveRepo missing manifest: want error, got nil")
+	}
+}
+
+// TestGetCapabilitiesCopy: GetCapabilities returns a copy — mutating the
+// returned slice never reaches the session document — and an empty result is
+// non-nil.
+func TestGetCapabilitiesCopy(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, nearestManifest)
+	s, err := Resolve(Options{RepoRoot: root})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	got := s.GetCapabilities()
+	if len(got) != len(s.Capabilities) {
+		t.Fatalf("GetCapabilities len = %d, want %d", len(got), len(s.Capabilities))
+	}
+	if len(got) == 0 {
+		t.Fatal("nearestManifest declares capabilities, got none")
+	}
+	before := s.Capabilities[0].Status
+	got[0].Status = "mutated"
+	got[0].ID = "mutated"
+	if s.Capabilities[0].Status != before || s.Capabilities[0].ID == "mutated" {
+		t.Error("GetCapabilities aliases the session document")
+	}
+
+	// A session without capabilities still yields an empty non-nil slice.
+	empty := t.TempDir()
+	writeManifest(t, empty, minimalManifest)
+	es, err := Resolve(Options{RepoRoot: empty})
+	if err != nil {
+		t.Fatalf("Resolve empty: %v", err)
+	}
+	if ec := es.GetCapabilities(); ec == nil {
+		t.Error("GetCapabilities on a capability-less session = nil, want empty non-nil")
+	}
+}
+
+// TestGetGrantStatus: GetGrantStatus reads the store-computed status from the
+// resolved document — granted for a granted capability, not_granted for an
+// ungranted or unknown id — and never re-reads the grant store afterwards.
+func TestGetGrantStatus(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, nearestManifest)
+	gp := grantCapability(t, root, "agents/helper", "")
+
+	s, err := Resolve(Options{RepoRoot: root, GrantsPath: gp})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if got := s.GetGrantStatus("agents/helper"); got != "granted" {
+		t.Errorf("GetGrantStatus(agents/helper) = %q, want granted", got)
+	}
+	if got := s.GetGrantStatus("agents/helper2"); got != "not_granted" {
+		t.Errorf("GetGrantStatus(agents/helper2) = %q, want not_granted", got)
+	}
+	if got := s.GetGrantStatus("no/such/capability"); got != "not_granted" {
+		t.Errorf("GetGrantStatus(unknown) = %q, want not_granted", got)
+	}
+
+	// The status comes from the resolved document: wiping the grants file
+	// afterwards never changes an already-resolved answer.
+	if err := os.WriteFile(gp, []byte(""), 0o644); err != nil {
+		t.Fatalf("wipe grants: %v", err)
+	}
+	if got := s.GetGrantStatus("agents/helper"); got != "granted" {
+		t.Errorf("GetGrantStatus after store wipe = %q, want granted (resolved document is the source)", got)
+	}
+}
+
+// TestSelectTaskMatchedRoute: SelectTask maps the task string to the nearest
+// manifest's context.tasks route with the same lowercase-substring rule,
+// exposing the route id, its section names and the resolved session sections
+// those names carry.
+func TestSelectTaskMatchedRoute(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, taskRoutedManifest)
+
+	tv, err := SelectTask(Options{RepoRoot: root}, "build the project")
+	if err != nil {
+		t.Fatalf("SelectTask: %v", err)
+	}
+	if !tv.Matched || tv.RouteID != "build" {
+		t.Fatalf("SelectTask(build) = matched %v route %q, want build", tv.Matched, tv.RouteID)
+	}
+	if strings.Join(tv.Sections, ",") != "boundaries,tools,tooling" {
+		t.Errorf("sections = %+v, want [boundaries tools tooling] in declaration order", tv.Sections)
+	}
+	if tv.Rules == nil || len(tv.Rules.DenyPaths) != 1 || tv.Rules.DenyPaths[0].Pattern != "secrets/**" {
+		t.Errorf("rules = %+v, want the resolved boundaries section", tv.Rules)
+	}
+	if tv.Tools == nil || len(tv.Tools.Allowed) != 1 || tv.Tools.Allowed[0].Name != "rg" {
+		t.Errorf("tools = %+v, want the resolved tools section", tv.Tools)
+	}
+	if len(tv.Subagents) != 1 || tv.Subagents[0].Name != "helper" {
+		t.Errorf("subagents = %+v, want the resolved tooling section", tv.Subagents)
+	}
+
+	// The matching rule is the lowercase substring, case-insensitive.
+	tv, err = SelectTask(Options{RepoRoot: root}, "REBUILDING")
+	if err != nil {
+		t.Fatalf("SelectTask(REBUILDING): %v", err)
+	}
+	if !tv.Matched || tv.RouteID != "build" {
+		t.Errorf("SelectTask(REBUILDING) = matched %v route %q, want build", tv.Matched, tv.RouteID)
+	}
+
+	// A route naming only boundaries carries only the rules section.
+	tv, err = SelectTask(Options{RepoRoot: root}, "ship it")
+	if err != nil {
+		t.Fatalf("SelectTask(ship): %v", err)
+	}
+	if !tv.Matched || tv.RouteID != "release" {
+		t.Fatalf("SelectTask(ship) = matched %v route %q, want release", tv.Matched, tv.RouteID)
+	}
+	if strings.Join(tv.Sections, ",") != "boundaries" {
+		t.Errorf("sections = %+v, want [boundaries]", tv.Sections)
+	}
+	if tv.Rules == nil {
+		t.Error("rules = nil, want the resolved boundaries section")
+	}
+	if tv.Tools != nil {
+		t.Errorf("tools = %+v, want nil: the route does not declare tools", tv.Tools)
+	}
+	if tv.Subagents != nil {
+		t.Errorf("subagents = %+v, want nil: the route does not declare tooling", tv.Subagents)
+	}
+}
+
+// TestSelectTaskNoRouteFallback: an unmatched task, an empty task and a
+// manifest without context.tasks all fall back to the full resolved session
+// with Matched false and an empty (never nil) section list.
+func TestSelectTaskNoRouteFallback(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, taskRoutedManifest)
+
+	for _, task := range []string{"water the plants", ""} {
+		tv, err := SelectTask(Options{RepoRoot: root}, task)
+		if err != nil {
+			t.Fatalf("SelectTask(%q): %v", task, err)
+		}
+		if tv.Matched || tv.RouteID != "" {
+			t.Errorf("SelectTask(%q) = matched %v route %q, want the no-route fallback", task, tv.Matched, tv.RouteID)
+		}
+		if tv.Sections == nil || len(tv.Sections) != 0 {
+			t.Errorf("SelectTask(%q) sections = %+v, want empty non-nil", task, tv.Sections)
+		}
+		if tv.Rules == nil || tv.Tools == nil || len(tv.Subagents) != 1 {
+			t.Errorf("SelectTask(%q) fallback = rules %v tools %v subagents %+v, want the full resolved session",
+				task, tv.Rules != nil, tv.Tools != nil, tv.Subagents)
+		}
+	}
+
+	// A manifest without context.tasks always falls back.
+	plain := t.TempDir()
+	writeManifest(t, plain, minimalManifest)
+	tv, err := SelectTask(Options{RepoRoot: plain}, "build")
+	if err != nil {
+		t.Fatalf("SelectTask(no tasks): %v", err)
+	}
+	if tv.Matched || tv.RouteID != "" {
+		t.Errorf("SelectTask without context.tasks = matched %v route %q, want the fallback", tv.Matched, tv.RouteID)
+	}
+
+	// Resolve errors propagate.
+	missing := t.TempDir()
+	if _, err := SelectTask(Options{RepoRoot: missing}, "build"); err == nil {
+		t.Error("SelectTask missing manifest: want error, got nil")
+	}
+}
+
+// TestSelectTaskDeterminism: SelectTask is a pure function of its inputs —
+// repeated calls emit byte-identical JSON.
+func TestSelectTaskDeterminism(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, taskRoutedManifest)
+
+	a, err := SelectTask(Options{RepoRoot: root}, "build and compile")
+	if err != nil {
+		t.Fatalf("SelectTask a: %v", err)
+	}
+	b, err := SelectTask(Options{RepoRoot: root}, "build and compile")
+	if err != nil {
+		t.Fatalf("SelectTask b: %v", err)
+	}
+	ja, err := json.Marshal(a)
+	if err != nil {
+		t.Fatalf("marshal a: %v", err)
+	}
+	jb, err := json.Marshal(b)
+	if err != nil {
+		t.Fatalf("marshal b: %v", err)
+	}
+	if string(ja) != string(jb) {
+		t.Errorf("SelectTask is not deterministic:\n%s\n---\n%s", ja, jb)
+	}
+}
+
+// TestResolveJSONStaysByteIdentical (faust-audit-v112 S3): the helpers are
+// additive — the Session JSON keeps exactly its documented key set (no new
+// fields), and ResolveRepo emits the same bytes as Resolve.
+func TestResolveJSONStaysByteIdentical(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, nearestManifest)
+
+	s, err := Resolve(Options{RepoRoot: root})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	want := map[string]bool{
+		"repo_root": true, "rules": true, "tools": true, "subagents": true,
+		"prompts": true, "capabilities": true, "contract_generation": true,
+	}
+	for k := range fields {
+		if !want[k] {
+			t.Errorf("Session JSON grew an undocumented field %q", k)
+		}
+		delete(want, k)
+	}
+	for k := range want {
+		t.Errorf("Session JSON lost field %q", k)
+	}
+
+	// parent_root stays omitempty: absent without a parent, present with one.
+	if _, ok := fields["parent_root"]; ok {
+		t.Error("parent_root present without a parent: omitempty lost")
+	}
+}
+
 // TestCapabilitiesProvenance: capabilities carry the repo that declared them;
 // the nearest repo's capabilities come first, parent-only ones follow.
 func TestCapabilitiesProvenance(t *testing.T) {
