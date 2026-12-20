@@ -135,7 +135,7 @@ These are enforced by tests, not by documentation:
   substitution, heredoc, `$VAR` in path position, `eval`, `sudo`, `xargs`,
   `find -exec`, nested carriers — anything the gate cannot judge lexically is
   DENIED with a named `unjudgeable_*` rule, never allowed, never prompted.
-- **A red-team corpus of 65 adversarial cases** (`testdata/guard-redteam.json`)
+- **A red-team corpus of 77 adversarial cases** (`testdata/guard-redteam.json`)
   is enforced by `go test ./...`. Loosening a guard rule turns the build red;
   the corpus has already caught two real tier bypasses.
 
@@ -387,15 +387,36 @@ go test ./... -count=1
 
 `.github/workflows/release.yml` is the delivery path, and it only ever fires
 on a human decision: a tag push matching `v*` triggers static
-(`CGO_ENABLED=0`) binaries for linux/darwin × amd64/arm64, a `SHA256SUMS`
-file, and a GitHub Release carrying those artifacts. The workflow never
-creates or pushes a tag — pushing `v*` stays a human decision — and it adds
-no dependency to the tree.
+(`CGO_ENABLED=0`) binaries for linux/darwin × amd64/arm64, an SPDX JSON SBOM
+(`sbom.spdx.json`), a `SHA256SUMS` file covering the binaries and the SBOM,
+a keyless cosign signature bundle over `SHA256SUMS`, a SLSA build-provenance
+attestation over the release subjects, and a GitHub Release carrying all of
+those artifacts. The workflow never creates or pushes a tag — tag creation
+and pushing `v*` stay a human decision — and it adds no dependency to the
+tree.
 
-`SHA256SUMS` proves transfer integrity only, not authenticity or provenance:
-the release is not signed and carries no attestation. A rerun of the publish
-step uses `--clobber`, which replaces assets already uploaded for the same
-tag rather than failing or appending.
+`SHA256SUMS` proves transfer integrity only, not authenticity or provenance.
+Authenticity and provenance come from the supply-chain artifacts that ship
+with every release: the cosign signature bundle binds `SHA256SUMS` to this
+repository's release workflow (keyless signing via GitHub OIDC — no secret to
+store or rotate), and the build-provenance attestation records which workflow
+run built each artifact. Verify both after downloading:
+
+```console
+# authenticity: the signature bundle must verify against this repo's
+# release workflow identity (keyless certificate; no key to manage):
+$ cosign verify-blob \
+    --bundle SHA256SUMS.bundle \
+    --certificate-identity-regexp 'https://github.com/Javi3Code/jai_faust/.github/workflows/release.yml@.*' \
+    --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+    SHA256SUMS
+
+# provenance: the attestation must name this repository and this workflow:
+$ gh attestation verify jai_faust_v1.2.3_linux_amd64 --repo Javi3Code/jai_faust
+```
+
+A rerun of the publish step uses `--clobber`, which replaces assets already
+uploaded for the same tag rather than failing or appending.
 
 ### Install from a release
 
@@ -409,10 +430,12 @@ The script detects your OS (Darwin/Linux) and arch (amd64/arm64), downloads
 the matching release asset and `SHA256SUMS`, verifies the sha256 before
 installing, and writes exactly one file into the install directory (an
 existing install is overwritten — that is the intended upgrade path). The
-checksum proves transfer integrity only, not authenticity or provenance: the
-release is not signed. The script fails loudly on an unsupported platform, a
-missing asset, or a checksum mismatch, and it writes no telemetry and no
-extra files. Options, both via environment:
+script verifies checksums only — transfer integrity, not authenticity or
+provenance; the release additionally ships a signature bundle and a
+provenance attestation, verified with the commands in [Releases](#releases).
+The script fails loudly on an unsupported platform, a missing asset, or a
+checksum mismatch, and it writes no telemetry and no extra files. Options,
+both via environment:
 
 - `JAI_FAUST_VERSION` — install a specific release (`v1.2.3` or `1.2.3`);
   when unset, the latest release tag is resolved from the GitHub API.
@@ -437,7 +460,10 @@ Recorded as pending human decisions, never as claims:
 
 - An external security audit (command parser/evaluator, route resolution,
   fingerprints, grant persistence, process management, MCP, hooks, race
-  conditions).
+  conditions). Preparation kit: see the Audit readiness section of
+  [SECURITY.md](SECURITY.md) — scope, the PDP/PEP trust boundary, the eight
+  components the audit must cover, the evidence commands and the questions an
+  auditor must answer; preparation, not an audit or a certification.
 - An optional real isolation/sandbox layer, should one ever be pursued: it
   would require a SPEC revision, and guard would remain the PDP either way —
   no isolation exists today.

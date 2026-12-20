@@ -7,6 +7,10 @@ on:
 
 permissions:
   contents: write
+  # id-token: keyless cosign signing (GitHub OIDC, no secret).
+  # attestations: write for the SLSA build-provenance attestation.
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -51,15 +55,25 @@ jobs:
             done
           done
 
-      # SHA256SUMS proves transfer integrity only, not authenticity or
-      # provenance: the release is not signed and carries no attestation.
+      # SPDX JSON SBOM over the built binaries (dist/). Runs before the
+      # checksum step so SHA256SUMS covers the SBOM as well.
+      - name: Generate SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: dist
+          format: spdx-json
+          output-file: dist/sbom.spdx.json
+
+      # SHA256SUMS covers the built binaries and the SBOM. It proves transfer
+      # integrity only; authenticity and provenance come from the cosign
+      # signature bundle and the build-provenance attestation added below.
       # The publish step's --clobber replaces assets already uploaded for the
       # same tag on a rerun.
       - name: Checksums
         run: |
           set -eu
           cd dist
-          sha256sum jai_faust_* > SHA256SUMS
+          sha256sum jai_faust_* sbom.spdx.json > SHA256SUMS
           cat SHA256SUMS
 
       # Render the Homebrew formula from the template with the tag version
@@ -105,6 +119,30 @@ jobs:
             exit 1
           fi
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@fb28c2b6339dcd94da6e4cbcbc5e888961f6f8c3 # v3.9.0
+
+      # Keyless signing with GitHub OIDC (id-token: write): the bundle binds
+      # SHA256SUMS to this repository's release workflow identity. No secret
+      # is stored or rotated.
+      - name: Sign SHA256SUMS
+        run: |
+          set -eu
+          cosign sign-blob --yes \
+            --bundle dist/SHA256SUMS.bundle \
+            dist/SHA256SUMS
+
+      # SLSA build provenance over the release subjects: the binaries, the
+      # SBOM, SHA256SUMS and the rendered formula.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018 # v1
+        with:
+          subject-path: |
+            dist/jai_faust_*
+            dist/sbom.spdx.json
+            dist/SHA256SUMS
+            dist/jai_faust.rb
+
       - name: Publish release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -114,7 +152,8 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "$TAG" --generate-notes
           fi
-          # dist/jai_faust_* does not match jai_faust.rb (dot, not underscore),
-          # so the formula is listed explicitly; --clobber keeps reruns
-          # idempotent.
-          gh release upload "$TAG" dist/jai_faust_* dist/jai_faust.rb dist/SHA256SUMS --clobber
+          # The explicit list is required: dist/jai_faust_* matches only the
+          # binaries (dot, not underscore, excludes jai_faust.rb), so the
+          # formula, SHA256SUMS, the SBOM and the signature bundle are each
+          # listed explicitly; --clobber keeps reruns idempotent.
+          gh release upload "$TAG" dist/jai_faust_* dist/jai_faust.rb dist/SHA256SUMS dist/sbom.spdx.json dist/SHA256SUMS.bundle --clobber
