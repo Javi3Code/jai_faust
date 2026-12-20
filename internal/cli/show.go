@@ -864,9 +864,9 @@ type showTaskData struct {
 	// ([] on route: none). They ride before contract_generation, so every
 	// pre-existing key — including contract_generation's documented last
 	// position — keeps its position, name, type and meaning (additive-only
-	// JSON). The triggers are observed inside the existing selection pass
-	// (manifest.SelectTaskRouteWithMatches) — one matching rule, one winner —
-	// never a second matching rule, and they report the match, never re-route.
+	// JSON). The triggers are observed inside the one selection pass
+	// (manifest.SelectTaskRoutes) — one matching rule, one winner — never a
+	// second matching rule, and they report the match, never re-route.
 	RoutesDeclared  int      `json:"routes_declared"`
 	MatchedTriggers []string `json:"matched_triggers"`
 	// MatchedRouteIDs is the additive faust-audit-round2 S2 surface: every
@@ -875,10 +875,11 @@ type showTaskData struct {
 	// is always present and never null). It rides after matched_triggers and
 	// before the omitempty keys, so every pre-existing key keeps its name,
 	// type and meaning, and contract_generation keeps its documented last
-	// position. The matching rule is exactly the selector's rule
-	// (manifest.MatchTaskRoutes) — one lowercase-substring rule, never a
-	// second opinion — and it reports which routes the task touches; the
-	// winning route is still the one SelectTaskRoute picks.
+	// position. The ids come from the same single matching pass as the winner
+	// (manifest.SelectTaskRoutes) — the one lowercase-substring rule, never a
+	// second opinion and never a second pass — and they report which routes
+	// the task touches; the winning route is still the one SelectTaskRoute
+	// picks.
 	MatchedRouteIDs []string `json:"matched_route_ids"`
 	// Hints is the additive S2 surface (faust-agent-contract-ergonomics):
 	// the winning route's declared hints actually emitted in the budgeted
@@ -968,13 +969,15 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 	routesDeclared := 0
 	if m.Context != nil {
 		routesDeclared = len(m.Context.Tasks)
-		// One selection pass: the winner and its matched literal triggers are
-		// observed together (faust-intent-precision S2.2), never re-matched.
-		route, matched = manifest.SelectTaskRouteWithMatches(m.Context.Tasks, task)
-		// faust-audit-round2 S2: the additive matched_route_ids ride the same
-		// selection surface — every route the task touches, declaration order —
-		// observed with the selector's one matching rule, never a winner change.
-		matchedRouteIDs = manifest.MatchTaskRoutes(m.Context.Tasks, task)
+		// One matching pass, one rule (faust-intent-precision S2.2 +
+		// faust-audit-round2 S2): the winner, its matched literal triggers and
+		// every matched route id are observed together from the same
+		// matchTaskRoutes result — never re-matched, never a second opinion,
+		// and matched_route_ids never changes which route wins.
+		sel := manifest.SelectTaskRoutes(m.Context.Tasks, task)
+		route = sel.Route
+		matched = sel.MatchedTriggers
+		matchedRouteIDs = sel.MatchedRouteIDs
 	}
 	routeID := "none"
 	sections := []string{}

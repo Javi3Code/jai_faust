@@ -150,24 +150,53 @@ func SelectTaskRoute(tasks []ContextTask, task string) *ContextTask {
 	return route
 }
 
+// taskRouteMatch is the per-route outcome of the one route-matching rule:
+// whether the task matches the route (at least one trigger hit) and which
+// of its declared trigger literals hit, in declaration order.
+type taskRouteMatch struct {
+	matched  bool
+	hits     int
+	triggers []string
+}
+
+// matchTaskRoutes applies the single route-matching rule to every declared
+// route, in declaration order: a route matches when at least one of its
+// triggers is a lowercase substring of the task string — both sides
+// lowercased at match time. This is the ONE matching implementation of the
+// package (faust-audit-round2 S6, R2-001/R3-005): SelectTaskRouteWithMatches
+// (winner + observed triggers), MatchTaskRoutes (matched ids) and
+// SelectTaskRoutes (all three faces in one pass) consume its result, so the
+// faces can never disagree about what matches.
+func matchTaskRoutes(tasks []ContextTask, task string) []taskRouteMatch {
+	lower := strings.ToLower(task)
+	out := make([]taskRouteMatch, len(tasks))
+	for i := range tasks {
+		for _, tr := range tasks[i].Triggers {
+			if strings.Contains(lower, strings.ToLower(tr)) {
+				out[i].matched = true
+				out[i].hits++
+				out[i].triggers = append(out[i].triggers, tr)
+			}
+		}
+	}
+	return out
+}
+
 // MatchTaskRoutes returns the ids of every declared route that matches the
 // task string — at least one of its triggers is a lowercase substring of the
 // task — in declaration order. It returns [] (never nil) when no route
 // matches or no route is declared, so an empty task or an unknown one simply
-// matches nothing. The matching rule is exactly the selector's rule (one
-// lowercase-substring rule, never a second opinion): MatchTaskRoutes never
-// picks a winner and never changes the routing outcome — it reports which
-// routes the task touches, and SelectTaskRoute still decides which one wins
-// (faust-audit-round2 S2).
+// matches nothing. The matching rule is exactly the selector's rule, the one
+// matchTaskRoutes implementation (never a second opinion): MatchTaskRoutes
+// never picks a winner and never changes the routing outcome — it reports
+// which routes the task touches, and SelectTaskRoute still decides which one
+// wins (faust-audit-round2 S2).
 func MatchTaskRoutes(tasks []ContextTask, task string) []string {
-	lower := strings.ToLower(task)
+	matches := matchTaskRoutes(tasks, task)
 	ids := []string{}
-	for i := range tasks {
-		for _, tr := range tasks[i].Triggers {
-			if strings.Contains(lower, strings.ToLower(tr)) {
-				ids = append(ids, tasks[i].ID)
-				break
-			}
+	for i := range matches {
+		if matches[i].matched {
+			ids = append(ids, tasks[i].ID)
 		}
 	}
 	return ids
@@ -176,35 +205,64 @@ func MatchTaskRoutes(tasks []ContextTask, task string) []string {
 // SelectTaskRouteWithMatches is the observing form of SelectTaskRoute
 // (faust-intent-precision S2): it returns the same winning route plus the
 // literal trigger strings of that route which matched the task string, in
-// declaration order. The matches are recorded inside the SAME selection pass
-// that picks the winner — one matching rule, one hit count, one winner — so
-// the observed triggers can never disagree with the route that won, and the
-// routing outcome is byte-identical to SelectTaskRoute. Matching is exactly
-// the existing rule (lowercase substring on both sides); the reported
-// triggers are the declared literals, never the lowered form. It returns
-// (nil, nil) when no trigger hits or no route is declared.
+// declaration order. The matches are recorded inside the SAME matchTaskRoutes
+// pass the winner is picked from — one matching rule, one hit count, one
+// winner — so the observed triggers can never disagree with the route that
+// won, and the routing outcome is byte-identical to SelectTaskRoute. The
+// reported triggers are the declared literals, never the lowered form. It
+// returns (nil, nil) when no trigger hits or no route is declared.
 func SelectTaskRouteWithMatches(tasks []ContextTask, task string) (*ContextTask, []string) {
-	lower := strings.ToLower(task)
+	matches := matchTaskRoutes(tasks, task)
 	bestHits := 0
 	bestIdx := -1
-	var bestMatches []string
-	for i := range tasks {
-		hits := 0
-		var matches []string
-		for _, tr := range tasks[i].Triggers {
-			if strings.Contains(lower, strings.ToLower(tr)) {
-				hits++
-				matches = append(matches, tr)
-			}
-		}
-		if hits > bestHits {
-			bestHits = hits
+	for i := range matches {
+		if matches[i].hits > bestHits {
+			bestHits = matches[i].hits
 			bestIdx = i
-			bestMatches = matches
 		}
 	}
 	if bestIdx == -1 {
 		return nil, nil
 	}
-	return &tasks[bestIdx], bestMatches
+	return &tasks[bestIdx], matches[bestIdx].triggers
+}
+
+// TaskRouteSelection is the result of the single route-matching pass that
+// faust-intent-precision S2.2 and faust-audit-round2 S2 share: the winning
+// route, the literal trigger strings of that winner which matched the task
+// (nil when no route matched), and the ids of every matching route in
+// declaration order ([] never nil). One lowercase-substring rule, one pass:
+// the three faces come from the same match data, so matched_route_ids can
+// never disagree with the selector and never changes which route wins.
+type TaskRouteSelection struct {
+	Route           *ContextTask
+	MatchedTriggers []string
+	MatchedRouteIDs []string
+}
+
+// SelectTaskRoutes is the one-pass form of the selector for callers that
+// need both faces at once (faust-audit-round2 S6, R2-002): the winner and
+// its matched triggers of SelectTaskRouteWithMatches plus the matched route
+// ids of MatchTaskRoutes, observed together from the same matchTaskRoutes
+// result. It never restates the matching rule and never picks a second
+// winner.
+func SelectTaskRoutes(tasks []ContextTask, task string) TaskRouteSelection {
+	matches := matchTaskRoutes(tasks, task)
+	sel := TaskRouteSelection{MatchedRouteIDs: []string{}}
+	bestHits := 0
+	bestIdx := -1
+	for i := range matches {
+		if matches[i].matched {
+			sel.MatchedRouteIDs = append(sel.MatchedRouteIDs, tasks[i].ID)
+		}
+		if matches[i].hits > bestHits {
+			bestHits = matches[i].hits
+			bestIdx = i
+		}
+	}
+	if bestIdx != -1 {
+		sel.Route = &tasks[bestIdx]
+		sel.MatchedTriggers = matches[bestIdx].triggers
+	}
+	return sel
 }

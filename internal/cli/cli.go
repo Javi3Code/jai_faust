@@ -88,6 +88,15 @@ type flags struct {
 	Cost    bool // --cost: show --agents-md reports the block's deterministic token cost on stderr (faust-context-budget S1)
 	Toolkit bool // --toolkit: show renders the deterministic toolkit pseudo-language block (faust-toolkit-language S1)
 	Routes  bool // --routes: show lists the declared context.tasks routes deterministically (faust-audit-round2 S2)
+	// Schema-tree flags declared for show but never implemented
+	// (faust-audit-round2 S6, R3-001): the parser accepts them only in the
+	// argv shapes where show --routes can pair with them, and the combination
+	// is refused as an explicit mutual exclusion; every other shape keeps the
+	// plain unknown-flag refusal it has always had.
+	FieldPath   string // --field <path>: parsed only beside --routes, then refused as a mutual exclusion
+	HasField    bool
+	SectionName string // --section <name>: same pairing rule as --field
+	HasSection  bool
 
 	// scan-only flags (rejected by every other command, SPEC §4.3)
 	ScanRoots []string
@@ -267,7 +276,7 @@ Show flags:
                      --json (faust/v1 envelope carrying the additive data.routes array and
                      data.routes_declared); exit 0 even when the manifest declares no routes; two runs are
                      byte-identical; pure read: no spawn, no network, no write; mutually exclusive with
-                     --task, --agents-md and --toolkit (exit 1 usage)
+                     --task, --agents-md, --toolkit, --field and --section (exit 1 usage)
 
 Detect flags:
   detect takes no flags of its own: --json is mandatory (as on schema; without it exit 1 usage).
@@ -493,6 +502,27 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		if f.Routes && f.Toolkit {
 			return usageError(prog, f, "flags --routes and --toolkit are mutually exclusive", cmdName, stdout, stderr)
 		}
+		// faust-audit-round2 S6 (R3-001): --routes lists the declared routes
+		// instead of rendering a field or a section, so --field/--section — the
+		// schema-tree flags the CLI never implements — are refused explicitly as
+		// a mutual exclusion rather than silently dropped (the same show-flag
+		// mutual-exclusion pattern, exit 1).
+		if f.Routes && f.HasField {
+			return usageError(prog, f, "flags --routes and --field are mutually exclusive", cmdName, stdout, stderr)
+		}
+		if f.Routes && f.HasSection {
+			return usageError(prog, f, "flags --routes and --section are mutually exclusive", cmdName, stdout, stderr)
+		}
+		// PRESERVE: without --routes the parser never accepts the pair
+		// (routesFlagPresent scopes the acceptance); the rare shape where a
+		// value flag swallowed the --routes argument lands here and keeps the
+		// plain unknown-flag refusal show has always given.
+		if f.HasField {
+			return usageError(prog, f, "unknown flag: --field", cmdName, stdout, stderr)
+		}
+		if f.HasSection {
+			return usageError(prog, f, "unknown flag: --section", cmdName, stdout, stderr)
+		}
 		return runShow(f, positional[1:], stdout, stderr)
 	case "init":
 		if len(positional) > 1 {
@@ -618,6 +648,24 @@ func commandToken(args []string) string {
 		return a
 	}
 	return ""
+}
+
+// routesFlagPresent reports whether --routes appears as a flag in argv —
+// before any "--" separator, since everything after it is positional. The
+// parser uses it to scope the --field/--section acceptance (faust-audit-
+// round2 S6, R3-001) to the argv shapes where show --routes can pair with
+// them, so every other shape stays on the plain unknown-flag refusal it
+// has always had.
+func routesFlagPresent(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--routes" {
+			return true
+		}
+	}
+	return false
 }
 
 // suiteSubcommand returns the positional token right after "suite" (the
@@ -890,6 +938,30 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.Routes = true
+			case "--field", "--section":
+				// faust-audit-round2 S6 (R3-001): the schema command tree declares
+				// --field <path> and --section <name> for show, but the CLI has
+				// never implemented them; --routes lists the declared routes
+				// instead of rendering a field or a section, so the parser accepts
+				// the pair only in the argv shapes where show --routes can pair
+				// with it (routesFlagPresent), and Main refuses the combination as
+				// an explicit mutual exclusion. Every other shape keeps the plain
+				// unknown-flag refusal at the same argv position and with the same
+				// parse state — byte-identical to before.
+				if !showCmd || !routesFlagPresent(args) {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				if a == "--field" {
+					f.FieldPath = args[i]
+					f.HasField = true
+				} else {
+					f.SectionName = args[i]
+					f.HasSection = true
+				}
 			case "--strict":
 				f.Strict = true
 			case "--root":

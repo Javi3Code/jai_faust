@@ -321,7 +321,8 @@ func TestShowTaskExistingSliceFieldsUnchanged(t *testing.T) {
 
 // S2.4: schema --json describes the new flag — the show entry of the command
 // tree carries --routes, and its description names --routes and the additive
-// data.matched_route_ids.
+// data.matched_route_ids, and the --routes entry names all of its current
+// exclusions (faust-audit-round2 S6).
 func TestSchemaShowDescribesRoutes(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, e2eManifest)
@@ -357,9 +358,82 @@ func TestSchemaShowDescribesRoutes(t *testing.T) {
 	if !found {
 		t.Fatalf("show flags = %v, want --routes", showFlags)
 	}
-	for _, want := range []string{"--routes", "matched_route_ids"} {
+	for _, want := range []string{"--routes", "matched_route_ids",
+		"mutually exclusive with --task, --agents-md, --toolkit, --field and --section"} {
 		if !strings.Contains(showDesc, want) {
 			t.Fatalf("show description does not name %q", want)
+		}
+	}
+}
+
+// S6 (R3-001): --routes lists the declared routes instead of rendering a
+// field or a section, so combining it with --field or --section is an
+// explicit mutual exclusion — exit 1 (usage) naming both flags, in the
+// established show-flag mutual-exclusion style — rather than the options
+// being silently dropped. Both flag orders are rejected, and the refusal
+// writes nothing and emits no document.
+func TestShowRoutesRejectsFieldAndSection(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, routesManifest)
+	before := snapshot(t, repo)
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"show", "--routes", "--field", "purpose"}, "flags --routes and --field are mutually exclusive"},
+		{[]string{"show", "--field", "purpose", "--routes"}, "flags --routes and --field are mutually exclusive"},
+		{[]string{"show", "--routes", "--section", "commands"}, "flags --routes and --section are mutually exclusive"},
+		{[]string{"show", "--section", "commands", "--routes"}, "flags --routes and --section are mutually exclusive"},
+	}
+	for _, c := range cases {
+		r := runFaust(t, bin, repo, c.args...)
+		if r.exit != 1 {
+			t.Fatalf("%v exit = %d, want 1 (usage; stdout: %q stderr: %q)", c.args, r.exit, r.stdout, r.stderr)
+		}
+		if r.stdout != "" {
+			t.Fatalf("%v stdout = %q, want empty: a usage error emits no document", c.args, r.stdout)
+		}
+		if !strings.Contains(r.stderr, c.want) {
+			t.Fatalf("%v stderr = %q, want it to name %q", c.args, r.stderr, c.want)
+		}
+	}
+	// The value is required, like every other value flag: exit 1 usage.
+	r := runFaust(t, bin, repo, "show", "--routes", "--field")
+	if r.exit != 1 {
+		t.Fatalf("show --routes --field (no value) exit = %d, want 1 (stderr: %q)", r.exit, r.stderr)
+	}
+	if !strings.Contains(r.stderr, "flag needs an argument: --field") {
+		t.Fatalf("show --routes --field (no value) stderr = %q, want it to name the missing argument", r.stderr)
+	}
+	assertSnapshotUnchanged(t, repo, before)
+}
+
+// PRESERVE: --field/--section were never accepted by show — the plain
+// unknown-flag refusal stays exactly as it was for every argv shape that
+// does not pair them with --routes (the parser acceptance is scoped to
+// those shapes only), on show and on every other command alike.
+func TestShowFieldSectionUnknownFlagPreserved(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, routesManifest)
+	cases := [][]string{
+		{"show", "--field", "purpose"},
+		{"show", "--section", "commands"},
+		{"plan", "--field", "purpose"},
+	}
+	for _, args := range cases {
+		r := runFaust(t, bin, repo, args...)
+		if r.exit != 1 {
+			t.Fatalf("%v exit = %d, want 1 (stdout: %q stderr: %q)", args, r.exit, r.stdout, r.stderr)
+		}
+		if r.stdout != "" {
+			t.Fatalf("%v stdout = %q, want empty", args, r.stdout)
+		}
+		want := "unknown flag: --field"
+		if args[1] == "--section" {
+			want = "unknown flag: --section"
+		}
+		if !strings.Contains(r.stderr, want) {
+			t.Fatalf("%v stderr = %q, want it to name %q", args, r.stderr, want)
 		}
 	}
 }
