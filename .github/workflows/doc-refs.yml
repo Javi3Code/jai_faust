@@ -32,6 +32,10 @@ permissions:
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    # Worst case: 7 refs x refresh.sh's outer per-fetch timeout (240s) =
+    # 28 min; the cap bounds a stalled fetch or runner so the job can never
+    # hang indefinitely.
+    timeout-minutes: 30
     steps:
       # Pinned to full commit SHAs; the checkout pin is the same one
       # ci.yml/release.yml track.
