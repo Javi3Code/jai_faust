@@ -154,6 +154,12 @@ func probeSessionTaskSlice(t *testing.T, repo, task string) sessionTaskSliceProb
 	if ts.Truncated {
 		t.Fatalf("probe: the slice must be served untruncated under the probe budget %d: %v", sessionTaskProbeBudget, ts)
 	}
+	// The untruncated slice must ALSO be under budget (R3-probe-budget-not-asserted-underbudget):
+	// an anomalous serving result (over budget yet untruncated) must never
+	// silently feed the derived budgets.
+	if ts.OverBudget {
+		t.Fatalf("probe: the slice must be served under budget (over_budget = false) under the probe budget %d: %v", sessionTaskProbeBudget, ts)
+	}
 	// Mirror the production first measurement: the estimate and the flags
 	// ride the slice only after it is measured.
 	full := *ts
@@ -199,22 +205,81 @@ func rewriteFixtureManifest(t *testing.T, repo, manifestYAML string) {
 // derivedTightBudget returns a budget anchored at the retained-members
 // measurement plus the margin, inside the window [retained, full): below the
 // whole slice the route truncates, at or above the retained members the
-// served slice converges within the budget (over_budget false). When the
-// window is too narrow for the anchored margin, the midpoint is the
-// practical fallback.
-func derivedTightBudget(t *testing.T, probe sessionTaskSliceProbe) int {
+// served slice converges within the budget (over_budget false). The second
+// return value reports whether the window is wide enough for the anchored
+// margin (R3-tight-budget-degenerate-window): when it is not — a degenerate
+// window, full - retained <= margin — no budget inside the window separates
+// the windows robustly against the probe/assertion serialization drift, and
+// a budget equal to retained is forbidden. The helper then returns a budget
+// a margin above the whole slice with ok false, and the caller skips the
+// truncation assertion instead.
+func derivedTightBudget(t *testing.T, probe sessionTaskSliceProbe) (int, bool) {
 	t.Helper()
 	if probe.full <= probe.retained {
 		t.Fatalf("probe: the fixture content must contribute to the measurement: full = %d, retained = %d", probe.full, probe.retained)
 	}
-	budget := probe.retained + sessionTaskBudgetMarginTokens
-	if budget >= probe.full {
-		budget = probe.retained + (probe.full-probe.retained)/2
+	if probe.full-probe.retained <= sessionTaskBudgetMarginTokens {
+		// Degenerate window: too narrow for the anchored margin. Serve a
+		// budget a margin above the whole slice — robustly untruncated and
+		// under budget under any drift — and report ok false so the caller
+		// skips the truncation assertion. Never a budget equal to retained.
+		budget := probe.full + sessionTaskBudgetMarginTokens
+		if budget < manifest.ContextTaskBudgetFloor {
+			t.Fatalf("derived budget %d below the manifest floor %d", budget, manifest.ContextTaskBudgetFloor)
+		}
+		return budget, false
 	}
+	// Wide enough: the margin-anchored budget sits strictly inside the
+	// window (window > margin implies retained + margin < full), with the
+	// margin's slack on both edges.
+	budget := probe.retained + sessionTaskBudgetMarginTokens
 	if budget < manifest.ContextTaskBudgetFloor {
 		t.Fatalf("derived budget %d below the manifest floor %d", budget, manifest.ContextTaskBudgetFloor)
 	}
-	return budget
+	return budget, true
+}
+
+// TestDerivedTightBudgetWindows pins the contract of derivedTightBudget
+// (R3-tight-budget-degenerate-window): a window wide enough for the margin
+// yields the margin-anchored budget strictly inside [retained, full) with ok
+// true; a degenerate window never yields a budget equal to retained — it
+// yields a budget a margin above the whole slice with ok false, so the
+// caller skips the truncation assertion instead of asserting on a window
+// edge the probe/assertion drift can flip.
+func TestDerivedTightBudgetWindows(t *testing.T) {
+	// Wide window: derived from the margin constant itself (retained +
+	// 2*margin + slack), so raising sessionTaskBudgetMarginTokens cannot
+	// invalidate the fixture's own wide-window precondition
+	// (R3-wide-window-fixture-not-margin-parameterized). The anchored budget
+	// sits strictly inside the window with the margin's slack on both edges.
+	retained := 100
+	full := retained + 2*sessionTaskBudgetMarginTokens + 16
+	budget, ok := derivedTightBudget(t, sessionTaskSliceProbe{full: full, retained: retained, content: full - retained})
+	if !ok {
+		t.Fatalf("wide window: ok = false, want true")
+	}
+	if budget != retained+sessionTaskBudgetMarginTokens {
+		t.Fatalf("wide window: budget = %d, want the margin-anchored %d", budget, retained+sessionTaskBudgetMarginTokens)
+	}
+	if budget <= retained || budget >= full {
+		t.Fatalf("wide window: budget = %d, want strictly inside [%d, %d)", budget, retained, full)
+	}
+	// Every degenerate window (1..margin tokens wide): never a budget equal
+	// to retained, never inside the window — a margin above the whole slice,
+	// reported so the caller skips the truncation assertion.
+	for window := 1; window <= sessionTaskBudgetMarginTokens; window++ {
+		probe := sessionTaskSliceProbe{full: 100 + window, retained: 100, content: window}
+		budget, ok := derivedTightBudget(t, probe)
+		if ok {
+			t.Fatalf("window %d: ok = true, want false (degenerate)", window)
+		}
+		if budget == probe.retained {
+			t.Fatalf("window %d: budget = %d equals retained: forbidden", window, budget)
+		}
+		if budget <= probe.full {
+			t.Fatalf("window %d: budget = %d, want above the whole slice %d", window, budget, probe.full)
+		}
+	}
 }
 
 // derivedContentFittingBudget returns a budget anchored at the
@@ -925,7 +990,10 @@ func TestSessionTaskSliceBudgetBoundsSerializedPayload(t *testing.T) {
 // local path and a short CI runner path. The derived budget sits between the
 // retained-members measurement and the whole-slice measurement: below the
 // whole slice the route truncates, at or above the retained members the
-// served slice converges within the budget.
+// served slice converges within the budget. When the window is degenerate
+// (too narrow for the margin), the derived budget sits a margin above the
+// whole slice and the truncation assertion is skipped in favour of the
+// untruncated state (R3-tight-budget-degenerate-window).
 func TestSessionTaskSliceOldBudgetConverges(t *testing.T) {
 	hermeticCLI(t)
 	// Probe and assertion share ONE fixture repo: the derived budget is
@@ -933,7 +1001,7 @@ func TestSessionTaskSliceOldBudgetConverges(t *testing.T) {
 	// included (S1, faust-ci-env-tests).
 	repo := envelopeFixtureRepo(t, replaceManifestBudget(t, sessionTaskManifest, 1000, sessionTaskProbeBudget))
 	probe := probeSessionTaskSlice(t, repo, "please build the project")
-	budget := derivedTightBudget(t, probe)
+	budget, tight := derivedTightBudget(t, probe)
 	rewriteFixtureManifest(t, repo, replaceManifestBudget(t, sessionTaskManifest, 1000, budget))
 
 	code, stdout := runCLI(t, "session", "--task", "please build the project", "--json", repo)
@@ -952,8 +1020,16 @@ func TestSessionTaskSliceOldBudgetConverges(t *testing.T) {
 	if ts["route"] != "build" {
 		t.Fatalf("route = %v, want build", ts["route"])
 	}
-	if ts["truncated"] != true {
-		t.Fatalf("truncated = %v, want true: the whole slice exceeds the derived budget %d", ts["truncated"], budget)
+	if tight {
+		if ts["truncated"] != true {
+			t.Fatalf("truncated = %v, want true: the whole slice exceeds the derived budget %d", ts["truncated"], budget)
+		}
+	} else {
+		// Degenerate window: the budget sits a margin above the whole slice,
+		// so the slice is served untruncated and within budget on any host.
+		if ts["truncated"] != false {
+			t.Fatalf("truncated = %v, want false: the degenerate window serves the slice untruncated under the derived budget %d", ts["truncated"], budget)
+		}
 	}
 	est, _ := ts["tokens_estimate"].(float64)
 	if est > float64(budget) {
@@ -992,7 +1068,7 @@ func TestSessionTaskSliceEstimateIsPostTruncation(t *testing.T) {
 	// — see TestSessionTaskSliceOldBudgetConverges for the window rationale.
 	repo := envelopeFixtureRepo(t, replaceManifestBudget(t, sessionTaskManifest, 1000, sessionTaskProbeBudget))
 	probe := probeSessionTaskSlice(t, repo, "please build the project")
-	budget := derivedTightBudget(t, probe)
+	budget, tight := derivedTightBudget(t, probe)
 	rewriteFixtureManifest(t, repo, replaceManifestBudget(t, sessionTaskManifest, 1000, budget))
 
 	code, stdout := runCLI(t, "session", "--task", "please build the project", "--json", repo)
@@ -1014,8 +1090,11 @@ func TestSessionTaskSliceEstimateIsPostTruncation(t *testing.T) {
 	if ts == nil {
 		t.Fatalf("data.task_slice missing: %s", stdout)
 	}
-	if !ts.Truncated {
+	if tight && !ts.Truncated {
 		t.Fatalf("truncated = false, want true: the whole slice exceeds the derived budget %d", ts.BudgetTokens)
+	}
+	if !tight && ts.Truncated {
+		t.Fatalf("truncated = true, want false: the degenerate window serves the slice untruncated under the derived budget %d", ts.BudgetTokens)
 	}
 	final := *ts
 	final.TokensEstimate = 0
@@ -1078,8 +1157,18 @@ func TestSessionTaskSliceLegacyBudget500ServesGracefully(t *testing.T) {
 	if over != (est > 500) {
 		t.Fatalf("over_budget = %v, want est > 500 (est = %v): the measurement must be consistent with the budget", over, est)
 	}
-	if !trunc && over {
-		t.Fatalf("over_budget = true but truncated = false: an over-budget slice must have been truncated")
+	// The one implication the serving code guarantees for this pair
+	// (R3-legacy500-truncation-invariant, verified against
+	// buildSessionTaskSlice in session.go): Truncated is set whenever the
+	// FIRST measurement exceeds the budget, OverBudget is the FINAL
+	// measurement, and the truncation loop only shrinks content
+	// (truncateToBudget returns the input or a strict prefix of it), so
+	// final <= first and over_budget = true therefore implies
+	// truncated = true. The reverse is NOT guaranteed — truncation can
+	// converge within budget (TestSessionTaskSliceOldBudgetConverges pins
+	// that state) — so this test asserts only the proven direction.
+	if over && !trunc {
+		t.Fatalf("over_budget = true but truncated = false: the serving code sets Truncated whenever the first measurement exceeds the budget, and the final measurement can only shrink")
 	}
 	// Authorization facts survive whatever the host's path length did.
 	capsSlice, _ := json.Marshal(ts["capabilities"])
@@ -1092,8 +1181,13 @@ func TestSessionTaskSliceLegacyBudget500ServesGracefully(t *testing.T) {
 	}
 
 	// Determinism: the legacy-budget run is byte-identical on repeat (no
-	// hang, no drift).
-	_, stdout2 := runCLI(t, "session", "--task", "please build the project", "--json", repo)
+	// hang, no drift). The re-run's exit code is captured and asserted
+	// before the byte comparison (R4-001): a CLI failure must be reported
+	// as a failure, never compared as empty stdout.
+	code2, stdout2 := runCLI(t, "session", "--task", "please build the project", "--json", repo)
+	if code2 != 0 {
+		t.Fatalf("determinism re-run: exit = %d, want 0:\n%s", code2, stdout2)
+	}
 	if stdout != stdout2 {
 		t.Fatalf("session --task on a legacy-budget manifest is not deterministic:\n%q\n%q", stdout, stdout2)
 	}
@@ -1155,6 +1249,88 @@ func TestSessionTaskSliceTinyBudgetConverges(t *testing.T) {
 			t.Fatalf("budget %d: authorization facts dropped: caps=%v contract=%q", budget, slice.Capabilities, slice.ContractGeneration)
 		}
 	}
+}
+
+// --- degenerate-window coverage loss (R3-degenerate-window-coverage-loss) ---
+
+// On a host where the CLI fixture's measurement window degenerates, both
+// tight-budget CLI callers skip their truncation assertion (the degenerate
+// branch of derivedTightBudget serves a budget above the whole slice), so a
+// truncation regression could pass unnoticed there. This test pins the same
+// convergence environment-independently — the Go API carries no temp path,
+// so the measurements are identical on every host: a route budget inside
+// the window still truncates and converges within budget. Truncation is
+// thus asserted on every host, regardless of what the CLI fixture's window
+// does.
+func TestSessionTaskSliceTightBudgetConvergesAnyHost(t *testing.T) {
+	hermeticCLI(t)
+	// A wide window by construction: 20 long deny paths make the rendered
+	// content contribute far more than the margin, so derivedTightBudget
+	// takes its wide-window branch on every host.
+	denyPaths := make([]session.RuleEntry, 0, 20)
+	for i := 0; i < 20; i++ {
+		denyPaths = append(denyPaths, session.RuleEntry{Pattern: fmt.Sprintf("verylongdeniedpathsegment%02d/**", i)})
+	}
+	s := &session.Session{
+		Rules: session.Rules{
+			DenyPaths:      denyPaths,
+			DenyCommands:   []session.RuleEntry{},
+			DenyClasses:    []string{},
+			ProtectedPaths: []session.RuleEntry{},
+		},
+		Tools:              session.Tools{Allowed: []session.ToolEntry{}, Denied: []string{}},
+		Subagents:          []session.Subagent{},
+		Prompts:            []session.Prompt{},
+		Capabilities:       []session.Capability{{ID: "cap-x", Status: "not_granted"}},
+		ContractGeneration: "gen-tight",
+	}
+	// Probe: measure the untruncated slice under the probe budget, exactly
+	// as the CLI probe does — the Go API carries no temp path, so these
+	// measurements are host-independent.
+	probeSlice := buildSessionTaskSlice(taskSliceManifestForBudget(sessionTaskProbeBudget), s, "build")
+	if probeSlice.Truncated || probeSlice.OverBudget {
+		t.Fatalf("probe: the slice must be served untruncated under the probe budget %d: %+v", sessionTaskProbeBudget, probeSlice)
+	}
+	retained := probeSlice
+	retained.Content = ""
+	retained.TokensEstimate = 0
+	retained.OverBudget = false
+	retained.Truncated = false
+	probe := sessionTaskSliceProbe{
+		full:     probeSlice.TokensEstimate,
+		retained: measureSessionTaskSlice(retained),
+	}
+	probe.content = probe.full - probe.retained
+	budget, tight := derivedTightBudget(t, probe)
+	if !tight {
+		t.Fatalf("the constructed window must be wide enough for the margin: full = %d, retained = %d", probe.full, probe.retained)
+	}
+	// Serve under the derived tight budget: the slice truncates and
+	// converges within budget — the convergence the degenerate CLI hosts
+	// skip, pinned here on every host.
+	slice := buildSessionTaskSlice(taskSliceManifestForBudget(budget), s, "build")
+	if !slice.Truncated {
+		t.Fatalf("truncated = false, want true: the whole slice exceeds the derived budget %d", budget)
+	}
+	if slice.OverBudget {
+		t.Fatalf("over_budget = true, want false: the served slice converged within the budget")
+	}
+	if slice.TokensEstimate > budget {
+		t.Fatalf("tokens_estimate = %d, want <= %d: the served slice converged within the budget", slice.TokensEstimate, budget)
+	}
+}
+
+// taskSliceManifestForBudget builds the minimal single-route manifest the
+// environment-independent convergence tests serve under: route "tight",
+// trigger "build", section boundaries, the given budget.
+func taskSliceManifestForBudget(budget int) *manifest.Manifest {
+	b := budget
+	return &manifest.Manifest{Context: &manifest.Context{Tasks: []manifest.ContextTask{{
+		ID:           "tight",
+		Triggers:     []string{"build"},
+		Sections:     []string{"boundaries"},
+		BudgetTokens: &b,
+	}}}}
 }
 
 // --- dropped-section observability (RED, faust-advisory-final T8/S9) --------
