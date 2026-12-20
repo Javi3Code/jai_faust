@@ -1,0 +1,278 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+> Note on dates: every tag in this repository currently carries the same
+> release date (2026-12-20) in git history. The dates below are reported as
+> recorded, not reconstructed.
+
+## [1.2.3] - 2026-12-20
+
+### Changed
+
+- **docs:** publish the audit and spec documentation to the repository.
+
+## [1.2.2] - 2026-12-20
+
+### Fixed
+
+- **ci:** harden doc-refs validation and artifact handling.
+
+## [1.2.1] - 2026-12-20
+
+### Changed
+
+- **ci:** refresh official doc refs with a hash cache.
+- **docs:** publish the internal audit summary and close the v5 shipping decision.
+
+## [1.2.0] - 2026-12-20
+
+### Added
+
+- **session:** add ergonomic integration helpers on top of the session layer.
+
+### Changed
+
+- **docs:** sync the evidence flows and publish audit readiness.
+
+## [1.1.2] - 2026-12-20
+
+### Changed
+
+- **test:** close the remaining truncation test advisories.
+
+## [1.1.1] - 2026-12-20
+
+### Changed
+
+- **test:** derive the truncation budgets from the served slice.
+
+## [1.1.0] - 2026-12-20
+
+### Added
+
+- **cli:** add a compact task slice to the session output.
+- **release:** ship an SBOM, a keyless signature and SLSA provenance with releases.
+
+### Fixed
+
+- **cli:** bound the session slice budgets and pin the corpus count.
+- **cli:** bound the session task slice and dedupe rendering.
+- **session:** distinguish absent sections from explicitly empty ones.
+
+### Changed
+
+- **docs:** state the section-presence rule once.
+- **docs:** document audit readiness and correct the corpus count.
+- **docs:** frame declared-command checks as compliance, not outcome.
+- **docs:** treat repo prompts as data and guard failures as deny.
+- **test:** pin the red-team corpus count.
+- **test:** pin null and explicit-empty section semantics.
+
+## [1.0.0] - 2026-12-20
+
+First public release: `jai_faust`, the machine-checkable contract layer between a
+repository and any agent harness. A repo declares its needs in `jai_faust.yml`
+(the pact); the machine grants capabilities explicitly, and every read command
+serves a machine-readable `faust/v1` envelope. Guard is a policy decision point
+(PDP), never a sandbox; the harness remains the enforcement point (PEP).
+
+### Added
+
+- **bench:** make the measurement harness-agnostic with `--harness` and a judge launcher.
+- **cli:** add `show --routes` and `matched_route_ids` for compact contract queries.
+- **cli:** add the thin `session` command over the integration layer.
+- **session:** add the decoupled integration layer library.
+- **cli:** add the additive session object to `plan --json`.
+- **bench:** add an opt-in provisioning measurement flow.
+- **cli:** add grant-gated job execution.
+- **cli:** add grant-gated agent launch.
+- **manifest:** declare the agent spawn command.
+- **cli:** render v5 provisioning declarations and capabilities.
+- **capability:** resolve agent and job provisioning capabilities.
+- **manifest:** add jobs and prompt declarations.
+- **contract:** add declarative agent hints and rule composition.
+- **cli:** serve a deterministic toolkit pseudo-language.
+- **bench:** add an opt-in localization split to scoring.
+- **cli:** report the deterministic cost of the AGENTS.md block.
+- **cli:** expose declared task routes and matched triggers in JSON.
+- **cli:** add draft-only boundary detection.
+- **mcp:** revoke grants during a running serve session.
+- **mcp:** fingerprint declared tool identities.
+- **init:** install the pointer contract block.
+- **cli:** label verdict provenance on read envelopes.
+- **cli:** serve the contract generation on read envelopes.
+- **cli:** serve a compact task-scoped digest.
+- **cli:** name the real surface for a declared command entered as a subcommand.
+- **plan:** embed the routed task slice with `plan --task`.
+- **agents-md:** disclose the degraded-mode contract path in the block.
+- **schema:** name schema skew distinctly with a contract generation marker.
+- **context:** declare the repository's own task routes in `faust.yml`.
+- **mcp:** serve frontmatter names and skill resources for granted skills.
+- **mcp:** serve granted skills in the MCP Skills extension shape.
+- **show:** name the attribution verbs in the agents-md pointer.
+- **show:** name the orientation in the agents-md pointer.
+- **plan:** serve an additive orientation envelope an agent can cite.
+- **baseline:** measure under a content identity where no commit resolves.
+- **contract:** faust declares its own `faust.yml`.
+- **plan:** hand over the declared context, manifest version and capability summaries.
+- **plan:** state the owner-only grant path and the invocation that exercises a grant.
+- **plan:** emit the resolved environment plan for an agent landing.
+- **bench:** add the land-and-consume zero-onboarding probe.
+- **guard:** add a committed policy suite and the red-team corpus.
+- **grant:** expire grants and split proposal from disposition.
+- **contract:** declare tools and handoff, and add the pointer AGENTS.md mode.
+- **context:** route task slices with a measured token budget.
+- **boundaries:** add boundary classes and a git-diff check.
+- **guard:** normalize the pre-tool line lexically and refuse what cannot be judged.
+- **guard:** add the always-blocked tier, hardcoded in code.
+- **receipt:** add `faust receipt verify`, a read-only completion-evidence check.
+- **guard:** explain every denial with rule id, reason and optional why.
+- **guard:** serve a deterministic pre-tool verdict over both boundary sides.
+- **up:** gate declared setup validation commands behind a setup/validation grant.
+- **bench:** add blind agent judges for artifact trees.
+- **bench:** test an installed procedural skill without changing published flows.
+- **bench:** measure route discovery as the next hypothesis.
+- **check:** add one verb for the daily question, with a refusal the agent can act on.
+- **bench:** measure a world that can happen.
+- **bench:** measure whether an agent attributes a pre-existing failure.
+- **baseline:** attribute a failing check to the tree it was handed.
+- **show:** make the block the summary, so nobody pays twice.
+- **bench:** give both arms the same tool, not the same luck.
+- **show:** name the declared services in the block agents actually read.
+- **bench:** measure a second flow, the declared service.
+- **bench:** run the agent under test as a real arm.
+- **bench:** run both arms through an external agent and print the table.
+- **bench:** score cold-build-test artifacts against deterministic checks.
+- Complete the S11 documentation and smoke coverage.
+- Add the `check_input` output-liveness gate, closing false-success services.
+- Add optional `registry_signature` verification, fail-closed at parse time.
+- Add setup and verification sections consumed by `up` and `suite check`.
+- Add `init --pack` language scaffolds with marker validation.
+- Add the `guard --hook` generator for git pre-commit and CI intake.
+- Add the grant boundary and `mcp serve` with SDK and fail-closed drift checks.
+- Add `suite plan/check/lock/apply` with a deterministic capability lockfile.
+- Add guard advisory boundary checks for pre-commit and pre-push.
+- Add the `up/down/status` runtime with pidfiles, fingerprints and readiness probes.
+- Add `add/edit/rm` atomic manifest mutations with `short_changed` handling.
+- Add `scan` with a central index cache and uniqueness codes.
+- Add `init` with an atomic writer and idempotent AGENTS.md block install.
+- Add `schema --json` serving the contract and the `jai_faust.yml` JSON Schema.
+- Add `ls` and `show` with `--json` and the `--agents-md` delivery block.
+- Implement `validate` with the strict manifest core and the `faust/v1` envelope.
+- Seed the faust contract.
+
+### Fixed
+
+- **release:** propagate render failures; make install atomic with retries and offline tests.
+- **bench:** apply the judge deadline on the default path, fail on stdout truncation, kill the process group.
+- **bench:** bound the judge launcher and reject judge-only flags on other commands.
+- **cli:** close review advisory findings and share the route matching rule.
+- **bench:** credit explicit exit captures in provisioning checks.
+- **cli:** harden declared text rendering in `show`.
+- **cli:** compose specific rules and carry incomparable remediation.
+- **cli/bench:** resolve bare `PI_BIN` via PATH and gate the corrective message on full validation.
+- **bench:** verify `PI_BIN` exists and search the injected PATH.
+- **bench:** resolve `pi` from PATH in the judge path too.
+- **bench:** resolve `pi` from PATH when `PI_BIN` is unset.
+- **check:** name both continuations after the base is registered.
+- **refusals:** capability refusals carry no runnable grant; SPEC 4.2 tells the truth.
+- **grants:** make every grants-mode refusal self-describing.
+- **bench:** credit composed expansion lines in the landing probe.
+- **bench:** credit piped expansions and supervisor evidence in the landing probe.
+- **suite:** classify grants load errors as `config_invalid`.
+- **schema:** align the guard description with the served limits.
+- **guard:** tell the truth about the hardcoded tier in pre-tool verdicts.
+- **schema:** register `guard_suite_mismatch` and pin `guard --suite` goldens.
+- **mcp:** name the true cause of grant refusals.
+- **guard:** unwrap every declared carrier and refuse escaped quotes.
+- **guard:** fail closed when a carrier nested inside a carrier cannot be unwrapped.
+- **cli:** emit an empty `warnings` array on every JSON envelope.
+- **guard:** close the escapes two blind judges found.
+- **bench:** credit attribution only when the verdict was captured.
+- **bench:** credit the instrument when it ran the declared checks.
+- **bench:** let the instrument credit the verb it was built for.
+- **baseline:** stop the tool saying more than it measured.
+- **baseline:** make the contract true where an independent verifier found it false.
+- **bench:** make the prepend variable carry what its name promises.
+- **bench:** the service flow checks the same declared boundary.
+- **bench:** check the boundary the contract declares, not a subset of it.
+- **bench:** make a flow's ground truth follow the contract it measures.
+- **bench:** sample readiness while the run happens, not after it.
+- **service:** stop the whole group faust started, not just its leader.
+- **schema:** describe readiness the way manifests actually write it.
+- **bench:** see the reads an agent performs through bash.
+- **bench:** close the three findings the review left open.
+- **bench:** make the deterministic checks measure what they claim.
+
+### Changed
+
+- **docs:** scope multi-harness measurement to third parties, not a project roadmap item.
+- **docs:** adopt the Apache 2.0-NC license.
+- **docs:** position as a governance layer and state measured evidence honestly.
+- **docs:** sync the README with the session surface and the gate wiring.
+- **docs:** add the public security model and threat model.
+- **docs:** rewrite the README as the agent-contract front door.
+- **docs:** publish a minimal repository surface.
+- **docs:** record the measured provision-agent flow.
+- **docs:** authorize the v5 provisioning contract in SPEC.
+- **docs:** make the promo brief version-agnostic.
+- **docs:** keep one definitive top-quality promo version.
+- **docs:** add a dated 2026-12-19 main cut.
+- **docs:** publish the fresh land-and-consume n=6 batch.
+- **docs:** refresh and simplify the repository guide.
+- **docs:** map agent standards to the faust vocabulary.
+- **docs:** record the accessibility land-and-consume n=6 batch.
+- **docs:** scope the degraded-line prohibition to the degraded line.
+- **docs:** correct the §6.1 import rule for `internal/validate`.
+- **docs:** pin the §6.1 layout to the real internal tree.
+- **docs:** ship the v4 promo (the orientation) and remove the old cuts.
+- **docs:** state the MCP revocation limit truthfully and pin the snapshot.
+- **docs:** repair the stale SPEC citations for good.
+- **docs:** ship the v3 promo (the pact) and archive v2.
+- **docs:** publish the post-identity land-and-consume batch at n=12.
+- **docs:** keep the 30s promo video and its run records in the repo.
+- **docs:** bring the README to the current product and simplify it.
+- **docs:** re-anchor the SPEC citations after the larger-n blocks.
+- **docs:** publish the services-up-status larger-n batch.
+- **docs:** publish the route-discovery larger-n batch and fix the landing quote.
+- **docs:** commit the promotion inbox over the research corpus.
+- **docs:** record the falsifier status and repair every stale citation.
+- **docs:** publish the cold-build-test larger-n batch.
+- **docs:** publish the larger-n landing batch honestly.
+- **docs:** record the agentic baseline patterns and the resolved plan pipeline.
+- **docs:** publish the out-of-sample land-and-consume batch.
+- **docs:** publish the land-and-consume measurement honestly.
+- **docs:** record the agent-env standard brainstorming and probe design.
+- **docs:** publish the blind judge leg results.
+- **docs:** publish the route-discovery and skill-entry measurements.
+- **docs:** publish batch 4 with its honest attribution count.
+- **docs:** publish flow #3 as a negative result.
+- **docs:** publish the valuation report a human can read in a browser.
+- **docs:** publish two flows, and read the difference between them honestly.
+- **docs:** correct the published cell the stricter rule caught.
+- **docs:** publish the agent model policy in AGENTS.md.
+- **docs:** publish the first measurement of the cold-build-test flow.
+- **docs:** point SPEC 12 evidence at `bench/runs` and record its status.
+- **docs:** record the peer-evaluated agentic-flow benchmark proposal.
+- **docs:** correct stale binary-existence claims in the e2e README.
+- **docs:** record phase-1 research deltas in SPEC 11 and add an e2e smoke over the lab fixture.
+- **docs:** rebrand as faust with MIT and fold research deltas into the contract.
+- **test:** add per-shell carrier cases to the red-team corpus.
+- **test:** pin fail-closed grants in the toolkit block.
+- **test:** track the skill fixtures so the suite is green in a fresh clone.
+- **test:** pin the skew hint to `unknown_field` and its generation agreement.
+- **test:** add a direct test package for the trust core.
+- **test:** give the lab a service that only the contract can start.
+- **test:** add a blind A/B lab fixture for contract evidence.
+- **ci:** harden the release workflow and add the release install path.
+- **ci:** add a tag-triggered static binary release workflow.
+- **ci:** add the build/vet/test and cross-compile workflow.
+- **chore:** ignore the bench faust binary the documented build produces.
+- **chore:** ignore `.DS_Store`.
+- **chore:** keep agent scaffolding out of the committed tree.
+- **refactor:** drop dead flag fields and share route winner selection.
+- **refactor:** rename the project from faust to jai_faust.
