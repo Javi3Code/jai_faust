@@ -95,6 +95,42 @@ boundaries:
     - "mine/**"
 `
 
+// explicitEmptyManifest declares tooling.agents and prompts as explicit empty
+// lists: both sections are PRESENT, so they override the parent with an empty
+// non-nil result and never inherit parent entries (faust-audit-round3 S1).
+const explicitEmptyManifest = `version: 1
+name: empty-repo
+boundaries:
+  deny_paths:
+    - "mine/**"
+tooling:
+  agents: []
+prompts: []
+`
+
+// emptyAgentsManifest declares tooling.agents as an explicit empty list but
+// leaves prompts absent: agents override to empty, prompts still inherit.
+const emptyAgentsManifest = `version: 1
+name: empty-agents-repo
+boundaries:
+  deny_paths:
+    - "mine/**"
+tooling:
+  agents: []
+`
+
+// toolingWithoutAgentsManifest declares a tooling section without agents: the
+// agents section is absent, so it must still fall back to the parent.
+const toolingWithoutAgentsManifest = `version: 1
+name: tooling-no-agents-repo
+boundaries:
+  deny_paths:
+    - "mine/**"
+tooling:
+  skills:
+    - some-skill
+`
+
 func writeManifest(t *testing.T, root, content string) string {
 	t.Helper()
 	path := filepath.Join(root, "jai_faust.yml")
@@ -244,6 +280,89 @@ func TestParentFallback(t *testing.T) {
 		t.Errorf("subagent provenance = %+v, want parent %s", s.Subagents[0].Source, parentPath)
 	}
 	// prompts: absent in nearest → parent.
+	if len(s.Prompts) != 1 || s.Prompts[0].ID != "p-parent" {
+		t.Fatalf("prompts = %+v, want parent p-parent", s.Prompts)
+	}
+	if s.Prompts[0].Source.Repo != "parent" || s.Prompts[0].Source.Path != parentPath {
+		t.Errorf("prompt provenance = %+v, want parent %s", s.Prompts[0].Source, parentPath)
+	}
+}
+
+// TestExplicitEmptySectionsOverrideParent: a section declared as an explicit
+// empty list (tooling.agents: [] / prompts: []) is present, so it overrides
+// the parent with an empty non-nil result and carries no parent entries
+// (faust-audit-round3 S1: absent vs explicitly empty vs inherited).
+func TestExplicitEmptySectionsOverrideParent(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	writeManifest(t, nearest, explicitEmptyManifest)
+	writeManifest(t, parent, parentManifest)
+
+	s, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if s.Subagents == nil {
+		t.Error("subagents = nil, want empty non-nil")
+	}
+	if len(s.Subagents) != 0 {
+		t.Errorf("subagents = %+v, want empty: explicit agents: [] overrides the parent", s.Subagents)
+	}
+	if s.Prompts == nil {
+		t.Error("prompts = nil, want empty non-nil")
+	}
+	if len(s.Prompts) != 0 {
+		t.Errorf("prompts = %+v, want empty: explicit prompts: [] overrides the parent", s.Prompts)
+	}
+}
+
+// TestEmptyAgentsSectionDoesNotInheritPrompts: an explicit empty agents list
+// overrides to empty while the absent prompts section still inherits from the
+// parent with parent provenance.
+func TestEmptyAgentsSectionDoesNotInheritPrompts(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	writeManifest(t, nearest, emptyAgentsManifest)
+	parentPath := writeManifest(t, parent, parentManifest)
+
+	s, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if s.Subagents == nil || len(s.Subagents) != 0 {
+		t.Errorf("subagents = %+v, want empty non-nil: explicit agents: [] overrides the parent", s.Subagents)
+	}
+	if len(s.Prompts) != 1 || s.Prompts[0].ID != "p-parent" {
+		t.Fatalf("prompts = %+v, want parent p-parent", s.Prompts)
+	}
+	if s.Prompts[0].Source.Repo != "parent" || s.Prompts[0].Source.Path != parentPath {
+		t.Errorf("prompt provenance = %+v, want parent %s", s.Prompts[0].Source, parentPath)
+	}
+}
+
+// TestAbsentSectionsStillInherit regression (faust-audit-round3 S1): a
+// tooling section without agents and an absent prompts section still fall
+// back to the parent with parent provenance — the presence check must not
+// turn a present-but-agentless tooling section into an override.
+func TestAbsentSectionsStillInherit(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	parent := t.TempDir()
+	writeManifest(t, nearest, toolingWithoutAgentsManifest)
+	parentPath := writeManifest(t, parent, parentManifest)
+
+	s, err := Resolve(Options{RepoRoot: nearest, ParentRoot: parent})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(s.Subagents) != 1 || s.Subagents[0].Name != "parent-agent" {
+		t.Fatalf("subagents = %+v, want parent parent-agent", s.Subagents)
+	}
+	if s.Subagents[0].Source.Repo != "parent" || s.Subagents[0].Source.Path != parentPath {
+		t.Errorf("subagent provenance = %+v, want parent %s", s.Subagents[0].Source, parentPath)
+	}
 	if len(s.Prompts) != 1 || s.Prompts[0].ID != "p-parent" {
 		t.Fatalf("prompts = %+v, want parent p-parent", s.Prompts)
 	}

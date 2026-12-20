@@ -314,11 +314,12 @@ func composeTools(nearest, parent *loadedManifest) Tools {
 	return out
 }
 
-// composeSubagents resolves the tooling.agents section: nearest wins when it
-// declares agents, otherwise the parent. Each entry carries the grant status
-// of its agents/<name> capability computed from the store against the repo
-// that declared the section — the machine's authority, never a manifest
-// claim.
+// composeSubagents resolves the tooling.agents section by presence: an
+// absent section (nil after decode) falls back to the parent; an explicitly
+// empty list (agents: []) is present and overrides with an empty result;
+// declared entries mean nearest wins. Each entry carries the grant status of
+// its agents/<name> capability computed from the store against the repo that
+// declared the section — the machine's authority, never a manifest claim.
 func composeSubagents(nearest, parent *loadedManifest,
 	nearestStatus, parentStatus map[string]string,
 	nearestByID, parentByID map[string]suite.Capability,
@@ -327,7 +328,7 @@ func composeSubagents(nearest, parent *loadedManifest,
 	status := nearestStatus
 	byID := nearestByID
 	agents := agentsOf(nearest.m)
-	if len(agents) == 0 && parent != nil {
+	if agents == nil && parent != nil {
 		src = parent
 		status = parentStatus
 		byID = parentByID
@@ -353,12 +354,14 @@ func composeSubagents(nearest, parent *loadedManifest,
 	return out
 }
 
-// composePrompts resolves the prompts section: nearest wins when it declares
-// prompts, otherwise the parent.
+// composePrompts resolves the prompts section by presence: an absent section
+// (nil after decode) falls back to the parent; an explicitly empty list
+// (prompts: []) is present and overrides with an empty result; declared
+// entries mean nearest wins.
 func composePrompts(nearest, parent *loadedManifest) []Prompt {
 	src := nearest
 	prompts := nearest.m.Prompts
-	if len(prompts) == 0 && parent != nil {
+	if prompts == nil && parent != nil {
 		src = parent
 		prompts = parent.m.Prompts
 	}
