@@ -24,6 +24,7 @@ package cli
 // document as exactly one faust/v1 envelope whose data carries it.
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -81,12 +82,7 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 	if err != nil {
 		// An invalid manifest, an unreadable manifest or an unusable grants
 		// file: config_invalid (2), the same class every core reader serves.
-		return sessionFailure(f, "config_invalid", err.Error(), manifestPath, 2,
-			[]NextEntry{{
-				By:          "user",
-				Command:     nil,
-				Description: "fix the violations in jai_faust.yml, then re-run jai_faust validate",
-			}}, stdout)
+		return sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestViolationNext(), stdout)
 	}
 
 	// faust-audit-backlog T2 (S2): the additive --task flag embeds the
@@ -172,6 +168,35 @@ func sessionFailure(f flags, code, msg, path string, exitCode int, next []NextEn
 	return exitCode
 }
 
+// sessionConfigInvalidFailure is the one config_invalid (2) failure surface of
+// the session command: the failure envelope (JSON) or message line (text) with
+// the given next step. The config_invalid failure text lives here once, not
+// duplicated at each call site.
+func sessionConfigInvalidFailure(f flags, msg, path string, next []NextEntry, stdout io.Writer) int {
+	return sessionFailure(f, "config_invalid", msg, path, 2, next, stdout)
+}
+
+// manifestViolationNext is the next step for a config_invalid whose cause is a
+// decoded-but-invalid manifest: the violations are in the file.
+func manifestViolationNext() []NextEntry {
+	return []NextEntry{{
+		By:          "user",
+		Command:     nil,
+		Description: "fix the violations in jai_faust.yml, then re-run jai_faust validate",
+	}}
+}
+
+// manifestUnreadableNext is the next step for a config_invalid whose cause is
+// an I/O failure reading the manifest: the file could not be read, which is
+// not a manifest violation and is never reported as one.
+func manifestUnreadableNext() []NextEntry {
+	return []NextEntry{{
+		By:          "user",
+		Command:     nil,
+		Description: "the manifest could not be read; check that the file exists and is readable, then re-run",
+	}}
+}
+
 // renderSessionText is the compact deterministic text rendering of the
 // resolved session document: one line per section, counts instead of entries,
 // grant status per subagent and capability, "-" for an empty section. The
@@ -191,26 +216,33 @@ func renderSessionText(s *session.Session) string {
 	fmt.Fprintf(&b, "tools: source=%s allowed=%d denied=%d\n",
 		s.Tools.Source.Repo, len(s.Tools.Allowed), len(s.Tools.Denied))
 
-	subs := make([]string, 0, len(s.Subagents))
-	for _, sa := range s.Subagents {
-		subs = append(subs, sa.Name+"="+sa.GrantStatus)
-	}
-	b.WriteString("subagents: " + joinOrDash(subs) + "\n")
-
-	prompts := make([]string, 0, len(s.Prompts))
-	for _, p := range s.Prompts {
-		prompts = append(prompts, p.ID+":"+p.When)
-	}
-	b.WriteString("prompts: " + joinOrDash(prompts) + "\n")
-
-	caps := make([]string, 0, len(s.Capabilities))
-	for _, c := range s.Capabilities {
-		caps = append(caps, c.ID+"="+c.Status)
-	}
-	b.WriteString("capabilities: " + joinOrDash(caps) + "\n")
-
-	fmt.Fprintf(&b, "contract_generation: %s\n", s.ContractGeneration)
+	renderSharedSections(&b, s.Subagents, s.Prompts, s.Capabilities, s.ContractGeneration)
 	return b.String()
+}
+
+// renderSharedSections is the one renderer for the session sections both text
+// surfaces share — subagents, prompts, capabilities and contract_generation —
+// one line each, "-" for an empty section. Both renderSessionText and
+// renderSessionSliceText call it, so the rendering discipline lives once
+// instead of in a second renderer.
+func renderSharedSections(b *strings.Builder, subs []session.Subagent, prompts []session.Prompt,
+	caps []session.Capability, contractGeneration string) {
+	saLines := make([]string, 0, len(subs))
+	for _, sa := range subs {
+		saLines = append(saLines, sa.Name+"="+sa.GrantStatus)
+	}
+	b.WriteString("subagents: " + joinOrDash(saLines) + "\n")
+	promptLines := make([]string, 0, len(prompts))
+	for _, p := range prompts {
+		promptLines = append(promptLines, p.ID+":"+p.When)
+	}
+	b.WriteString("prompts: " + joinOrDash(promptLines) + "\n")
+	capLines := make([]string, 0, len(caps))
+	for _, c := range caps {
+		capLines = append(capLines, c.ID+"="+c.Status)
+	}
+	b.WriteString("capabilities: " + joinOrDash(capLines) + "\n")
+	fmt.Fprintf(b, "contract_generation: %s\n", contractGeneration)
 }
 
 // joinOrDash joins the rendered entries with ", ", or "-" when the section is
@@ -269,45 +301,65 @@ type sessionTaskSlice struct {
 
 // sessionTaskSliceFor loads the nearest manifest the session was composed
 // from (the same file session.Resolve decoded successfully, through the same
-// manifest.Parse) and builds the task slice. A re-read that cannot decode is
-// fail-closed config_invalid (2) — the same class every core reader serves;
-// it is unreachable in practice because Resolve already decoded the file.
+// manifest.Parse) and builds the task slice. The re-read is fail-closed
+// config_invalid (2), the same class every core reader serves, but the two
+// failure causes are classified apart: an I/O failure reading the file is an
+// unreadable-manifest failure and never claims a manifest violation, while a
+// re-read that decodes with issues is a manifest violation. Both are
+// unreachable in practice because Resolve already decoded the file.
 func sessionTaskSliceFor(f flags, s *session.Session, manifestPath string, stdout io.Writer) (*sessionTaskSlice, int) {
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return nil, sessionFailure(f, "config_invalid", err.Error(), manifestPath, 2,
-			[]NextEntry{{
-				By:          "user",
-				Command:     nil,
-				Description: "fix the violations in jai_faust.yml, then re-run jai_faust validate",
-			}}, stdout)
+		// An I/O failure reading the manifest: config_invalid (2), but an
+		// unreadable file — never reported as a manifest violation.
+		return nil, sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestUnreadableNext(), stdout)
 	}
 	m, issues := manifest.Parse(data)
 	if len(issues) > 0 {
+		// A re-read that decodes with issues: a manifest violation, config_invalid (2).
 		msgs := make([]string, 0, len(issues))
 		for _, iss := range issues {
 			msgs = append(msgs, iss.Code+": "+iss.Message)
 		}
-		return nil, sessionFailure(f, "config_invalid", strings.Join(msgs, "; "), manifestPath, 2,
-			[]NextEntry{{
-				By:          "user",
-				Command:     nil,
-				Description: "fix the violations in jai_faust.yml, then re-run jai_faust validate",
-			}}, stdout)
+		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
 	}
 	slice := buildSessionTaskSlice(m, s, f.Task)
 	return &slice, 0
+}
+
+// sessionTaskSectionID names the mappable sections of the task slice. The map
+// sessionTaskSectionMap below is the single source of truth for the declared
+// name → resolved Session member mapping.
+type sessionTaskSectionID int
+
+const (
+	sessionSectionBoundaries sessionTaskSectionID = iota
+	sessionSectionTools
+	sessionSectionTooling
+	sessionSectionContext
+)
+
+// sessionTaskSectionMap is the single source of truth for the task-slice
+// section mapping: the declared section name → the resolved Session member it
+// carries. A declared name absent from this map is unknown to the slice: the
+// explicit unknown-section default in buildSessionTaskSlice skips it, so an
+// unknown route section is never advertised in `sections` without data.
+var sessionTaskSectionMap = map[string]sessionTaskSectionID{
+	"boundaries": sessionSectionBoundaries,
+	"tools":      sessionSectionTools,
+	"tooling":    sessionSectionTooling,
+	"context":    sessionSectionContext,
 }
 
 // buildSessionTaskSlice is the one slice builder: it selects the
 // context.tasks route the task string matches through the SAME selector
 // `show --task` uses (manifest.SelectTaskRoute: most trigger hits, ties by
 // declaration order), maps the route's declared section names onto the
-// resolved Session, retains capabilities and contract_generation (the
-// authorization facts), leaves unmatched sections as empty arrays, and
-// measures the rendered slice against the route's budget with the same
-// estimateTokens/truncateToBudget pair `show --task` uses. No match falls
-// back to route: none under the documented default budget.
+// resolved Session through the single source of truth sessionTaskSectionMap,
+// retains capabilities and contract_generation (the authorization facts),
+// leaves unmatched sections as empty arrays, and measures the whole
+// serialized slice against the route's budget. No match falls back to route:
+// none under the documented default budget.
 func buildSessionTaskSlice(m *manifest.Manifest, s *session.Session, task string) sessionTaskSlice {
 	var route *manifest.ContextTask
 	if m.Context != nil {
@@ -322,32 +374,32 @@ func buildSessionTaskSlice(m *manifest.Manifest, s *session.Session, task string
 	prompts := []session.Prompt{}
 	if route != nil {
 		routeID = route.ID
-		sections = append(sections, route.Sections...)
 		if route.BudgetTokens != nil {
 			budget = *route.BudgetTokens
 		}
+		// The single source of truth for the section mapping: each declared
+		// section name is looked up in sessionTaskSectionMap. A name the
+		// mapping does not know hits the explicit unknown-section default and
+		// is skipped — never advertised in `sections` without data.
 		for _, sec := range route.Sections {
-			switch sec {
-			case "boundaries":
+			id, known := sessionTaskSectionMap[sec]
+			if !known {
+				continue
+			}
+			sections = append(sections, sec)
+			switch id {
+			case sessionSectionBoundaries:
 				rules = s.Rules
-			case "tools":
+			case sessionSectionTools:
 				tools = s.Tools
-			case "tooling":
+			case sessionSectionTooling:
 				subs = s.Subagents
-			case "context":
+			case sessionSectionContext:
 				prompts = s.Prompts
 			}
 		}
 	}
-	content := renderSessionSliceText(routeID, sections, rules, tools, subs, prompts, s.Capabilities, s.ContractGeneration)
-	estimate := estimateTokens(content)
-	over := estimate > budget
-	truncated := false
-	if over {
-		content = truncateToBudget(content, budget)
-		truncated = true
-	}
-	return sessionTaskSlice{
+	slice := sessionTaskSlice{
 		Task:               task,
 		Route:              routeID,
 		Sections:           sections,
@@ -357,12 +409,59 @@ func buildSessionTaskSlice(m *manifest.Manifest, s *session.Session, task string
 		Prompts:            prompts,
 		Capabilities:       s.Capabilities,
 		ContractGeneration: s.ContractGeneration,
-		TokensEstimate:     estimate,
 		BudgetTokens:       budget,
-		OverBudget:         over,
-		Truncated:          truncated,
-		Content:            content,
+		Content:            renderSessionSliceText(routeID, sections, rules, tools, subs, prompts, s.Capabilities, s.ContractGeneration),
 	}
+	// The route budget bounds the whole serialized task slice, not only its
+	// content string: the measurement runs against the serialized slice — the
+	// exact bytes the JSON face serves — and truncation shrinks content until
+	// the whole slice fits the budget. Capabilities and contract_generation
+	// are authorization facts and stay retained: content is the only member
+	// truncation may shrink. When the retained members alone exceed the
+	// budget, content is emptied and the slice is served over budget rather
+	// than dropping an authorization fact.
+	estimate := measureSessionTaskSlice(slice)
+	over := estimate > budget
+	truncated := false
+	if over {
+		truncated = true
+		working := estimate
+		for slice.Content != "" {
+			// Cut content by the excess measurement (one token per four runes)
+			// plus an eight-rune margin that absorbs the JSON escaping of the
+			// serialized form, at a line boundary. Each pass strictly shrinks
+			// content, so the loop terminates at the budget or at empty content.
+			excess := working - budget
+			keep := len([]rune(slice.Content)) - excess*4 - 8
+			if keep < 0 {
+				keep = 0
+			}
+			slice.Content = truncateToBudget(slice.Content, keep/4)
+			working = measureSessionTaskSlice(slice)
+			if working <= budget {
+				break
+			}
+		}
+	}
+	slice.TokensEstimate = estimate
+	slice.OverBudget = over
+	slice.Truncated = truncated
+	return slice
+}
+
+// measureSessionTaskSlice is the one measurement of the task slice: the
+// estimate of its whole serialized form — the exact bytes the JSON face
+// serves — so the route budget bounds the whole payload, not only the content
+// string.
+func measureSessionTaskSlice(sl sessionTaskSlice) int {
+	b, err := json.Marshal(sl)
+	if err != nil {
+		// The slice carries only plain data (strings, ints, bools, declared
+		// structs): marshalling cannot fail. If it ever does, fall back to the
+		// content-only estimate so the slice is never served unmeasured.
+		return estimateTokens(sl.Content)
+	}
+	return estimateTokens(string(b))
 }
 
 // emptySessionRules is the unmatched boundaries section: empty arrays, never
@@ -440,21 +539,6 @@ func renderSessionSliceText(routeID string, sections []string, rules session.Rul
 	if len(tools.Denied) > 0 {
 		fmt.Fprintf(&b, "tools.denied: %s\n", strings.Join(tools.Denied, ", "))
 	}
-	saLines := make([]string, 0, len(subs))
-	for _, sa := range subs {
-		saLines = append(saLines, sa.Name+"="+sa.GrantStatus)
-	}
-	b.WriteString("subagents: " + joinOrDash(saLines) + "\n")
-	promptLines := make([]string, 0, len(prompts))
-	for _, p := range prompts {
-		promptLines = append(promptLines, p.ID+":"+p.When)
-	}
-	b.WriteString("prompts: " + joinOrDash(promptLines) + "\n")
-	capLines := make([]string, 0, len(caps))
-	for _, c := range caps {
-		capLines = append(capLines, c.ID+"="+c.Status)
-	}
-	b.WriteString("capabilities: " + joinOrDash(capLines) + "\n")
-	fmt.Fprintf(&b, "contract_generation: %s\n", contractGeneration)
+	renderSharedSections(&b, subs, prompts, caps, contractGeneration)
 	return b.String()
 }

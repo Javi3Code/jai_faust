@@ -18,8 +18,12 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Javi3Code/jai_faust/session"
 )
 
 // sessionTaskManifest declares the four mappable sections plus a route that
@@ -56,7 +60,7 @@ context:
     - id: build
       triggers: [build, compile]
       sections: [boundaries, tools, tooling, context]
-      budget_tokens: 500
+      budget_tokens: 1000
 `
 
 // sessionTaskManifestPlain is the same manifest without the context block:
@@ -198,9 +202,11 @@ func TestSessionTaskSliceMatchedRoute(t *testing.T) {
 	}
 
 	// The route's declared budget rides the slice; a within-budget slice is
-	// not truncated.
-	if ts["budget_tokens"] != float64(500) {
-		t.Fatalf("budget_tokens = %v, want the declared 500", ts["budget_tokens"])
+	// not truncated. The budget bounds the whole serialized task slice, so the
+	// fixture declares enough headroom for the structured members on top of
+	// the rendered content.
+	if ts["budget_tokens"] != float64(1000) {
+		t.Fatalf("budget_tokens = %v, want the declared 1000", ts["budget_tokens"])
 	}
 	if ts["over_budget"] != false || ts["truncated"] != false {
 		t.Fatalf("over_budget/truncated must both be false: %v", ts)
@@ -461,5 +467,264 @@ func TestSessionTaskFlagUsage(t *testing.T) {
 	code, _ := runCLI(t, "session", "--task", "build", t.TempDir())
 	if code != 3 {
 		t.Fatalf("session --task on a repo without jai_faust.yml: exit = %d, want 3", code)
+	}
+}
+
+// --- --task + --parent (PRESERVE) --------------------------------------------
+
+// --task and --parent combine: the route comes from the nearest manifest's
+// context.tasks (the re-read source the slice is built from), while the mapped
+// sections carry the resolved session document — a section the nearest does not
+// declare falls back to the parent. The slice reflects the composed document,
+// not the nearest manifest alone.
+func TestSessionTaskSliceWithParent(t *testing.T) {
+	hermeticCLI(t)
+	parent := envelopeFixtureRepo(t, `version: 1
+name: parent
+short: parent
+purpose: A parent repository.
+path: "."
+tools:
+  allowed:
+    - name: parent-tool
+      why: from parent
+      cost: cheap
+      when: always
+`)
+	nearest := envelopeFixtureRepo(t, `version: 1
+name: nearest
+short: nearest
+purpose: A nearest repository.
+path: "."
+boundaries:
+  deny_paths:
+    - "secret/**"
+context:
+  tasks:
+    - id: build
+      triggers: [build]
+      sections: [boundaries, tools]
+      budget_tokens: 1000
+`)
+
+	code, stdout := runCLI(t, "session", "--task", "build", "--parent", parent, "--json", nearest)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	ts, ok := data["task_slice"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.task_slice missing: %v", data)
+	}
+	if ts["route"] != "build" {
+		t.Fatalf("route = %v, want build (the route comes from the nearest manifest)", ts["route"])
+	}
+	secs, _ := ts["sections"].([]any)
+	if len(secs) != 2 || secs[0] != "boundaries" || secs[1] != "tools" {
+		t.Fatalf("sections = %v, want [boundaries tools]", ts["sections"])
+	}
+	// boundaries come from the nearest; tools fall back to the parent.
+	rules, _ := ts["rules"].(map[string]any)
+	denyPaths, _ := rules["deny_paths"].([]any)
+	if len(denyPaths) != 1 {
+		t.Fatalf("rules.deny_paths = %v, want the nearest boundaries", rules["deny_paths"])
+	}
+	tools, _ := ts["tools"].(map[string]any)
+	allowed, _ := tools["allowed"].([]any)
+	if len(allowed) != 1 {
+		t.Fatalf("tools.allowed = %v, want the parent fallback", tools["allowed"])
+	}
+	if row, _ := allowed[0].(map[string]any); row["name"] != "parent-tool" {
+		t.Fatalf("tools.allowed[0] = %v, want parent-tool (the parent fallback)", allowed[0])
+	}
+
+	// Text mode carries the parent and the task.
+	code, text := runCLI(t, "session", "--task", "build", "--parent", parent, nearest)
+	if code != 0 {
+		t.Fatalf("text exit = %d, want 0\n%s", code, text)
+	}
+	if !strings.Contains(text, "parent: "+parent) || !strings.Contains(text, "task: build") {
+		t.Fatalf("text summary must carry the parent and the task:\n%s", text)
+	}
+}
+
+// --- unknown section (RED) ----------------------------------------------------
+
+// A route may declare a contract section the task-slice mapping does not know
+// (commands, services and environment are valid contract sections but carry no
+// session member). The single source of truth for the mapping skips them: an
+// unknown section is never advertised in `sections` without data.
+func TestSessionTaskSliceUnknownSectionNotAdvertised(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+boundaries:
+  deny_paths:
+    - "secret/**"
+context:
+  tasks:
+    - id: build
+      triggers: [build]
+      sections: [boundaries, commands]
+      budget_tokens: 1000
+`)
+
+	code, stdout := runCLI(t, "session", "--task", "build", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	ts, ok := data["task_slice"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.task_slice missing: %v", data)
+	}
+	secs, _ := ts["sections"].([]any)
+	if len(secs) != 1 || secs[0] != "boundaries" {
+		t.Fatalf("sections = %v, want [boundaries]: the unknown section %q must not be advertised without data", ts["sections"], "commands")
+	}
+	// The known section still maps.
+	rules, _ := ts["rules"].(map[string]any)
+	denyPaths, _ := rules["deny_paths"].([]any)
+	if len(denyPaths) != 1 {
+		t.Fatalf("rules.deny_paths = %v, want the mapped boundaries", rules["deny_paths"])
+	}
+	// The unmapped sections stay empty.
+	tools, _ := ts["tools"].(map[string]any)
+	allowed, _ := tools["allowed"].([]any)
+	if len(allowed) != 0 {
+		t.Fatalf("tools.allowed = %v, want empty (tools is not declared by the route)", tools["allowed"])
+	}
+}
+
+// --- failure path (RED) -------------------------------------------------------
+
+// The task-slice re-read is fail-closed config_invalid (2), but the two failure
+// causes are classified apart: an I/O failure reading the manifest is an
+// unreadable-manifest failure and never claims a manifest violation, while a
+// re-read that decodes with issues is a manifest violation. The re-read is
+// unreachable through the CLI once session.Resolve has decoded the file
+// successfully, so the classification is pinned through the helper directly.
+func TestSessionTaskSliceFailurePath(t *testing.T) {
+	hermeticCLI(t)
+	f := flags{JSON: true, HasTask: true, Task: "build"}
+
+	// (a) I/O failure: the manifest cannot be read. config_invalid (2), and the
+	// failure must not claim a manifest violation.
+	var stdout strings.Builder
+	missing := filepath.Join(t.TempDir(), "no-such-dir", "jai_faust.yml")
+	_, code := sessionTaskSliceFor(f, &session.Session{}, missing, &stdout)
+	if code != 2 {
+		t.Fatalf("unreadable manifest: exit = %d, want 2 (config_invalid)", code)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout.String()), &doc); err != nil {
+		t.Fatalf("stdout is not one JSON document: %v\n%s", err, stdout.String())
+	}
+	errObj, _ := doc["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "config_invalid" {
+		t.Fatalf("error.code = %v, want config_invalid: %s", errObj, stdout.String())
+	}
+	next, _ := doc["next"].([]any)
+	if len(next) != 1 {
+		t.Fatalf("next = %v, want one entry", doc["next"])
+	}
+	entry, _ := next[0].(map[string]any)
+	desc, _ := entry["description"].(string)
+	if strings.Contains(desc, "violation") {
+		t.Fatalf("an I/O failure must not be reported as a manifest violation: %q", desc)
+	}
+
+	// (b) A manifest that decodes with issues: config_invalid (2) carrying the
+	// violation text.
+	badPath := filepath.Join(t.TempDir(), "jai_faust.yml")
+	bad := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+context:
+  tasks:
+    - id: build
+      triggers: [build]
+      sections: [not-a-section]
+`
+	if err := os.WriteFile(badPath, []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	_, code = sessionTaskSliceFor(f, &session.Session{}, badPath, &stdout)
+	if code != 2 {
+		t.Fatalf("invalid manifest: exit = %d, want 2 (config_invalid)", code)
+	}
+	if err := json.Unmarshal([]byte(stdout.String()), &doc); err != nil {
+		t.Fatalf("stdout is not one JSON document: %v\n%s", err, stdout.String())
+	}
+	next, _ = doc["next"].([]any)
+	if len(next) != 1 {
+		t.Fatalf("next = %v, want one entry", doc["next"])
+	}
+	entry, _ = next[0].(map[string]any)
+	desc, _ = entry["description"].(string)
+	if !strings.Contains(desc, "violation") {
+		t.Fatalf("a manifest violation must carry the violation text: %q", desc)
+	}
+}
+
+// --- payload bound (RED) ------------------------------------------------------
+
+// The route budget bounds the whole serialized task slice, not only its content
+// string: a slice whose rendered content fits the budget but whose whole
+// serialized form does not is over budget and truncated, and the estimate
+// reports the whole-slice cost. Capabilities and contract_generation stay
+// retained (authorization facts).
+func TestSessionTaskSliceBudgetBoundsSerializedPayload(t *testing.T) {
+	hermeticCLI(t)
+	// The content of this slice renders to roughly 91 tokens, but its whole
+	// serialized form (structured members + content) is several hundred tokens.
+	// A budget of 300 fits the content alone — the content-only measurement
+	// would not truncate — but not the whole slice.
+	repo := envelopeFixtureRepo(t, strings.Replace(sessionTaskManifest, "budget_tokens: 1000", "budget_tokens: 300", 1))
+
+	code, stdout := runCLI(t, "session", "--task", "please build the project", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := doc["data"].(map[string]any)
+	ts, ok := data["task_slice"].(map[string]any)
+	if !ok {
+		t.Fatalf("data.task_slice missing: %v", data)
+	}
+	if ts["over_budget"] != true || ts["truncated"] != true {
+		t.Fatalf("over_budget/truncated must be true when the whole serialized slice exceeds the budget even though the content fits: %v", ts)
+	}
+	content, _ := ts["content"].(string)
+	contentEstimate := (len([]rune(content)) + 3) / 4
+	est, _ := ts["tokens_estimate"].(float64)
+	if est <= float64(contentEstimate) {
+		t.Fatalf("tokens_estimate = %v, must exceed the content-only estimate %d: the budget bounds the whole serialized slice", est, contentEstimate)
+	}
+	// Authorization facts stay retained.
+	capsSlice, _ := json.Marshal(ts["capabilities"])
+	capsDoc, _ := json.Marshal(data["capabilities"])
+	if len(capsSlice) == 0 || string(capsSlice) == "null" || string(capsSlice) != string(capsDoc) {
+		t.Fatalf("task_slice.capabilities = %s, want the document capabilities %s", capsSlice, capsDoc)
+	}
+	if ts["contract_generation"] != data["contract_generation"] || ts["contract_generation"] == "" {
+		t.Fatalf("task_slice.contract_generation = %v, want the document value", ts["contract_generation"])
 	}
 }
