@@ -1,0 +1,48 @@
+{
+  "$comment": "Baseline hashes for .github/doc-refs.json (S1). sha256 is over the raw fetched body: curl -fsS -L --max-time 60 --retry 2 with user agent jai_faust-docrefs/1.0. status ok means the hash was observed on a real fetch at fetched_at; status fetch-failed means the URL could not be fetched when this lock was written and sha256 is null — a fetch-failed entry is never a cache hit. tools/docrefs/refresh.sh compares fresh fetches against these hashes and never updates this file; a human updates it by hand after re-reviewing a changed claim. Formatting is load-bearing for the POSIX-sh parser: one key/value pair per line, 2-space indent, no double quotes inside values.",
+  "algorithm": "sha256",
+  "entries": {
+    "go-security-policy": {
+      "url": "https://go.dev/security/",
+      "sha256": "80b24c4705fc118bda068ad6a6fc179a46f6fa7ce471d1e8b33bc05f737c2657",
+      "fetched_at": "2026-12-20T18:35:15Z",
+      "status": "ok"
+    },
+    "owasp-ai-agent-security": {
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/AI_Agent_Security_Cheat_Sheet.html",
+      "sha256": "b66633c0556b39cda89866f404c39cd6f0777590d351956777b15a60b37dc44e",
+      "fetched_at": "2026-12-20T18:35:15Z",
+      "status": "ok"
+    },
+    "owasp-mcp-security": {
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html",
+      "sha256": "e09f02c4371afbb72627b241298091b37ee5f0847b658f12e1da9ee0a4867572",
+      "fetched_at": "2026-12-20T18:35:15Z",
+      "status": "ok"
+    },
+    "github-oidc": {
+      "url": "https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect",
+      "sha256": "b90b51ef68e447b16186fb39e5af640ec3bc36b1c31835e8ae24c61ffe09e9c1",
+      "fetched_at": "2026-12-20T18:35:15Z",
+      "status": "ok"
+    },
+    "github-attestations": {
+      "url": "https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations",
+      "sha256": "4e11945cd6c9a2d61b2ae4f768dfd8310277db59addf3c4edd59f1adb8c0cd18",
+      "fetched_at": "2026-12-20T18:35:15Z",
+      "status": "ok"
+    },
+    "sigstore-cosign": {
+      "url": "https://docs.sigstore.dev/cosign/",
+      "sha256": "491a4209861edec17ed01ed002b5ecc6e68b0ad37a1e15c9eeac19ad3421dc4d",
+      "fetched_at": "2026-12-20T18:35:15Z",
+      "status": "ok"
+    },
+    "spdx-spec": {
+      "url": "https://spdx.github.io/spdx-spec/v3.0.1/",
+      "sha256": "a905ca11b54700955ba92b4dbdf9d35553852b82bfddf2fabc06cabc194e120a",
+      "fetched_at": "2026-12-20T18:35:15Z",
+      "status": "ok"
+    }
+  }
+}

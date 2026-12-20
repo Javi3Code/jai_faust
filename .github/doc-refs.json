@@ -1,0 +1,40 @@
+{
+  "$comment": "Tracked source-of-truth list of OFFICIAL documentation URLs whose content this repository's public claims depend on (S1, odd/tasks/faust-official-refs-audit.md). Each entry: id (stable key used by the lock file and the derived knowledge files), url, and the exact claim the repo depends on. tools/docrefs/refresh.sh fetches each url and compares the SHA-256 of the fetched body with .github/doc-refs.lock.json. Formatting is load-bearing for the POSIX-sh parser in refresh.sh: one key/value pair per line, 2-space indent, no double quotes inside values.",
+  "refs": [
+    {
+      "id": "go-security-policy",
+      "url": "https://go.dev/security/",
+      "claim": "Go toolchain grounding: jai_faust ships CGO_ENABLED=0 static binaries (README.md 'Releases') and CI pins the Go toolchain via go-version-file: go.mod (.github/workflows/ci.yml); this page is tracked as the official Go security reference for the toolchain the repo builds and tests with."
+    },
+    {
+      "id": "owasp-ai-agent-security",
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/AI_Agent_Security_Cheat_Sheet.html",
+      "claim": "SECURITY.md 'External alignment' maps the faust design to this cheat sheet: least privilege per tool, explicit authorization for sensitive operations, allowlists and auto-approval only through configuration the agent cannot write, and per-server scoped credentials."
+    },
+    {
+      "id": "owasp-mcp-security",
+      "url": "https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html",
+      "claim": "SECURITY.md 'External alignment' maps MCP grants to this cheat sheet: MCP server grants are scoped per server via the capability fingerprint mechanism, and an ungranted MCP call errors instead of spawning."
+    },
+    {
+      "id": "github-oidc",
+      "url": "https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect",
+      "claim": "README.md 'Releases': the cosign signature bundle over SHA256SUMS is produced by keyless signing through GitHub OIDC (issuer https://token.actions.githubusercontent.com) with no secret stored or rotated, and cosign verify-blob checks --certificate-oidc-issuer and --certificate-identity-regexp."
+    },
+    {
+      "id": "github-attestations",
+      "url": "https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations",
+      "claim": "README.md 'Releases': a SLSA build-provenance attestation is generated over every release subject (binaries, sbom.spdx.json, SHA256SUMS, jai_faust.rb) and verified with gh attestation verify; the attestation must name this repository and this workflow."
+    },
+    {
+      "id": "sigstore-cosign",
+      "url": "https://docs.sigstore.dev/cosign/",
+      "claim": "README.md 'Releases': cosign verify-blob with --certificate-oidc-issuer and --certificate-identity-regexp verifies the SHA256SUMS signature bundle; cosign keyless verification semantics (certificate identity and OIDC issuer binding) are defined by the Sigstore cosign documentation."
+    },
+    {
+      "id": "spdx-spec",
+      "url": "https://spdx.github.io/spdx-spec/v3.0.1/",
+      "claim": "README.md 'License' and 'Releases': the project license identifier LicenseRef-Apache-2.0-NC follows the SPDX LicenseRef convention, and the release SBOM is SPDX JSON (anchore/sbom-action, format spdx-json); the SPDX specification defines these identifiers and the SBOM document format."
+    }
+  ]
+}

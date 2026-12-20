@@ -1,0 +1,88 @@
+# Official doc-refresh workflow (S1, odd/tasks/faust-official-refs-audit.md T16).
+#
+# Fetches every official documentation URL in .github/doc-refs.json, compares
+# the SHA-256 of each fetched body with the committed lock
+# (.github/doc-refs.lock.json), and:
+#   - all unchanged     -> reports cache hits; nothing is rewritten; job passes;
+#   - something changed -> tools/docrefs/refresh.sh writes the derived
+#     knowledge files to the local artifact path docs/ai/doc-refs/ (gitignored);
+#     this workflow uploads them as an artifact, appends the cache-hit/changed
+#     summary to the job page, and FAILS the job so a human re-reviews the
+#     claim and re-baselines the lock by hand;
+#   - fetch failure     -> fails the job; no hash is ever invented.
+#
+# Posture: no secret, no publish step, no tag trigger, no change to
+# release.yml. Permissions are contents: read only. Both actions are pinned to
+# full commit SHAs: the checkout pin is the same one ci.yml/release.yml track;
+# the upload-artifact pin is the commit SHA of tag v4.6.2 (verified with
+# git ls-remote --tags https://github.com/actions/upload-artifact).
+
+name: Doc refs refresh
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly, Mondays 06:30 UTC. Scheduled workflows only run on the
+    # default branch.
+    - cron: "30 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      # Pinned to full commit SHAs; the checkout pin is the same one
+      # ci.yml/release.yml track.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Refresh official doc refs
+        id: refresh
+        run: |
+          set -u
+          log="$RUNNER_TEMP/refresh.log"
+          status=0
+          # refresh.sh exits 0 (all cache hits), 1 (changed) or 2 (fetch
+          # failure). Capture the status instead of letting it abort the
+          # step, so the artifact upload and the loud failure below can
+          # still run.
+          sh tools/docrefs/refresh.sh >"$log" 2>&1 || status=$?
+          cat "$log"
+          {
+            echo "## Official doc refs refresh"
+            echo ""
+            echo '```'
+            grep -E '^(CACHE-HIT|CHANGED|FETCH-FAIL|summary:|result:)' "$log" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+      # Only when refresh.sh reported changes: upload the derived knowledge
+      # files it wrote. On a fresh runner docs/ai/doc-refs/ only exists if
+      # this run wrote to it; if-no-files-found guards against an empty
+      # upload.
+      - name: Upload derived knowledge (only when a doc changed)
+        if: steps.refresh.outputs.status == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: doc-refs-changed
+          path: docs/ai/doc-refs/
+          if-no-files-found: error
+          retention-days: 90
+
+      # Fail loudly AFTER the artifact is uploaded: a changed doc means a
+      # human must re-review the claim and re-baseline the lock by hand; a
+      # fetch failure means no hash was invented.
+      - name: Fail loudly on change or fetch failure
+        if: steps.refresh.outputs.status != '0'
+        env:
+          REFRESH_STATUS: ${{ steps.refresh.outputs.status }}
+        run: |
+          set -u
+          case "$REFRESH_STATUS" in
+            1) echo "FAIL: official doc content changed; re-review the claim(s) in the uploaded artifact, then update .github/doc-refs.lock.json by hand." >&2 ;;
+            2) echo "FAIL: one or more official doc URLs could not be fetched; no hash was invented." >&2 ;;
+            *) echo "FAIL: refresh exited with unexpected status $REFRESH_STATUS" >&2 ;;
+          esac
+          exit 1
