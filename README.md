@@ -397,6 +397,8 @@ Recorded as pending human decisions, never as claims:
 
 ## License
 
-MIT + NO CLAUDE License (MITNC-1.0). See [LICENSE.md](LICENSE.md). This
-license is intentional and unchanged; reconsidering it would be a strategic
-decision for the repo owner, never a technical side effect.
+Licensed under the [Apache 2.0-NC License](LICENSE.md): a source-available
+license with Apache-2.0-style terms that withhold all rights from Anthropic,
+PBC and its Excluded Parties (Section 10). It is not OSI-approved; its SPDX
+identifier is `LicenseRef-Apache-2.0-NC`. The upstream license text lives at
+https://github.com/try-works/apachenc.
