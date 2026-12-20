@@ -381,6 +381,41 @@ file, and a GitHub Release carrying those artifacts. The workflow never
 creates or pushes a tag — pushing `v*` stays a human decision — and it adds
 no dependency to the tree.
 
+`SHA256SUMS` proves transfer integrity only, not authenticity or provenance:
+the release is not signed and carries no attestation. A rerun of the publish
+step uses `--clobber`, which replaces assets already uploaded for the same
+tag rather than failing or appending.
+
+### Install from a release
+
+One-line install — POSIX `sh`, no sudo, no build from source:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Javi3Code/jai_faust/main/install.sh | sh
+```
+
+The script detects your OS (Darwin/Linux) and arch (amd64/arm64), downloads
+the matching release asset and `SHA256SUMS`, verifies the sha256 before
+installing, and writes exactly one file into the install directory. It fails
+loudly on an unsupported platform, a missing asset, or a checksum mismatch,
+and it writes no telemetry and no extra files. Options, both via environment:
+
+- `JAI_FAUST_VERSION` — install a specific release (`v1.2.3` or `1.2.3`);
+  when unset, the latest release tag is resolved from the GitHub API.
+- `JAI_FAUST_INSTALL_DIR` — install directory (default `$HOME/.local/bin`).
+
+### Homebrew
+
+Every release attaches a `jai_faust.rb` formula, generated at release time
+from `packaging/homebrew/jai_faust.rb.tmpl` with the tag version and the
+per-platform sha256 of the built binaries. Installing via brew requires
+publishing that formula to a tap repository, which is a human step (create
+the tap repo and a token); nothing here publishes to a tap automatically:
+
+```
+brew tap Javi3Code/tap && brew install jai_faust
+```
+
 ## Next steps / open items
 
 Recorded as pending human decisions, never as claims:

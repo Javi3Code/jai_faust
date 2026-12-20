@@ -12,14 +12,29 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      # Pinned to full commit SHAs; keep the same versions ci.yml tracks.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
 
       - run: go build ./...
       - run: go vet ./...
       - run: go test ./... -count=1
+
+      # Assumption: the tag name is only safe as a filename component if it
+      # matches ^v[0-9A-Za-z._-]+$ — no `/`, shell metacharacters, or other
+      # path-hostile chars. Reject loudly instead of ever interpolating an
+      # unsafe tag into a filename.
+      - name: Validate tag name
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if [[ ! "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "refusing to build: unsafe tag name '$TAG'" >&2
+            exit 1
+          fi
 
       - name: Build static binaries
         env:
@@ -35,12 +50,49 @@ jobs:
             done
           done
 
+      # SHA256SUMS proves transfer integrity only, not authenticity or
+      # provenance: the release is not signed and carries no attestation.
+      # The publish step's --clobber replaces assets already uploaded for the
+      # same tag on a rerun.
       - name: Checksums
         run: |
           set -eu
           cd dist
           sha256sum jai_faust_* > SHA256SUMS
           cat SHA256SUMS
+
+      # Render the Homebrew formula from the template with the tag version
+      # (no leading `v`) and the sha256 of each built binary. SHA256SUMS is
+      # already written above and is NOT extended with the formula; the
+      # formula is generated after the checksum step. Fails loudly if any
+      # placeholder survives substitution.
+      - name: Render Homebrew formula
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          VERSION="${TAG#v}"
+          sha() {
+            v=$(awk -v f="jai_faust_${TAG}_$1_$2" '$2 == f { print $1; exit }' dist/SHA256SUMS)
+            if [ -z "$v" ]; then
+              echo "missing sha256 for jai_faust_${TAG}_$1_$2 in dist/SHA256SUMS" >&2
+              exit 1
+            fi
+            printf '%s' "$v"
+          }
+          cp packaging/homebrew/jai_faust.rb.tmpl dist/jai_faust.rb
+          sed -i \
+            -e "s/__VERSION__/${VERSION}/g" \
+            -e "s/__SHA256_DARWIN_AMD64__/$(sha darwin amd64)/" \
+            -e "s/__SHA256_DARWIN_ARM64__/$(sha darwin arm64)/" \
+            -e "s/__SHA256_LINUX_AMD64__/$(sha linux amd64)/" \
+            -e "s/__SHA256_LINUX_ARM64__/$(sha linux arm64)/" \
+            dist/jai_faust.rb
+          if grep -qE '__[A-Za-z0-9_]+__' dist/jai_faust.rb; then
+            echo "formula rendering left unsubstituted placeholders:" >&2
+            grep -nE '__[A-Za-z0-9_]+__' dist/jai_faust.rb >&2
+            exit 1
+          fi
 
       - name: Publish release
         env:
@@ -51,4 +103,7 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "$TAG" --generate-notes
           fi
-          gh release upload "$TAG" dist/jai_faust_* dist/SHA256SUMS --clobber
+          # dist/jai_faust_* does not match jai_faust.rb (dot, not underscore),
+          # so the formula is listed explicitly; --clobber keeps reruns
+          # idempotent.
+          gh release upload "$TAG" dist/jai_faust_* dist/jai_faust.rb dist/SHA256SUMS --clobber

@@ -1,0 +1,41 @@
+# typed: strict
+# frozen_string_literal: true
+
+# jai_faust: contract-based capability governance and pre-execution policy
+# enforcement for agent harnesses.
+class JaiFaust < Formula
+  desc "Machine-checkable contract layer between any repo and any agent harness"
+  homepage "https://github.com/Javi3Code/jai_faust"
+  version "__VERSION__"
+  license "LicenseRef-Apache-2.0-NC"
+
+  on_macos do
+    if Hardware::CPU.arm?
+      url "https://github.com/Javi3Code/jai_faust/releases/download/v__VERSION__/jai_faust_v__VERSION___darwin_arm64"
+      sha256 "__SHA256_DARWIN_ARM64__"
+    else
+      url "https://github.com/Javi3Code/jai_faust/releases/download/v__VERSION__/jai_faust_v__VERSION___darwin_amd64"
+      sha256 "__SHA256_DARWIN_AMD64__"
+    end
+  end
+
+  on_linux do
+    if Hardware::CPU.arm?
+      url "https://github.com/Javi3Code/jai_faust/releases/download/v__VERSION__/jai_faust_v__VERSION___linux_arm64"
+      sha256 "__SHA256_LINUX_ARM64__"
+    else
+      url "https://github.com/Javi3Code/jai_faust/releases/download/v__VERSION__/jai_faust_v__VERSION___linux_amd64"
+      sha256 "__SHA256_LINUX_AMD64__"
+    end
+  end
+
+  def install
+    os = OS.mac? ? "darwin" : "linux"
+    arch = Hardware::CPU.arm? ? "arm64" : "amd64"
+    bin.install "jai_faust_v#{version}_#{os}_#{arch}" => "jai_faust"
+  end
+
+  test do
+    assert_match "jai_faust", shell_output("#{bin}/jai_faust --version")
+  end
+end
