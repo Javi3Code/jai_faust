@@ -1207,6 +1207,18 @@ behaviour the flow's own build/test checks do not show. This forces a SPEC
 revision or the removal of the flow before v5 ships; the shipping decision
 is left to the human, and this section records the measurement, not a pass.
 
+Framing note (additive; no number, verdict or metadata above changes): every
+check in this flow — `provisioning_declared`, `build_declared`,
+`test_declared` and the contract-expansion counters — is a declared-command
+check. It measures procedure compliance, whether the agent ran the declared
+commands, not the quality of the final outcome or a semantic understanding of
+the contract. This is the same limitation the `land-and-consume` section
+states: the records prove what was recorded, not what was understood. The
+current numbers therefore do not demonstrate an outcome improvement
+attributable to jai_faust; they demonstrate contract usage. Measuring the
+final outcome — whether the task result is better because of jai_faust — is
+the next frontier, and no run recorded here claims it.
+
 Two invalid batches of this flow, recorded as such and never published as a
 number: `bench/runs` (PI_BIN unset, so the wrapper's pinned fallback pointed
 at the nonexistent `5.1.0-1.8.0` pi and the batch failed before any model
