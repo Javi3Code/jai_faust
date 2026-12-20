@@ -138,9 +138,12 @@ The bench is harness-agnostic: the runner never names a harness in code.
   about that model; compare `run.json` identity before trusting a decision,
   and keep one model per comparison.
 
-### Adding another harness (e.g. Codex or Claude Code)
+### Adding another harness (optional, for third parties)
 
-No Go change is needed; two artifacts per harness:
+This project's committed measurements use Pi only and plan no other harness
+arms. The bench is harness-agnostic by contract, so anyone who wants to
+measure another harness may plug one in — no Go change is needed; two
+artifacts per harness:
 
 1. **A wrapper executable**, plugged in through the existing `--agent` flag
    (`--agent '<launch command>'`). It must honour the same environment

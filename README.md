@@ -361,8 +361,9 @@ understood. Nothing here generalizes beyond the runs named.
 The bench itself is harness-agnostic: the runner takes a `--harness` label,
 the agent wrapper is configurable (`--agent`) and the judge-leg launcher is
 pluggable (`--judge-agent`) — all documented in [`bench/README.md`](bench/README.md).
-Pi is the only harness measured so far; Codex and Claude Code arms remain
-pending.
+This project measures Pi only and plans no other harness arms; anyone who
+wants measurements on another harness may plug one in — an option for third
+parties, not a project roadmap item.
 
 ## Build and test
 
@@ -430,8 +431,6 @@ Recorded as pending human decisions, never as claims:
 - An optional real isolation/sandbox layer, should one ever be pursued: it
   would require a SPEC revision, and guard would remain the PDP either way —
   no isolation exists today.
-- Benchmark arms on harnesses other than Pi (Codex, Claude Code): the bench
-  is harness-agnostic, but only Pi has been measured.
 - Centralized policy work for multi-repo policy management.
 
 ## License
