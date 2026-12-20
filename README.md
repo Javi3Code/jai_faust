@@ -136,8 +136,10 @@ These are enforced by tests, not by documentation:
   `find -exec`, nested carriers — anything the gate cannot judge lexically is
   DENIED with a named `unjudgeable_*` rule, never allowed, never prompted.
 - **A red-team corpus of 77 adversarial cases** (`testdata/guard-redteam.json`)
-  is enforced by `go test ./...`. Loosening a guard rule turns the build red;
-  the corpus has already caught two real tier bypasses.
+  is enforced by `go test ./...`: the count and the `faust/guard-suite/v1`
+  schema are pinned by `TestRedTeamCorpusCount` in `internal/guard`, so the
+  documented number cannot drift from the artifact. Loosening a guard rule
+  turns the build red; the corpus has already caught two real tier bypasses.
 
 ## The manifest
 
