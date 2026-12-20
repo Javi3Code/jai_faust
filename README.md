@@ -18,6 +18,22 @@ jai_faust states what exists, what it needs, and whether the machine has
 granted it. The harness decides what to load; the contract decides what is
 allowed to load.
 
+## Quickstart
+
+In a fresh repository, run these four commands first:
+
+```console
+$ jai_faust init --name myrepo --short myrepo --purpose "what this repo is for"
+$ jai_faust detect
+$ jai_faust validate
+$ jai_faust guard --stage pre-tool
+```
+
+- `init` writes `jai_faust.yml`, the contract this repo declares (`--pack go|python|node|rust` templates the stack and build/test commands; `--agents-md` also installs the AGENTS.md pointer).
+- `detect` prints inferred boundary candidates with the evidence behind each row — a draft for a human, never authority; read-only.
+- `validate` checks `jai_faust.yml` against the contract (exit 0 ok, 2 invalid, 3 not found).
+- `guard --stage pre-tool` reads one command line from stdin and serves the verdict: exit 0 allow, non-zero deny.
+
 ## Capability map
 
 Every surface below is in the shipped binary (`go run ./cmd/jai_faust`), served
@@ -27,6 +43,7 @@ as a machine-readable tree by `jai_faust schema --json`.
 contract      validate  schema  detect  ls  show  init  add  edit  rm  scan
 runtime       up  down  status  guard
 provisioning  launch  job  plan                      (v5)
+session       session                                (integration layer)
 expander      suite plan | apply | check | lock      (v3)
 grants        grant  mcp                             (v4)
 attribution   baseline  check  delta
@@ -49,6 +66,14 @@ toolbox       receipt verify  diff check
   under its `jobs/<id>` grant, no resident scheduler; `plan` is the resolved
   landing plan: capabilities with grant state, commands, checks, boundaries,
   context, and the owner-only grant path.
+- **Session** — `session [path] [--parent <dir>] --json` resolves the
+  per-repo session document over the `session/` integration layer: rules,
+  tools, subagents and prompts composed with the optional `--parent <dir>`
+  manifest (per section the nearest wins, every section carrying its
+  provenance), capabilities with the store-computed grant status, and
+  `contract_generation`. Read-only: no writes, no spawns, byte-identical on
+  repeat. `plan --json` carries the same handover as the additive `session`
+  object.
 - **Expander (v3)** — `suite plan|apply|check|lock` resolves declared
   capabilities against the lockfile (`faust.lock`) and resolved identities.
 - **Grants (v4)** — `grant` (`--list`, `--add`, `--allow`, `--revoke`,
@@ -159,6 +184,23 @@ $ echo 'cat odd/tasks/feature.md' | jai_faust guard --stage pre-tool --json
 The always-blocked tier fires the same way, with rule `always_blocked` and a
 reason that names the hardcoded tier. There is no flag escape: a boundary deny
 is revisable through the committed manifest; the tier is not revisable at all.
+
+The full trust model — what guard is, what it is not, and the PDP/PEP split
+between jai_faust and the harness — lives in [SECURITY.md](SECURITY.md).
+
+## Wiring the gate
+
+The integration contract, in one paragraph: the harness pipes one command line
+into `jai_faust guard --stage pre-tool` on stdin and acts on the verdict —
+exit 0 allow; non-zero deny, with the rule, the reason and the additive
+`data.next` remediation strings. `guard --hook git|ci` prints the integration
+scripts for git and CI.
+
+Builders of agents consume the session layer either as the library
+`github.com/Javi3Code/jai_faust/session` (`Resolve`, `SelectPrompts`) or via
+the `session` CLI command. jai_faust serves, never installs: it never writes
+another harness's configuration, never grants, and spawns only under a
+matching machine grant. See [SECURITY.md](SECURITY.md) for the trust model.
 
 ## Reading the contract: `show --task`
 
