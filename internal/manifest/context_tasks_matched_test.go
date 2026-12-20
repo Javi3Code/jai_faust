@@ -90,6 +90,52 @@ func TestSelectTaskRouteWithMatchesNoMatchAndNoRoutes(t *testing.T) {
 	}
 }
 
+// PRESERVE (faust-audit-round2 S6, R2-duplicate-route-selection): the
+// one-pass face SelectTaskRoutes keeps its previous behavior when the
+// winner-selection loop is unified behind one shared implementation — the
+// same winner and matched triggers as SelectTaskRoute/SelectTaskRouteWithMatches,
+// the same matched ids as MatchTaskRoutes, ties broken by declaration order,
+// and MatchedRouteIDs [] (never nil) when nothing matches.
+func TestSelectTaskRoutesKeepsTheSameWinnerAndIds(t *testing.T) {
+	tasks := []ContextTask{
+		{ID: "wide", Triggers: []string{"build", "compile"}},
+		{ID: "narrow", Triggers: []string{"build"}},
+		{ID: "ship", Triggers: []string{"release"}},
+	}
+	sel := SelectTaskRoutes(tasks, "build and compile")
+	if sel.Route == nil || sel.Route.ID != "wide" {
+		t.Fatalf("route = %v, want wide (most hits)", sel.Route)
+	}
+	if want := []string{"build", "compile"}; !reflect.DeepEqual(sel.MatchedTriggers, want) {
+		t.Fatalf("matched triggers = %v, want %v", sel.MatchedTriggers, want)
+	}
+	if want := []string{"wide", "narrow"}; !reflect.DeepEqual(sel.MatchedRouteIDs, want) {
+		t.Fatalf("matched ids = %v, want %v", sel.MatchedRouteIDs, want)
+	}
+
+	// Tie (one hit each for wide and narrow): declaration order decides the
+	// winner; ids stay in declaration order.
+	sel = SelectTaskRoutes(tasks, "build")
+	if sel.Route == nil || sel.Route.ID != "wide" {
+		t.Fatalf("route = %v, want wide (tie by declaration order)", sel.Route)
+	}
+	if want := []string{"wide", "narrow"}; !reflect.DeepEqual(sel.MatchedRouteIDs, want) {
+		t.Fatalf("matched ids = %v, want %v", sel.MatchedRouteIDs, want)
+	}
+
+	// No match: no route, no triggers, and ids [] — never nil.
+	sel = SelectTaskRoutes(tasks, "water the plants")
+	if sel.Route != nil {
+		t.Fatalf("route = %v, want nil on no match", sel.Route)
+	}
+	if sel.MatchedTriggers != nil {
+		t.Fatalf("matched triggers = %v, want nil on no match", sel.MatchedTriggers)
+	}
+	if sel.MatchedRouteIDs == nil || len(sel.MatchedRouteIDs) != 0 {
+		t.Fatalf("matched ids = %v, want empty non-nil on no match", sel.MatchedRouteIDs)
+	}
+}
+
 // PRESERVE: the observing form never changes the routing outcome — for the
 // same inputs SelectTaskRoute and SelectTaskRouteWithMatches pick the same
 // route (the existing selector tests pin the outcome itself).

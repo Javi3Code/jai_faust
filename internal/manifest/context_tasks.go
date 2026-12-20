@@ -202,17 +202,14 @@ func MatchTaskRoutes(tasks []ContextTask, task string) []string {
 	return ids
 }
 
-// SelectTaskRouteWithMatches is the observing form of SelectTaskRoute
-// (faust-intent-precision S2): it returns the same winning route plus the
-// literal trigger strings of that route which matched the task string, in
-// declaration order. The matches are recorded inside the SAME matchTaskRoutes
-// pass the winner is picked from — one matching rule, one hit count, one
-// winner — so the observed triggers can never disagree with the route that
-// won, and the routing outcome is byte-identical to SelectTaskRoute. The
-// reported triggers are the declared literals, never the lowered form. It
-// returns (nil, nil) when no trigger hits or no route is declared.
-func SelectTaskRouteWithMatches(tasks []ContextTask, task string) (*ContextTask, []string) {
-	matches := matchTaskRoutes(tasks, task)
+// pickBestRoute is the ONE winner-selection implementation of the package
+// (faust-audit-round2 S6, R2-duplicate-route-selection): the index of the
+// route with the most trigger hits, ties broken by declaration order (first
+// declared wins), or -1 when no route matched. bestHits starts at 0 and only
+// matched routes carry hits > 0, so the strict > keeps the first declared
+// route on ties. SelectTaskRouteWithMatches and SelectTaskRoutes both consume
+// it — neither face restates the tie-breaking rule.
+func pickBestRoute(matches []taskRouteMatch) int {
 	bestHits := 0
 	bestIdx := -1
 	for i := range matches {
@@ -221,6 +218,22 @@ func SelectTaskRouteWithMatches(tasks []ContextTask, task string) (*ContextTask,
 			bestIdx = i
 		}
 	}
+	return bestIdx
+}
+
+// SelectTaskRouteWithMatches is the observing form of SelectTaskRoute
+// (faust-intent-precision S2): it returns the same winning route plus the
+// literal trigger strings of that route which matched the task string, in
+// declaration order. The matches are recorded inside the SAME matchTaskRoutes
+// pass the winner is picked from — one matching rule, one hit count, one
+// winner (pickBestRoute) — so the observed triggers can never disagree with
+// the route that won, and the routing outcome is byte-identical to
+// SelectTaskRoute. The reported triggers are the declared literals, never the
+// lowered form. It returns (nil, nil) when no trigger hits or no route is
+// declared.
+func SelectTaskRouteWithMatches(tasks []ContextTask, task string) (*ContextTask, []string) {
+	matches := matchTaskRoutes(tasks, task)
+	bestIdx := pickBestRoute(matches)
 	if bestIdx == -1 {
 		return nil, nil
 	}
@@ -245,22 +258,18 @@ type TaskRouteSelection struct {
 // its matched triggers of SelectTaskRouteWithMatches plus the matched route
 // ids of MatchTaskRoutes, observed together from the same matchTaskRoutes
 // result. It never restates the matching rule and never picks a second
-// winner.
+// winner — winner selection is the shared pickBestRoute (faust-audit-round2
+// S6, R2-duplicate-route-selection); the matched-id slice is still built in
+// one pass over the same match data.
 func SelectTaskRoutes(tasks []ContextTask, task string) TaskRouteSelection {
 	matches := matchTaskRoutes(tasks, task)
 	sel := TaskRouteSelection{MatchedRouteIDs: []string{}}
-	bestHits := 0
-	bestIdx := -1
 	for i := range matches {
 		if matches[i].matched {
 			sel.MatchedRouteIDs = append(sel.MatchedRouteIDs, tasks[i].ID)
 		}
-		if matches[i].hits > bestHits {
-			bestHits = matches[i].hits
-			bestIdx = i
-		}
 	}
-	if bestIdx != -1 {
+	if bestIdx := pickBestRoute(matches); bestIdx != -1 {
 		sel.Route = &tasks[bestIdx]
 		sel.MatchedTriggers = matches[bestIdx].triggers
 	}

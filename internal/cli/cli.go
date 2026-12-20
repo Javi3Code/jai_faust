@@ -92,11 +92,12 @@ type flags struct {
 	// (faust-audit-round2 S6, R3-001): the parser accepts them only in the
 	// argv shapes where show --routes can pair with them, and the combination
 	// is refused as an explicit mutual exclusion; every other shape keeps the
-	// plain unknown-flag refusal it has always had.
-	FieldPath   string // --field <path>: parsed only beside --routes, then refused as a mutual exclusion
-	HasField    bool
-	SectionName string // --section <name>: same pairing rule as --field
-	HasSection  bool
+	// plain unknown-flag refusal it has always had. Only the presence flags
+	// are state (faust-audit-round2 S6, R2-dead-fieldpath-sectionname): no
+	// code consumes a parsed --field path or --section name, so the parser
+	// records presence alone and drops the value.
+	HasField   bool // --field <path> present (value parsed, never stored)
+	HasSection bool // --section <name> present (same pairing rule as --field)
 
 	// scan-only flags (rejected by every other command, SPEC §4.3)
 	ScanRoots []string
@@ -955,11 +956,12 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
 				}
 				i++
+				// The value is parsed and dropped: nothing consumes a field path
+				// or section name (R2-dead-fieldpath-sectionname) — the refusal
+				// only needs the presence flags.
 				if a == "--field" {
-					f.FieldPath = args[i]
 					f.HasField = true
 				} else {
-					f.SectionName = args[i]
 					f.HasSection = true
 				}
 			case "--strict":
