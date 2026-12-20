@@ -807,3 +807,53 @@ func judgeMessageText(raw json.RawMessage) (string, error) {
 	}
 	return strings.TrimSpace(strings.Join(parts, "\n\n")), nil
 }
+
+// judgeLaunchCommand resolves the judge-leg launch command: the
+// --judge-agent flag wins, then BENCH_JUDGE_AGENT, and empty means the
+// default Pi path (the flag-less, env-less configuration every published
+// number was measured under).
+func judgeLaunchCommand(flagValue string, getenv func(string) string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	return getenv("BENCH_JUDGE_AGENT")
+}
+
+// resolveJudgeAgent obtains the judge call of a judge leg. A configured
+// launcher (a non-empty launch command, from --judge-agent or
+// BENCH_JUDGE_AGENT) replaces the Pi judge for ANY harness with no code
+// change: another harness supplies its own judge runs through its wrapper.
+// An empty launch keeps the default Pi path identical — judgeAgentFactory
+// exactly as before.
+func resolveJudgeAgent(launch, model, harness string) JudgeAgent {
+	if launch == "" {
+		return judgeAgentFactory(model, harness)
+	}
+	return judgeShellAgent(launch, model, harness)
+}
+
+// judgeShellAgent runs the configured launcher per judge call: the launch
+// command executes via `sh -c`, receives the complete neutral prompt on
+// stdin, and its stdout is the final assistant message the judge parser
+// reads. The child environment stays the minimal judge environment plus
+// the leg identity (BENCH_JUDGE_MODEL, BENCH_JUDGE_HARNESS) so a
+// per-harness launcher can pick the right model and harness; no BENCH_ARM,
+// BENCH_FLOW or artifact path ever reaches it. A non-zero exit is an
+// error naming the launch command and the launcher's own stderr tail: a
+// failed launcher makes the tree unjudgeable, never a silent pass.
+func judgeShellAgent(launch, model, harness string) JudgeAgent {
+	return func(prompt string) (string, error) {
+		cmd := exec.Command("sh", "-c", launch)
+		cmd.Env = append(judgeChildEnv(),
+			"BENCH_JUDGE_MODEL="+model,
+			"BENCH_JUDGE_HARNESS="+harness,
+		)
+		cmd.Stdin = strings.NewReader(prompt)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			return "", fmt.Errorf("judge launcher %q: %w: %s", launch, err, strings.TrimSpace(stderr.String()))
+		}
+		return stdout.String(), nil
+	}
+}

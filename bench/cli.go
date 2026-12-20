@@ -74,6 +74,7 @@ Commands:
       unscorable). Prints the per-run checks, the per-arm aggregate and
       the decision.
   bench judge --flow <name> --out <dir> --model <id> [--harness <id>]
+      [--judge-agent <cmd>]
       Scores every completed run of both arms under <out>/<flow> with two
       blind agent judges on disjoint lenses (task execution; communication
       and recovery). The two lenses see the same neutral bundle: the
@@ -81,7 +82,11 @@ Commands:
       outputs, touched/read paths and the final message, with every arm,
       flow, run, candidate and absolute-path marker redacted. Numeric
       disagreement calls one reconcile judge; there is no averaging and no
-      fallback. judge.json is written atomically in each artifact dir.
+      fallback. --judge-agent (or BENCH_JUDGE_AGENT when the flag is absent)
+      replaces the Pi judge with a launcher of any harness: the command runs
+      via sh -c, reads the neutral prompt on stdin and writes the final
+      assistant message on stdout; the default Pi path is unchanged when
+      neither is set. judge.json is written atomically in each artifact dir.
       Re-running with the same model/harness skips the tree; a different
       identity is an error, never an overwrite. Model and harness are the
       run's identity (SPEC §12.4). Exit 0 ok, 1 usage, 4 external failure.
@@ -162,6 +167,7 @@ type benchFlags struct {
 	budgetWallMS   int64
 	model          string
 	harness        string
+	judgeAgent     string
 	faustBin       string
 	help           bool
 }
@@ -268,6 +274,12 @@ func flagsOf(args []string, stderr io.Writer) (*benchFlags, bool) {
 			}
 			f.harness = v
 			i++
+		case "--judge-agent":
+			if v, ok = get(i+1, args[i]); !ok {
+				return nil, false
+			}
+			f.judgeAgent = v
+			i++
 		case "--jai_faust-bin":
 			if v, ok = get(i+1, args[i]); !ok {
 				return nil, false
@@ -348,6 +360,7 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 		CandidateProse: f.candidateProse,
 		Out:            f.out,
 		FaustBin:       f.faustBin,
+		Harness:        f.harness,
 		PreGrant:       preGrant,
 		GrantsPath:     grantsPath,
 		Exec:           AgentExecutor(flow, f.agent, f.budgetTokens, f.budgetWallMS, f.model, f.harness, f.faustBin, grantsPath),
@@ -379,11 +392,18 @@ func cliRun(args []string, stdout, stderr io.Writer) int {
 				identity += fmt.Sprintf(" pregrant=exit%d(manifest=%v)", rec.PreGrant.Exit, rec.PreGrant.Manifest)
 			}
 		}
+		// The harness label of the batch, named only when one was given: an
+		// unlabeled batch keeps its exact published output (the wrapper then
+		// records its own harness identity in run.json).
+		harness := ""
+		if rec.Harness != "" {
+			harness = " harness=" + rec.Harness
+		}
 		if rec.Err != nil {
-			fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s%s FAILED: %v\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin, identity, rec.Err)
+			fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s%s%s FAILED: %v\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin, identity, harness, rec.Err)
 			continue
 		}
-		fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s%s\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin, identity)
+		fmt.Fprintf(stdout, "run=%s arm=%s dir=%s faust_bin=%s%s%s\n", rec.Run, rec.Arm, rec.ArtifactDir, rec.FaustBin, identity, harness)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "bench: %v\n", err)
@@ -506,7 +526,7 @@ func cliJudge(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "bench: no completed runs under %s\n", base)
 		return exitOK
 	}
-	agent := judgeAgentFactory(f.model, f.harness)
+	agent := resolveJudgeAgent(judgeLaunchCommand(f.judgeAgent, os.Getenv), f.model, f.harness)
 	failed := 0
 	for _, r := range runs {
 		rec, err := judgeArtifact(flow, r.dir, f.model, f.harness, agent)

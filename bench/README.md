@@ -86,7 +86,9 @@ the flow's targets: `--agent '<wrapper> --service-port <port> --service-url
   (missing, malformed or identity-mismatched artifacts) is a failure, not a
   default value.
 - Model and harness are the run's identity: record them via `--model` and
-  `--harness`, and compare before trusting a decision.
+  `--harness`, and compare before trusting a decision. The model-binding
+  rule below makes `--model` a claim about what actually executed, not a
+  label to fill in after the fact.
 - The decision rule: the jai_faust arm contributes only if it is no worse on
   every deterministic check than prose **and** strictly better on cost —
   fewer tokens, or, on a token tie, less wall clock. Equal cost is a tie and
@@ -118,6 +120,59 @@ into the same directory: `task_probe.json` (the runner's measurement of the
 task package's tests, the record `task_test_passes` is decided by),
 `run.failed` (a failed arm execution — scoring refuses such a tree), and
 `pregrant.json` (the batch's machine-owner pre-grant in this copy).
+
+## Harnesses: the `--harness` label and the model-binding rule
+
+The bench is harness-agnostic: the runner never names a harness in code.
+
+- **`--harness <label>`** records the harness identity of the batch in the
+  run metadata: the runner's run line (`harness=<label>`) and every
+  `run.json` (the label reaches the agent as `BENCH_HARNESS`). With the flag
+  absent the default is unchanged: `BENCH_HARNESS` is not set and the Pi
+  wrapper records its own harness identity (e.g. `pi 1.8.0`, its
+  `--version` output).
+- **Model-binding rule: the recorded model == the executed model.**
+  `--model <model-id>` is recorded in `run.json` and must be the model the
+  harness actually executed for that run — not a label chosen afterwards.
+  A run whose recorded model differs from the executed model is not evidence
+  about that model; compare `run.json` identity before trusting a decision,
+  and keep one model per comparison.
+
+### Adding another harness (e.g. Codex or Claude Code)
+
+No Go change is needed; two artifacts per harness:
+
+1. **A wrapper executable**, plugged in through the existing `--agent` flag
+   (`--agent '<launch command>'`). It must honour the same environment
+   contract — `BENCH_ARTIFACTS`, `BENCH_ARM`, `BENCH_REPO`, `BENCH_FLOW`,
+   `BENCH_BUILD_CMD`, `BENCH_TEST_CMD`, `BENCH_BUDGET_TOKENS`,
+   `BENCH_BUDGET_WALL_MS`, `BENCH_MODEL`, `BENCH_HARNESS`, `BENCH_PROMPT`,
+   `BENCH_SKILLS` — and write the same artifact files under
+   `$BENCH_ARTIFACTS`: `run.json`, `commands.jsonl`, `touched.txt`,
+   `read.txt`, and the final assistant message (`final_message` in
+   `run.json`). Its `run.json` must satisfy the model-binding rule: `model`
+   is the model that executed, `harness` names the harness label.
+2. **A judge-leg launcher**, plugged in through `--judge-agent '<cmd>'` on
+   `bench judge` (or the `BENCH_JUDGE_AGENT` environment variable; the flag
+   wins over the environment). The launcher runs via `sh -c`, receives the
+   neutral judge prompt on stdin, and writes the final assistant message on
+   stdout; it is handed the leg identity as `BENCH_JUDGE_MODEL` and
+   `BENCH_JUDGE_HARNESS`. A non-zero exit makes the tree unjudgeable (exit
+   4), never a silent pass. With neither set, the default Pi judge path is
+   byte-for-byte the one the published numbers used.
+
+```
+# Example: measure a Codex wrapper against the same fixture pair.
+go run ./bench/cmd/bench run --flow <flow> --runs 6 \
+  --agent "$PWD/bench/wrapper-codex/codex-wrapper" \
+  --candidate-jai_faust <jai_faust-arm> --candidate-prose <prose-arm> \
+  --model <model-id> --harness "codex <version>" \
+  --jai_faust-bin <bin-dir>/jai_faust --out <out>
+
+go run ./bench/cmd/bench judge --flow <flow> --out <out> \
+  --model <model-id> --harness "codex <version>" \
+  --judge-agent "$PWD/bench/wrapper-codex/judge-launcher"
+```
 
 ## Scoring
 

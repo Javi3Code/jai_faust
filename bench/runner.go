@@ -68,7 +68,10 @@ type PreGrantFunc func(ctx context.Context, arm Arm, copyDir, artifactDir string
 // the other executions still happen (R4-002). FaustBin is the validated
 // --jai_faust-bin path the batch exposed to the agent (empty when the flag
 // was not given), so a result can state the tool it ran against (SPEC
-// §12.4). Identity is the commit sha of the single pristine commit the
+// §12.4). Harness is the --harness label of the batch (empty when the flag
+// was not given: the wrapper then records its own harness identity), so the
+// runner's own record names the harness the run was measured under.
+// Identity is the commit sha of the single pristine commit the
 // disposable copy was given (empty when the flow does not need one): it is
 // the identity every base comparison of that run resolves against.
 type RunRecord struct {
@@ -78,6 +81,7 @@ type RunRecord struct {
 	ArtifactDir string
 	CopyDir     string
 	FaustBin    string
+	Harness     string
 	Identity    string
 	// GrantsPath is the machine grants file the batch pre-granted into and
 	// pointed the agent at (empty when the flow needs no pre-grant).
@@ -111,6 +115,11 @@ type Runner struct {
 	// (absolute, executable regular file) and never refreshed at run
 	// time: the binary the caller built is the one used.
 	FaustBin string
+	// Harness is the --harness label of the batch (bench run --harness):
+	// it reaches every arm through BENCH_HARNESS and is recorded in the
+	// runner's run metadata. Empty means the flag was not given and the
+	// wrapper records its own harness identity — the default is unchanged.
+	Harness string
 	// GitBin is the git executable used to give an identity-needing copy
 	// its single pristine commit (empty means "git" from PATH). It exists
 	// so tests can prove the loud failure of a batch whose copies cannot
@@ -261,6 +270,7 @@ func (r *Runner) runOne(ctx context.Context, arm Arm, candidate, label string) (
 		ArtifactDir: artifactDir,
 		CopyDir:     copyDir,
 		FaustBin:    r.FaustBin,
+		Harness:     r.Harness,
 	}
 	// The copy is committed before the agent starts, for a flow whose checks
 	// need a tree identity: one commit of the pristine candidate tree, the
