@@ -197,7 +197,14 @@ surface. Rendered by `show` and `session`: the JSON `budgets` key carries
 the declared members only and is omitted when the group is absent; text
 mode renders one compact line when declared. A per-manifest declaration:
 `session` carries it from the nearest manifest only — it does not compose
-across `--parent` (a later unit may revisit monorepo composition).
+across `--parent` (a later unit may revisit monorepo composition). The
+`session` nearest-manifest budgets re-read is fail-closed — the same rule
+the hooks re-read follows (§10.9, R1-003): an unreadable manifest on the
+re-read is `config_invalid` (2) classified as an I/O failure, and a re-read
+that decodes with issues is `config_invalid` (2) carrying the violation
+text — never a silent nil that omits the additive `budgets` key with no
+warning. The absence floor is kept: a genuinely budget-free manifest yields
+no `budgets` key, exit 0.
 
 **`registry_signature`**: canonicalization splits the manifest bytes on `\n`,
 drops every column-0 line starting with `registry_signature:`, rejoins, and

@@ -89,7 +89,14 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 	// a per-manifest declaration that does not compose across --parent.
 	// Read-only: the file was just decoded successfully by Resolve; the
 	// re-read is a second look at the same bytes, never a new authority.
-	budgets := nearestManifestBudgets(manifestPath)
+	// Fail-closed (mirrors the R1-003 hooks fix): an unreadable or invalid
+	// manifest on the re-read is config_invalid (2), never a silent nil that
+	// omits the key with no warning; the absence floor for a genuinely
+	// budget-free manifest is kept.
+	budgets, budgetsCode := nearestManifestBudgets(f, manifestPath, stdout)
+	if budgetsCode != 0 {
+		return budgetsCode
+	}
 	// harness-major T2: the additive hooks surface rides the same way — from
 	// the NEAREST manifest only, a per-manifest declaration that does not
 	// compose across --parent, omitted when the manifest declares no hooks.
@@ -184,19 +191,39 @@ type sessionNearestData struct {
 
 // nearestManifestBudgets reads the nearest manifest the session was composed
 // from and returns its declared budgets group, or nil when the manifest
-// declares none. session.Resolve has already decoded the file successfully,
-// so a re-read failure or a decode issue is unreachable in practice; it
-// yields nil (the group is absent → unlimited) rather than failing a read
-// over declarative knowledge. budgets is a per-manifest declaration: it
-// comes from the nearest manifest only and never composes across --parent.
-func nearestManifestBudgets(manifestPath string) *sessionBudgets {
+// declares none. Fail-closed (mirrors the R1-003 hooks fix): session.Resolve
+// has already decoded the file successfully, so a re-read failure or a
+// decode issue is unreachable in practice — but it is never a silent nil
+// either: an I/O failure is config_invalid (2) classified as an unreadable
+// manifest, and a re-read that decodes with issues is config_invalid (2)
+// carrying the violation text — the same classification the hooks re-read
+// (nearestManifestHooks) and the task-slice re-read (sessionTaskSliceFor)
+// use. The additive absence floor is kept: a genuinely budget-free manifest
+// yields nil (the key is omitted), exit 0. budgets is a per-manifest
+// declaration: it comes from the nearest manifest only and never composes
+// across --parent.
+func nearestManifestBudgets(f flags, manifestPath string, stdout io.Writer) (*sessionBudgets, int) {
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return nil
+		// An I/O failure reading the manifest: config_invalid (2), but an
+		// unreadable file — never reported as a manifest violation.
+		return nil, sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestUnreadableNext(), stdout)
 	}
 	m, issues := manifest.Parse(data)
-	if len(issues) > 0 || m.Budgets == nil {
-		return nil
+	if len(issues) > 0 {
+		// A re-read that decodes with issues: a manifest violation,
+		// config_invalid (2), never a silent omission of the additive key.
+		msgs := make([]string, 0, len(issues))
+		for _, iss := range issues {
+			msgs = append(msgs, iss.Code+": "+iss.Message)
+		}
+		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
+	}
+	if m.Budgets == nil {
+		// The absence floor: a genuinely budget-free manifest yields nil
+		// (the key is omitted), exit 0 — byte-identical to before the group
+		// existed.
+		return nil, 0
 	}
 	b := m.Budgets
 	return &sessionBudgets{
@@ -204,7 +231,7 @@ func nearestManifestBudgets(manifestPath string) *sessionBudgets {
 		MaxCommands:     b.MaxCommands,
 		MaxWallSeconds:  b.MaxWallSeconds,
 		MaxWritesBytes:  b.MaxWritesBytes,
-	}
+	}, 0
 }
 
 // nearestManifestHooks reads the nearest manifest the session was composed
