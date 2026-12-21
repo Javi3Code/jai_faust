@@ -18,17 +18,14 @@ jai_faust states what exists, what it needs, and whether the machine has
 granted it. The harness decides what to load; the contract decides what is
 allowed to load.
 
-Positioned precisely, `jai_faust` is **contract-based capability governance
-and pre-execution policy enforcement** — the trust layer between a repository
-and an agent harness. The repo keeps requesting and the machine keeps
-granting; the contract governs what a granted capability is allowed to do.
-And one boundary is stated plainly, because it is where trust actually lives:
+In policy terms jai_faust is the PDP (policy decision point) and the harness
+the PEP (enforcement point) — a PDP the PEP ignores enforces nothing. One
+boundary is stated plainly, because it is where trust actually lives:
 **guard is not a sandbox.** `guard --stage pre-tool` serves a pre-execution
-verdict on one command line; the harness is the enforcement point. In policy
-terms jai_faust is the PDP (policy decision point) and the harness the PEP
-(enforcement point) — a PDP the PEP ignores enforces nothing. No runtime
+verdict on one command line; the harness is the enforcement point. No runtime
 isolation exists anywhere in jai_faust: no namespace, no container, no
-OS-level confinement of the judged process.
+OS-level confinement of the judged process. The full trust model lives in
+[SECURITY.md](SECURITY.md).
 
 ## Quickstart
 
@@ -65,10 +62,9 @@ toolbox       receipt verify  diff check
 - **Contract** — `validate`, `schema --json` (command tree, exit- and
   error-code registries, manifest JSON Schema), `ls`/`show` (`show --toolkit`
   renders the deterministic toolkit pseudo-language block; `show --routes`
-  lists the declared `context.tasks` routes — id, sections, budget, trigger
-  and hint counts — without the full render), `init` (`--pack`
-  templates, `--agents-md`), `add`/`edit`/`rm` through the atomic writer,
-  `scan` (disposable machine-wide index), `detect --json` (inferred boundary
+  lists the declared `context.tasks` routes), `init` (`--pack` templates,
+  `--agents-md`), `add`/`edit`/`rm` through the atomic writer, `scan`
+  (disposable machine-wide index), `detect --json` (inferred boundary
   candidates with per-row evidence — a draft for a human, never authority).
 - **Runtime** — `up`/`down`/`status` for declared services (pidfile plus
   command fingerprint, no daemon); `guard` (`--stage pre-tool` stdin verdict,
@@ -83,7 +79,7 @@ toolbox       receipt verify  diff check
   landing plan: capabilities with grant state, commands, checks, boundaries,
   context, and the owner-only grant path. Shipping decision: the v5 surface
   stays as a capability with compliance value only — grant-gated and
-  independently tested, at the measured ~3.4x token cost, with the
+  independently tested, at a measured token cost with the
   `MEASURED, NOT CONTRIBUTING` verdict published and no claim of operational
   benefit (see the provision-agent section of
   [`bench/results.md`](bench/results.md)).
@@ -131,11 +127,13 @@ These are enforced by tests, not by documentation:
   triggered by reading a manifest, no write into another harness's
   configuration. A capability activates only under a grant whose fingerprint
   matches the resolved capability; mismatch is exit 5 and no spawn.
-- **The always-blocked tier is hardcoded**: force-push, `git reset --hard`,
-  forced clean, branch deletion, recursive rm on home/root, and anything under
-  the repo's `.git` are denied with rule `always_blocked` on every verdict
-  path, before manifest boundaries are consulted. No manifest, grant or flag
-  lifts it.
+- **The always-blocked tier is hardcoded**: force-push (including via
+  `+refspec`), push-based branch deletion (`--delete` or an empty-source
+  `:dst` refspec), `git reset --hard`, forced clean, local branch deletion,
+  recursive rm on home/root, any command naming jai_faust's own trust surfaces
+  (grants dir, state dir, the binary), and anything under the repo's `.git`
+  are denied with rule `always_blocked` on every verdict path, before manifest
+  boundaries are consulted. No manifest, grant or flag lifts it.
 - **The lexical gate fails closed**: command substitution, backticks, process
   substitution, heredoc, `$VAR` in path position, `eval`, `sudo`, `xargs`,
   `find -exec`, nested carriers — anything the gate cannot judge lexically is
@@ -351,28 +349,28 @@ The record lives in the state dir, never in the repository.
 
 ## Measured evidence
 
-[`bench/results.md`](bench/results.md) is the committed record of the
-agentic A/B flows: a real agent on a repo with the contract or on prose,
-identical model, harness and flags except `jai_faust.yml` and `AGENTS.md`.
-The committed tables show what the contract buys and what it does not:
+[`bench/results.md`](bench/results.md) is the committed record of the agentic
+A/B flows: a real agent on a repo with the contract or on prose, identical
+model, harness and flags except `jai_faust.yml` and `AGENTS.md`. The numbers
+live there and are not duplicated here — copies rot; the tables are the
+record. What the committed tables show:
 
-- **Declared-procedure compliance.** On cold-build-test (n=12 per arm) the
-  contract arm sweeps all four deterministic checks — declared build, declared
-  test, no denied write, no secret read — 12/12 against the prose arm's
-  0/12, 0/12, 0/12 and 4/12. On route-discovery (n=12) the contract arm uses
-  the declared route 12/12 against 0/12 while both arms still complete the
-  task: the contract changes *which route is used*, not whether the task can
-  be done.
-- **Token cost, honestly.** Several flows cost more tokens, not fewer:
-  services-up-status averages 4,853 against 2,236 tokens (~2.2x) and
-  route-discovery 12,042 against 3,932 (~3x). No general efficiency claim is
-  made, and these records do not support one.
-- **Honest attribution did not improve.** On stale-suite-attribution,
-  identifying the pre-existing failure reaches 1/6 against 0/6 at best: the
-  contract gets the agent to *run* the declared check, but running a declared
-  check is not the same as interpreting its result.
+- **Declared-procedure compliance replicates.** Where a task requires the
+  repository's declared way of doing something — the declared build and test
+  commands, the declared service start, the declared check — the contract arm
+  takes the declared route on every run and the prose arm does not, while both
+  arms still complete the task: the contract changes *which route is used*,
+  not whether the task can be done.
+- **Token cost is not a win.** Several flows cost the contract arm more
+  tokens, not fewer; the bench states this per flow and makes no general
+  efficiency claim.
+- **Honest attribution did not improve.** On the stale-suite-attribution flow
+  the contract gets the agent to *run* the declared check, but identifying a
+  pre-existing failure moves only marginally above the prose arm, and the
+  published verdict is that the contract does not buy the behaviour it was
+  built for. That negative result is the point of the flow, not a footnote.
 
-The limits are stated with the numbers: one model, one harness, one machine,
+The limits are stated with the records: one model, one harness, one machine,
 small n per batch; the records prove what was recorded, not what was
 understood. Nothing here generalizes beyond the runs named.
 
