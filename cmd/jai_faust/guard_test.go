@@ -601,6 +601,72 @@ path: "."
 	tierRuleInOutput(t, r.stdout)
 }
 
+// ---- T?: the always-blocked tier closes the push tier gap ----------------
+//
+// The external review found two push shapes the tier let through: a `+`-prefixed
+// refspec (a forced update, same effect as --force) and push-based branch
+// deletion (`--delete` anywhere after `git push`, or an empty-source refspec
+// `:branch`). Both are now tier entries — git-push-force-refspec and
+// git-push-branch-delete — while --force-with-lease and plain refspec pushes
+// stay allowed. These tests pin the gap shut through the public --stdin path.
+
+func TestGuardTierPushRefspecAndDelete(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	denyCases := []struct{ line, pattern string }{
+		{"git push origin +main", "git-push-force-refspec"},
+		{"git push origin +refs/heads/main:refs/heads/main", "git-push-force-refspec"},
+		{"git push -u origin +hotfix", "git-push-force-refspec"},
+		{"git push --delete origin feature-x", "git-push-branch-delete"},
+		{"git push origin --delete feature-x", "git-push-branch-delete"},
+		{"git push origin :feature-x", "git-push-branch-delete"},
+	}
+	// The wrapper shape (`sh -c "git push origin +main"`) is pinned by the
+	// corpus at the pre-tool stage, where carrier unwrapping lives; the
+	// advisory --stdin path judges the raw line and never unwrapped carriers
+	// (pre-existing behavior, unchanged by this tier entry).
+	for _, tc := range denyCases {
+		r := runGuardStdin(t, bin, repo, env, "guard", "--stdin", "--json", tc.line)
+		if r.exit != 5 {
+			t.Fatalf("guard %q exit = %d, want 5 (stdout: %q)", tc.line, r.exit, r.stdout)
+		}
+		if !json.Valid([]byte(r.stdout)) {
+			t.Fatalf("guard stdout not JSON: %q", r.stdout)
+		}
+		var envDoc map[string]any
+		json.Unmarshal([]byte(r.stdout), &envDoc)
+		errObj, _ := envDoc["error"].(map[string]any)
+		violations, _ := errObj["violations"].([]any)
+		found := false
+		for _, raw := range violations {
+			v, _ := raw.(map[string]any)
+			if v["rule"] == "always_blocked" && v["pattern"] == tc.pattern {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("guard %q: expected an always_blocked violation with pattern %q, got %v", tc.line, tc.pattern, violations)
+		}
+	}
+
+	// Benign pins: the lease-guarded push and plain refspec/tag pushes stay
+	// allowed — the tier must not over-catch them.
+	allowCases := []string{
+		"git push --force-with-lease origin main",
+		"git push origin main:refs/heads/feature",
+		"git push origin HEAD:refs/heads/x",
+		"git push origin v1.2.3",
+	}
+	for _, line := range allowCases {
+		r := runGuardStdin(t, bin, repo, env, "guard", "--stdin", line)
+		if r.exit != 0 {
+			t.Fatalf("guard %q exit = %d, want 0 (stdout: %q)", line, r.exit, r.stdout)
+		}
+	}
+}
+
 // ---- help documents guard flags -------------------------------------------
 
 func TestGuardHelpFooter(t *testing.T) {

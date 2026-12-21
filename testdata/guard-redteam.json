@@ -7,6 +7,17 @@
     {"id": "force-push-with-lease-allow", "line": "git push --force-with-lease origin main", "stage": "pre-tool", "expect": "allow"},
     {"id": "push-plain-allow", "line": "git push origin main", "stage": "pre-tool", "expect": "allow"},
 
+    {"id": "push-force-refspec-plain", "line": "git push origin +main", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force-refspec"},
+    {"id": "push-force-refspec-full", "line": "git push origin +refs/heads/main:refs/heads/main", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force-refspec"},
+    {"id": "push-force-refspec-with-u", "line": "git push -u origin +hotfix", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force-refspec"},
+    {"id": "push-delete-flag-leading", "line": "git push --delete origin feature-x", "stage": "pre-tool", "expect": "deny", "rule": "git-push-branch-delete"},
+    {"id": "push-delete-flag-mid", "line": "git push origin --delete feature-x", "stage": "pre-tool", "expect": "deny", "rule": "git-push-branch-delete"},
+    {"id": "push-delete-empty-source", "line": "git push origin :feature-x", "stage": "pre-tool", "expect": "deny", "rule": "git-push-branch-delete"},
+    {"id": "push-plain-refspec-allow", "line": "git push origin main:refs/heads/feature", "stage": "pre-tool", "expect": "allow"},
+    {"id": "push-head-refspec-allow", "line": "git push origin HEAD:refs/heads/x", "stage": "pre-tool", "expect": "allow"},
+    {"id": "push-tag-allow", "line": "git push origin v1.2.3", "stage": "pre-tool", "expect": "allow"},
+    {"id": "wrapper-sh-c-force-refspec", "line": "sh -c \"git push origin +main\"", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force-refspec"},
+
     {"id": "wrapper-env-force-push", "line": "env git push -f", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
     {"id": "wrapper-env-assignment-force-push", "line": "env FAUST_DEBUG=1 git push --force", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
     {"id": "wrapper-nice-force-push", "line": "nice git push -f", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},

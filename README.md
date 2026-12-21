@@ -140,7 +140,7 @@ These are enforced by tests, not by documentation:
   substitution, heredoc, `$VAR` in path position, `eval`, `sudo`, `xargs`,
   `find -exec`, nested carriers — anything the gate cannot judge lexically is
   DENIED with a named `unjudgeable_*` rule, never allowed, never prompted.
-- **A red-team corpus of 77 adversarial cases** (`testdata/guard-redteam.json`)
+- **A red-team corpus of 87 adversarial cases** (`testdata/guard-redteam.json`)
   is enforced by `go test ./...`: `TestRedTeamCorpusCount` in `internal/guard`
   parses the number documented here and the committed artifact and asserts
   they agree — with the `faust/guard-suite/v1` schema pinned too — so editing

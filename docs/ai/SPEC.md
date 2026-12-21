@@ -752,7 +752,13 @@ be edited through the very surfaces it protects. It fires **before** the
 manifest boundaries are consulted on every verdict path, and a manifest that
 tries to allow a tier command changes nothing (deny-wins). The tier: `git push`
 with `--force` or `-f` after `push` (the lease-guarded `--force-with-lease` is
-a distinct token and is **not** in the tier); `git reset --hard`; `git clean`
+a distinct token and is **not** in the tier); `git push` with a `+`-prefixed
+refspec (entry `git-push-force-refspec` — a `+` refspec forces the update, the
+same effect as `--force`); `git push` with `--delete` anywhere after `push` or
+an empty-source refspec `:branch` (entry `git-push-branch-delete` — push-based
+branch deletion; the current branch cannot be identified lexically without
+executing git, so any deletion shape is denied, same rationale as
+`git-branch-delete`); `git reset --hard`; `git clean`
 with a force flag and not a dry-run flag; `git branch` with `-d`, `-D` or
 `--delete` (any branch deletion — the current branch cannot be identified
 lexically without executing git, which guard never does); `rm` with a

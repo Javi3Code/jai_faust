@@ -1,7 +1,7 @@
 package guard
 
 // Corpus count evidence (T7, S7; extended by faust-advisory-final T8/S10):
-// README.md documents a red-team corpus of 77 adversarial cases. This test
+// README.md documents a red-team corpus of 87 adversarial cases. This test
 // pins that documented count against the committed artifact itself — it
 // parses testdata/guard-redteam.json and asserts the schema id and the case
 // count — and, since S10, it ALSO parses the number README.md documents and
@@ -21,7 +21,7 @@ import (
 // redTeamCorpusCaseCount is the count README.md documents for
 // testdata/guard-redteam.json. Changing it means changing the README claim
 // in the same commit.
-const redTeamCorpusCaseCount = 77
+const redTeamCorpusCaseCount = 87
 
 // readmeRelPath is the repository README, the human record whose documented
 // corpus count this test parses.

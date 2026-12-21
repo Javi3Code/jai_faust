@@ -27,6 +27,15 @@ package guard
 //     `push`. Reason: a force-push rewrites shared history irreversibly. The
 //     lease-guarded `--force-with-lease` is a distinct token and is NOT in the
 //     tier (it fails closed against a moved remote rather than overwriting).
+//   - git-push-force-refspec — `git push` with any non-flag argument token
+//     starting with `+` (e.g. `+main`, `+refs/heads/main:refs/heads/main`).
+//     Reason: a `+` refspec forces the update, the same effect as --force.
+//   - git-push-branch-delete — `git push` with `--delete` anywhere after
+//     `push`, OR any non-flag argument token starting with `:` (an
+//     empty-source refspec such as `:feature-x`). Reason: push-based branch
+//     deletion; the current branch cannot be identified lexically without
+//     executing git, so any deletion shape is denied — same rationale as
+//     git-branch-delete.
 //   - git-reset-hard — `git reset` with `--hard`. Reason: it irreversibly
 //     discards uncommitted work.
 //   - git-clean-force — `git clean` with a flag token containing `f` (force)
@@ -176,6 +185,24 @@ func matchGitTier(tokens []string, input string) []Violation {
 			vs = append(vs, tierViolation("git-push-force", input,
 				"force-push rewrites shared history"))
 		}
+		// Force via refspec: a `+`-prefixed refspec forces the update, the
+		// same effect as --force. A flag token never starts with `+`, so the
+		// non-flag check is the discriminator.
+		for _, t := range rest {
+			if !strings.HasPrefix(t, "-") && strings.HasPrefix(t, "+") {
+				vs = append(vs, tierViolation("git-push-force-refspec", input,
+					"a `+` refspec forces the update, the same effect as --force"))
+				break
+			}
+		}
+		// Branch deletion via push: `--delete` anywhere after `push`, or an
+		// empty-source refspec (`:branch`). The current branch cannot be
+		// identified lexically without executing git, so any deletion shape
+		// is denied — same rationale as git-branch-delete.
+		if hasExactFlag(rest, "--delete") || hasEmptySourceRefspec(rest) {
+			vs = append(vs, tierViolation("git-push-branch-delete", input,
+				"push-based branch deletion: the current branch cannot be identified lexically without executing git, so any deletion shape is denied"))
+		}
 	case "reset":
 		if hasExactFlag(rest, "--hard") {
 			vs = append(vs, tierViolation("git-reset-hard", input,
@@ -202,6 +229,18 @@ func hasExactFlag(tokens []string, flags ...string) bool {
 			if t == f {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// hasEmptySourceRefspec reports whether any non-flag argument token starts
+// with `:` — an empty-source refspec (`:feature-x`, or a bare `:`), the
+// push-based branch-deletion shape.
+func hasEmptySourceRefspec(tokens []string) bool {
+	for _, t := range tokens {
+		if !strings.HasPrefix(t, "-") && strings.HasPrefix(t, ":") {
+			return true
 		}
 	}
 	return false
