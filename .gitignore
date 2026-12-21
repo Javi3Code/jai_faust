@@ -26,6 +26,9 @@ coverage.*
 # a docs/ directory.
 /docs/*
 !/docs/ai/
+# the refreshed announcement cut stays trackable under docs/promo/ (same
+# directory-reinclude rule as above: the negation must name the directory)
+!/docs/promo/
 # derived knowledge output of the doc-refs refresh tool (tools/docrefs/):
 # a regenerable cache that must never be committed; the four published
 # docs/ai/ documents above stay trackable
