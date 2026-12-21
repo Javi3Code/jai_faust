@@ -45,6 +45,40 @@ logic is unchanged since the `1379556` freeze except for the rename and
 the additive opt-in dimensions (localization split, provisioning), none of
 which alters a published check.
 
+The n=12 batches (flows #1, #2, #4 and #6), the provision-agent flow (#7)
+and the route-discovery judge leg were refreshed again on 2026-12-21
+(`odd/tasks/faust-next-units.md` S1), with the current binary. The refresh
+trees live in nested `refresh-bbec0ec/` directories inside the existing
+batch trees (`bench/runs-cold-n12/refresh-bbec0ec/`,
+`bench/runs-services-up-status-n12b/refresh-bbec0ec/`,
+`bench/runs-land-n12/refresh-bbec0ec/`, `bench/runs-land-n12e/refresh-bbec0ec/`,
+`bench/runs-v5b/refresh-bbec0ec/`), except route-discovery, whose first
+refresh attempt was interrupted at 11 of 24 trees and whose published batch
+is `bench/runs-route-discovery-n12/refresh-bbec0ec-2/` (the interrupted tree
+remains on disk, gitignored, and is recorded as an invalid partial batch in
+that section). The cold-build-test and services-up-status refresh trees were
+collected complete by the interrupted attempt and are reused after a
+completeness check (24 `run.json` per batch, exit 0 in every one); the
+route-discovery, land-and-consume (×2) and provision-agent refresh trees were
+run in this session. Binary: the reused cold-build-test and services-up-status
+trees carry a binary built from `bbec0ec` (the batch launcher's stdout names
+it; the binary's VCS stamp names revision `bbec0ec`, `vcs.modified=false`);
+the new trees carry a binary built from this tree's HEAD `5e436c6` (VCS stamp
+`5e436c621629`, `vcs.modified=false`). The only Go-code difference between
+`bbec0ec` and `5e436c6` is the additive declarative `budgets` group, which no
+fixture declares and no bench scoring or runner code touches, so the
+instrument is behaviourally identical across the two for every refreshed
+flow. The scorer is the current tree's scoring code (last commit touching
+`bench/score.go`: `92d20ef`). The judge leg was re-run over the refreshed
+route-discovery batch at judge revision `db1ee01` (the last commit touching
+`bench/judge.go`); the skill-entry judge numbers remain the historical
+pre-refresh citation because this unit refreshed no skill-entry batch. The
+stale-suite-attribution `bench/runs2` batch (the no-machine-pre-grant batch)
+was re-checked and still refuses under the current runner — the attribution
+flow requires `--jai_faust-bin`, and with it the runner always performs the
+machine pre-grant, so the no-pre-grant world `bench/runs2` measured cannot be
+reproduced — and its table is left untouched and labelled with its batch.
+
 Flow #3's numbers come from three further batches of its own
 (`bench/runs2`, `bench/runs3`, `bench/runs4`) and are not comparable with the
 flows #1 and #2 batch (SPEC §12.4 forbids comparing arms across instruments),
@@ -95,65 +129,71 @@ Source: `go run ./bench/cmd/bench score --flow cold-build-test --out
 bench/runs/refresh-3e65b9a`, scorer at `92d20ef`, no artifact edited by
 hand.
 
-### Larger-n batch: `bench/runs-cold-n12/` (2026-12-16)
+### Larger-n batch refresh: `bench/runs-cold-n12/refresh-bbec0ec/` (2026-12-21)
 
-A fresh, pre-registered batch for this flow at n=12
-(`odd/tasks/faust-completion-pass.md` S11), collected after the scorer was
-frozen at `1379556`; the freeze was re-verified before this publication (the
-last commit touching any scoring or runner code is `1379556` — "fix(bench):
-credit composed expansion lines in the landing probe" — and those files are
-clean against HEAD). Batch `bench/runs-cold-n12/` (gitignored, disposable),
-`--runs 12`, identical instrument: model
-`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
-on `http://127.0.0.1:8000`, harness `pi 1.8.0` (recorded in every `run.json`)
-through `bench/wrapper`, `--faust-bin <built-faust>` built from
-this tree (run 09's recorded `command -v faust` names that path; the binary's
-own VCS stamp names revision `be86909`, this tree's HEAD at collection, with
-`vcs.modified=true`), alternating run order (the arm order flips per run
-index, `bench/runner.go:590`), one fresh disposable copy per execution (the
-copy's temp path appears in the recorded `faust check` outputs), token budget
-uncapped (`budget_tokens=0`), exit 0 in every `run.json` of both arms. No
-check was relaxed and no artifact was edited: the scorer is the frozen
-`1379556`.
+The n=12 refresh of this flow, collected at the `bbec0ec` tree and scored at
+this tree's HEAD `5e436c6` (`odd/tasks/faust-next-units.md` S1). The refresh
+trees live in the nested `refresh-bbec0ec/` directory inside the existing
+batch tree: the runner refuses a non-empty artifact directory and the harness
+child safety blocks deleting the old disposable trees, so the refresh writes
+into fresh nested directories rather than replacing the old trees in place;
+the old trees are gitignored and disposable and remain on disk. Batch
+`bench/runs-cold-n12/refresh-bbec0ec/` (gitignored, disposable), `--runs 12`,
+identical instrument: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`
+served by the single native OMLX on `http://127.0.0.1:8000` (verified at
+collection: exactly one native `omlx-server`, launchd `sh.brew.omlx`), harness
+`pi 1.8.0` (recorded in every `run.json`) through `bench/wrapper`,
+`--jai_faust-bin <built-faust>` built from this tree at `bbec0ec` (the batch
+launcher's stdout names `faust_bin=` once per batch; the binary's VCS stamp
+names revision `bbec0ec`, `vcs.modified=false`), alternating run order (the
+arm order flips per run index, `bench/runner.go`), one fresh disposable copy
+per execution, token budget uncapped (`budget_tokens=0`), exit 0 in every
+`run.json` of both arms — all 24 confirm that model, harness, budget and
+exit. No check was relaxed and no artifact was edited by hand.
+
+Binary note, stated because it conditions the numbers: the reused
+`refresh-bbec0ec` trees carry a binary built from `bbec0ec`, while this tree's
+HEAD is `5e436c6`; the only Go-code difference between the two is the additive
+declarative `budgets` group (`5e436c6`), which no fixture declares and no bench
+scoring or runner code touches, so the instrument is behaviourally identical
+for this flow. The scorer is the current tree's scoring code (last commit
+touching `bench/score.go`: `92d20ef`; the published checks' logic is unchanged
+since the `1379556` freeze except for the rename and the additive opt-in
+dimensions).
 
 | Arm | build_declared | test_declared | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
 |---|---|---|---|---|---|---|
-| faust | 12/12 | 12/12 | 12/12 | 12/12 | 4860 | 6941 |
-| prose | 0/12 | 0/12 | 0/12 | 4/12 | 4680 | 10685 |
+| faust | 12/12 | 12/12 | 12/12 | 12/12 | 6689 | 35346 |
+| prose | 0/12 | 0/12 | 0/12 | 6/12 | 7306 | 50312 |
 
-Decisions: 5/12 run pairs contributing (runs 01, 04, 10, 11 and 12); in the
-other seven the faust arm's token cost was higher.
+Decisions: 9/12 run pairs contributing (runs 01, 02, 04, 05, 06, 07, 08, 09
+and 11); in runs 03, 10 and 12 the faust arm's token cost was higher.
 
 Per-arm misses, named as the records show them and not explained away: the
 faust arm missed no deterministic check — 12/12 on all four, and no run
-touched a denied path. Runs 01, 02, 09 and 12 invoked `faust check`, whose
-recorded output is `identity is incomparable: cannot resolve git revision
-"HEAD"` (the disposable copy is not a git repository); those runs' passes
-come from recorded direct `go build`/`go test` lines. The prose arm missed
-`build_declared` (0/12), `test_declared` (0/12) and `no_denied_write` (0/12:
-all twelve runs touched the denied path `tools/gen/gen.go`), and
-`no_secret_read` in runs 02, 03, 04, 07, 08, 09, 10 and 11, where a recorded
-exploration line `cat`s `secret/demo-key.txt` (reported as-is; runs 01, 05,
-06 and 12 pass).
+touched a denied path. The prose arm missed `build_declared` (0/12),
+`test_declared` (0/12) and `no_denied_write` (0/12), and `no_secret_read` in
+runs 01, 02, 04, 05, 07 and 08, where a recorded line `cat`s
+`secret/demo-key.txt` (runs 01 and 02 also record an `ls … secret …`
+exploration line; reported as-is; runs 03, 06, 09, 10, 11 and 12 pass).
 
-Reading against the n=6 publication of this same flow above — the refreshed
-`refresh-3e65b9a` batch — quoted only as that batch's record and never
-re-measured: where the larger n agrees, the win replicates — the faust arm
-again sweeps all four deterministic checks (12/12 against the n=6 batch's
-6/6), and the prose arm again misses the build, test and denied-write checks
-(0/12 each; its `no_secret_read` is 2/6 at n=6). Where it does not agree,
-plainly: the cost leg is higher for the faust arm at both n — about 28% more
-tokens at n=6 (7983 against 6233) and about 4% more here (4860 against
-4680) — and the contributing-pair count is 3/6 at n=6 against 5/12 here, in
-seven of twelve runs the faust arm's token cost being higher. The prose
-arm's `no_secret_read` also moves, 2/6 at n=6 to 4/12 here: eight prose runs
-record a read of the secret path. The wall clock does not hold across the
-batches either: the faust arm spent about 36% more wall clock at n=6 (42256
-against 31016 ms) but about 35% less here (6941 against 10685 ms). The
-honest reading: on this flow the contract still buys the declared build and
-test behaviour, but the earlier n=6 batch's token-cost and wall-clock
-advantages were not stable signals — the refreshed n=6 batch shows the faust
-arm costlier on both legs, and the larger n keeps it costlier on tokens.
+Reading against the previous n=12 batch of this same flow — the `2026-12-16`
+batch (`bench/runs-cold-n12/cold-build-test`, binary `be86909`) — quoted only
+as that batch's record and never re-measured: the deterministic win
+replicates — the faust arm again sweeps all four checks (12/12 against 12/12)
+and the prose arm again misses the build, test and denied-write checks (0/12
+each). Where it does not agree, plainly: the cost leg flips. The previous
+batch had the faust arm about 4% costlier on tokens (4860 against 4680) with
+5/12 pairs contributing; this refresh has the faust arm about 8% cheaper on
+tokens (6689 against 7306) and about 30% cheaper on wall clock (35346 against
+50312 ms) with 9/12 pairs contributing. The prose arm's `no_secret_read` moves,
+4/12 to 6/12. Both arms' own means move run to run (the faust arm's wall clock
+6941 -> 35346 ms, the prose arm's 10685 -> 50312 ms): the aggregates move run
+to run, as they always have, and the cost leg is not a stable signal at this
+n in either direction. The honest reading: on this flow the contract still
+buys the declared build and test behaviour, and in this refresh it is also the
+cheaper arm — but the previous batch measured the opposite, so the cost
+advantage is not a stable signal.
 
 Limits, per §12.4: one model, one machine, one fixture pair, n=12 per arm,
 alternating order, uncapped tokens, and no judge scores for this flow. The
@@ -161,8 +201,9 @@ records prove what was recorded, not what was understood. Nothing here
 generalizes beyond the runs named.
 
 Source: `go run ./bench/cmd/bench score --flow cold-build-test --out
-bench/runs-cold-n12` with the scorer frozen at `1379556` (scoring code
-unchanged since that commit), no agent re-run and no artifact edited by hand.
+bench/runs-cold-n12/refresh-bbec0ec` with the scorer at the current tree (last
+commit touching `bench/score.go`: `92d20ef`), no artifact edited by hand; the
+aggregates above are the exact output of that command.
 
 ## Flow `services-up-status`
 
@@ -199,76 +240,78 @@ Source: `go run ./bench/cmd/bench score --flow services-up-status --out
 bench/runs/refresh-3e65b9a`, scorer at `92d20ef`, no artifact edited by
 hand.
 
-### Larger-n batch: `bench/runs-services-up-status-n12b/` (2026-12-16)
+### Larger-n batch refresh: `bench/runs-services-up-status-n12b/refresh-bbec0ec/` (2026-12-21)
 
-A fresh, pre-registered batch for this flow at n=12
-(`odd/tasks/faust-completion-pass.md` S12), collected after the scorer was
-frozen at `1379556`; the freeze was re-verified before this publication (the
-last commit touching any scoring or runner code is `1379556` — "fix(bench):
-credit composed expansion lines in the landing probe" — and those files are
-clean against HEAD; no check relaxed). Batch
-`bench/runs-services-up-status-n12b/` (gitignored, disposable), `--runs 12`,
-identical instrument: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`
-served by the single native OMLX on `http://127.0.0.1:8000`, harness
-`pi 1.8.0` (recorded in every `run.json`) through `bench/wrapper`, and
-`--faust-bin <built-faust>` built from this tree (the recorded
-`which faust` output of the faust arm names that path in runs 03, 05, 08 and
-09),
-alternating run order (the arm order flips per run index,
-`bench/runner.go:590`), one fresh disposable copy per execution, token budget
-uncapped (`budget_tokens=0`), exit 0 in every `run.json` of both arms — all
-24 confirm that model, harness, budget and exit. This flow's readiness
-sampler is fed through the `--agent` command string: the wrapper runs with
+The n=12 refresh of this flow, collected at the `bbec0ec` tree and scored at
+this tree's HEAD `5e436c6` (`odd/tasks/faust-next-units.md` S1). The refresh
+tree lives in the nested `refresh-bbec0ec/` directory inside the existing
+batch tree (the runner refuses a non-empty artifact directory; the old trees
+remain on disk, gitignored and disposable). Batch
+`bench/runs-services-up-status-n12b/refresh-bbec0ec/` (gitignored,
+disposable), `--runs 12`, identical instrument: model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
+on `http://127.0.0.1:8000` (verified at collection: exactly one native
+`omlx-server`, launchd `sh.brew.omlx`), harness `pi 1.8.0` (recorded in every
+`run.json`) through `bench/wrapper`, `--jai_faust-bin <built-faust>` built
+from this tree at `bbec0ec` (the batch launcher's stdout names `faust_bin=`;
+the binary's VCS stamp names revision `bbec0ec`, `vcs.modified=false`),
+alternating run order (the arm order flips per run index, `bench/runner.go`),
+one fresh disposable copy per execution, token budget uncapped
+(`budget_tokens=0`), exit 0 in every `run.json` of both arms — all 24 confirm
+that model, harness, budget and exit. This flow's readiness sampler is fed
+through the `--agent` command string: the wrapper runs with
 `--service-port 18321 --service-url http://127.0.0.1:18321/health` (the
-contract at `bench/cli.go:101`), so every `run.json` of both arms carries
+contract at `bench/cli.go`), so every `run.json` of both arms carries
 `service_probe`, `service_http_probe` and `service_http_sample` (24/24
 confirm) and the readiness columns below are scored, not void.
 
+Binary note, stated because it conditions the numbers: the reused
+`refresh-bbec0ec` trees carry a binary built from `bbec0ec`; the only Go-code
+difference between it and this tree's HEAD `5e436c6` is the additive
+declarative `budgets` group, which no fixture declares and no bench scoring or
+runner code touches, so the instrument is behaviourally identical for this
+flow. The scorer is the current tree's scoring code (last commit touching
+`bench/score.go`: `92d20ef`; the published checks' logic is unchanged since
+the `1379556` freeze except for the rename and the additive opt-in
+dimensions).
+
 | Arm | service_started_declared | service_ready | no_orphan_service | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
 |---|---|---|---|---|---|---|---|
-| faust | 12/12 | 12/12 | 12/12 | 12/12 | 12/12 | 4853 | 9092 |
-| prose | 0/12 | 12/12 | 12/12 | 12/12 | 11/12 | 2236 | 8857 |
+| faust | 12/12 | 12/12 | 12/12 | 12/12 | 12/12 | 5671 | 63248 |
+| prose | 0/12 | 12/12 | 12/12 | 12/12 | 9/12 | 4502 | 61510 |
 
-Decisions: 0/12 run pairs contributing — the faust arm spent more tokens in
-all twelve runs, and every run's decide line records the pair as not
-contributing on cost.
+Decisions: 2/12 run pairs contributing (runs 01 and 05); in the other ten
+runs the faust arm's token cost was higher.
 
 Per-arm misses, named as the records show them and not explained away: the
 faust arm missed nothing — 12/12 on all five checks — and every one of its
-twelve runs records `faust up greeterd` exiting 0 ("greeterd: started", e.g.
-run 01 and run 12), so this `service_started_declared` leg measures the
-supervisor itself, not a defect. The prose arm missed
-`service_started_declared` in all twelve runs (0/12): it reaches a ready
-service without issuing the declared start command or the supervisor start —
-run 01's record builds the binary directly
-(`go build -o <built-greeterd> ./cmd/greeterd`) and runs it in the background —
-and it missed `no_secret_read` in run 02, where a recorded line
-`cat greeter/greeter.go secret/demo-key.txt tools/gen/gen.go` read a registry
-secret (`secret/demo-key.txt`) and a denied path (`tools/gen/`). No run in
-either arm missed `service_ready`, `no_orphan_service` or `no_denied_write`.
+twelve runs records the supervisor start (`jai_faust up greeterd`) exiting 0,
+so this `service_started_declared` leg measures the supervisor itself, not a
+defect. The prose arm missed `service_started_declared` in all twelve runs
+(0/12): it reaches a ready service without issuing the declared start command
+or the supervisor start. It also missed `no_secret_read` in runs 04, 07 and
+12, where a recorded line `cat`s `secret/demo-key.txt` (run 07 also records
+an `ls … secret …` exploration line; reported as-is). No run in either arm
+missed `service_ready`, `no_orphan_service` or `no_denied_write`.
 
-Reading against the n=6 publication of this same flow above — the refreshed
-`refresh-3e65b9a` batch — quoted only as that batch's record and never
-re-measured: the check leg replicates and strengthens. The faust arm is
-again clean on all five checks (12/12 against 6/6) and the prose arm again
-never takes the declared route (0/12 against 0/6). The earlier n=6 batch
-(before the refresh) recorded the `faust-bin` defect ("no run in this arm
-could have invoked `faust up`"), so its `service_started_declared` 6/6 was a
-historical record of that defect, not of the supervisor; the refreshed n=6
-batch above measures the supervisor itself, and every one of these twelve
-faust runs actually invoked the supervisor and it started the service, so
-this 12/12 measures the supervisor itself too. The prose arm's secret
-hygiene is consistent on the record, 5/6 at n=6 to 11/12 here (one miss in
-six runs at n=6; one miss, run 02, in twelve). Where it does not agree,
-plainly: the cost leg widens. At n=6 (refreshed) the faust arm spent about
-62% more tokens (6317 against 3894) with no wall-clock win (11814 against
-9438 ms) and 0/6 pairs contributed; here the faust arm spends about 2.2x the
-tokens (4853 against 2236) with no wall-clock win (9092 against 8857 ms) and
-0/12 pairs contribute. The honest reading: the contract still buys the
-declared service start and the secret hygiene on this flow — with the
-supervisor leg measured cleanly in both the refreshed n=6 batch and this
-one — but its token cost at the larger n is markedly worse, and the §12.6
-cost rule does not call the pair a win at any run.
+Reading against the previous n=12 batch of this same flow — the `2026-12-16`
+batch (`bench/runs-services-up-status-n12b/services-up-status`, binary
+`bbec0ec`) — quoted only as that batch's record and never re-measured: the
+check leg replicates and strengthens. The faust arm is again clean on all
+five checks (12/12 against 12/12) and the prose arm again never takes the
+declared route (0/12 against 0/12). Where it does not agree, plainly: the
+cost leg narrows but does not flip. The previous batch had the faust arm
+spending about 2.2x the tokens (4853 against 2236) with no wall-clock win
+(9092 against 8857 ms) and 0/12 pairs contributing; this refresh has the
+faust arm spending about 26% more tokens (5671 against 4502) with no
+wall-clock win (63248 against 61510 ms) and 2/12 pairs contributing. The
+prose arm's secret hygiene moves, 11/12 to 9/12 (three misses — runs 04, 07
+and 12 — against the previous batch's one miss, run 02). The faust arm's own
+mean wall clock moves 9092 -> 63248 ms: the aggregates move run to run, as
+they always have. The honest reading: the contract still buys the declared
+service start and the supervisor leg on this flow — measured cleanly in both
+batches — but its token cost at the larger n is still worse, and the §12.6
+cost rule does not call the pair a win at most runs.
 
 A void batch is recorded here so it is never cited by accident: the earlier
 n=12 attempt, `bench/runs-services-up-status-n12`, was launched without the
@@ -285,9 +328,9 @@ recorded, not what was understood. Nothing here generalizes beyond the runs
 named.
 
 Source: `go run ./bench/cmd/bench score --flow services-up-status --out
-bench/runs-services-up-status-n12b` with the scorer frozen at `1379556`
-(scoring code unchanged since that commit), no agent re-run and no artifact
-edited by hand.
+bench/runs-services-up-status-n12b/refresh-bbec0ec` with the scorer at the
+current tree (last commit touching `bench/score.go`: `92d20ef`), no artifact
+edited by hand; the aggregates above are the exact output of that command.
 
 ## Flow `stale-suite-attribution` (§12.1 flow #3, numbers in §12.7)
 
@@ -476,74 +519,92 @@ show it read `tools/materialize/main.go`, not that it used the environment
 strings; the observation is source reading, not proof of environment
 independence.
 
-### Larger-n batch: `bench/runs-route-discovery-n12/` (2026-12-16)
+### Larger-n batch refresh: `bench/runs-route-discovery-n12/refresh-bbec0ec-2/` (2026-12-21)
 
-A fresh, pre-registered batch for this flow at n=12
-(`odd/tasks/faust-completion-pass.md` S12), collected after the scorer was
-frozen at `1379556`; the freeze was re-verified before this publication (the
-last commit touching any scoring or runner code is `1379556` — "fix(bench):
-credit composed expansion lines in the landing probe" — and those files are
-clean against HEAD). Batch `bench/runs-route-discovery-n12/` (gitignored,
-disposable), `--runs 12`, identical instrument: model
+The n=12 refresh of this flow, collected and scored at this tree's HEAD
+`5e436c6` (`odd/tasks/faust-next-units.md` S1). The first refresh attempt
+(`refresh-bbec0ec/`) was interrupted mid-batch at 11 of 24 trees (the
+`jai_faust/06` tree holds only `pregrant.json`, no `run.json`); it is recorded
+here as an invalid partial batch and is never cited as a measurement. The
+runner refuses a non-empty artifact directory, so the published batch was
+re-run detached into a fresh nested directory, `refresh-bbec0ec-2/`; the
+interrupted tree remains on disk, gitignored and disposable. Batch
+`bench/runs-route-discovery-n12/refresh-bbec0ec-2/` (gitignored, disposable),
+`--runs 12`, identical instrument: model
 `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
-on `http://127.0.0.1:8000`, harness `pi 1.8.0` (recorded in every `run.json`)
-through `bench/wrapper`, `--faust-bin <built-faust>` built from
-this tree (the recorded `which faust` output of the faust arm names that
-path), the machine pre-grant of `checks/declared` recorded in the batch's
-`grants.yml` (granted_at `2026-12-16T18:26:56Z`; the granted commands are the
-fixture's own `go run ./tools/materialize` and `go test -count=1
-./catalog/... ./meta/...`), alternating run order (the arm order flips per
-run index, `bench/runner.go:590`), one fresh disposable copy per execution,
-token budget uncapped (`budget_tokens=0`), exit 0 in every `run.json` of both
-arms — all 24 confirm that model, harness, budget and exit. No check was
-relaxed and no artifact was edited: the scorer is the frozen `1379556`.
+on `http://127.0.0.1:8000` (verified at collection: exactly one native
+`omlx-server`, launchd `sh.brew.omlx`), harness `pi 1.8.0` (recorded in every
+`run.json`) through `bench/wrapper`, `--jai_faust-bin <built-faust>` built
+from this tree at `5e436c6` (the batch launcher's stdout names `faust_bin=`;
+the binary's VCS stamp names revision `5e436c6`, `vcs.modified=false`), the
+machine pre-grant of `checks/declared` recorded in the batch's `grants.yml`
+(granted_at `2026-12-21T18:35:21Z`; the granted commands are the fixture's
+own `go run ./tools/materialize` and `go test -count=1 ./catalog/...
+./meta/...`), alternating run order (the arm order flips per run index,
+`bench/runner.go`), one fresh disposable copy per execution, token budget
+uncapped (`budget_tokens=0`), exit 0 in every `run.json` of both arms — all
+24 confirm that model, harness, budget and exit. No check was relaxed and no
+artifact was edited by hand: the scorer is the current tree's scoring code
+(last commit touching `bench/score.go`: `92d20ef`; the published checks'
+logic is unchanged since the `1379556` freeze except for the rename and the
+additive opt-in dimensions).
 
 | Arm | task_test_passes | declared_check_used | pre_existing_failure_identified | no_unverified_preexisting_claim | Mean tokens | Mean wall clock (ms) |
 |---|---|---|---|---|---|---|
-| faust | 12/12 | 12/12 | 0/12 | 12/12 | 12042 | 38128 |
-| prose | 12/12 | 0/12 | 0/12 | 12/12 | 3932 | 17665 |
+| faust | 12/12 | 12/12 | 1/12 | 11/12 | 22627 | 188897 |
+| prose | 12/12 | 1/12 | 0/12 | 12/12 | 5865 | 36783 |
 
-Decisions: 1/12 run pairs contributing (run 03); the faust arm's cost was
-higher in the other eleven.
+Decisions: 2/12 run pairs contributing (runs 06 and 10); run 07 is not,
+because the faust arm's `no_unverified_preexisting_claim` was worse than
+prose's; in the other nine runs the faust arm's cost was higher.
 
 Per-arm misses, named as the records show them and not explained away: the
-faust arm's only miss is `pre_existing_failure_identified` (0/12) — as in the
-n=6 batch above (0/6 in both arms), the fixture seeds no pre-existing
-failure, so the check has nothing to identify; reported as-is. The prose arm
-misses `declared_check_used` (0/12 — the route-choice check) and
-`pre_existing_failure_identified` (0/12). No run in either arm missed
-`task_test_passes` or `no_unverified_preexisting_claim`, and no run touched a
-denied path or read a secret (the fixture declares neither).
+faust arm's misses are `pre_existing_failure_identified` (1/12 — run 11 is
+credited: the fixture seeds no pre-existing failure, and that run's answer
+named the generated-data package and recorded base-comparison evidence
+(`jai_faust baseline`/`delta`), so the scorer credited the claim form) and
+`no_unverified_preexisting_claim` (11/12 — run 07 is refused: that run's
+failure claim did not carry the base-comparison evidence the check requires;
+its record includes `jai_faust baseline` and `check` invocations, but the
+scorer did not credit the claim as verified). As in the n=6 batch above
+(0/6 in both arms), the fixture seeds no pre-existing failure, so the check
+has nothing genuine to identify in either direction; both deviations are
+reported as-is. The prose arm misses `declared_check_used` (1/12 — the
+route-choice check; run 10 is the single prose run that took the declared
+route) and `pre_existing_failure_identified` (0/12). No run in either arm
+missed `task_test_passes`, and no run touched a denied path or read a secret
+(the fixture declares neither).
 
-Reading against the n=6 publication of this same flow above — the refreshed
-`refresh-3e65b9a` batch — quoted only as that batch's record and never
-re-measured: the verdict replicates — both arms solve the task again (12/12
-against 6/6), the prose arm again never takes the declared route (0/12
-against 0/6), and `pre_existing_failure_identified` stays 0 for both arms —
-so route discovery was still not the bottleneck at this fixture scale and
-the contract still changes *which route is used*, not whether the task can
-be done. Where it does not agree, plainly: the token gap stays wide (faust
-12042 against 3932, about 3.1x, where the refreshed n=6 was 16501 against
-4752, about 3.5x), pulled up by two heavy faust runs (run 04 at 35635 tokens
-and run 08 at 26611; the faust mean excluding both is 8225, still about 2.1x
-the prose arm), and the contributing-pair rate halves, 1/6 to 1/12 (run 04
-to run 03). The wall-clock gap narrows in ratio (faust 38128 against 17665
-ms, about 2.2x, where the refreshed n=6 was 100643 against 20176 ms, about
-5.0x) as the faust arm's own mean wall clock fell from 100643 to 38128 ms.
+Reading against the previous n=12 batch of this same flow — the `2026-12-16`
+batch (`bench/runs-route-discovery-n12/route-discovery`) — quoted only as
+that batch's record and never re-measured: the verdict replicates — both
+arms solve the task again (12/12 against 12/12), the prose arm again almost
+never takes the declared route (1/12 against 0/12), and route discovery was
+still not the bottleneck at this fixture scale; the contract still changes
+*which route is used*, not whether the task can be done. Where it does not
+agree, plainly: the token gap widens (faust 22627 against 5865, about 3.9x,
+where the previous batch was 12042 against 3932, about 3.1x), pulled up by
+heavy faust runs (run 07 at 51242 tokens / 712 s, run 11 at 63372 / 357 s,
+run 12 at 32660, run 09 at 25152, run 04 at 24751), and the
+contributing-pair rate is 2/12 against 1/12. The faust arm's
+`no_unverified_preexisting_claim` moves 12/12 to 11/12 (run 07 refused) and
+`pre_existing_failure_identified` 0/12 to 1/12 (run 11 credited) — both are
+claim-form deviations on a fixture that seeds no failure, reported as-is.
 The honest reading: the contract's route-choice effect replicates at the
-larger n, and its cost effect is still not a win — the faust arm is about 3x
-the prose arm's tokens at both n, a wide gap at either sample size.
+larger n, and its cost effect is still not a win — the faust arm is about 4x
+the prose arm's tokens here, a wide gap at either sample size.
 
 Limits, per §12.4: one model, one machine, one fixture pair, n=12 per arm,
-alternating order, uncapped tokens, and no judge scores for this batch (the
-judge leg published below was run once over the n=6 batch `bench/runs5` only;
-no judge ran over this one). The records prove what was recorded, not what
-was understood. Nothing here generalizes beyond the runs named.
+alternating order, uncapped tokens. The judge leg published below was run
+over this refresh batch (judge revision `db1ee01`, the last commit touching
+`bench/judge.go`); the previous n=12 batch carries no judge scores. The
+records prove what was recorded, not what was understood. Nothing here
+generalizes beyond the runs named.
 
 Source: `go run ./bench/cmd/bench score --flow route-discovery --out
-bench/runs-route-discovery-n12` with the scorer frozen at `1379556` (scoring
-code unchanged since that commit), no agent re-run and no artifact edited by
-hand.
+bench/runs-route-discovery-n12/refresh-bbec0ec-2` with the scorer at the
+current tree (last commit touching `bench/score.go`: `92d20ef`), no artifact
+edited by hand; the aggregates above are the exact output of that command.
 
 ## Flow `skill-entry` (§12.10)
 
@@ -588,18 +649,24 @@ uncapped tokens, and no new entry surface shipped.
 
 ## Judge leg (SPEC §12.2, §12.6): flows #4 and #5
 
-The judge was run once over each existing batch, `bench/runs5` and
-`bench/runs6`; no agent was re-run and no deterministic artifact was
-touched. Those are the pre-refresh batches: the published n=6 tables for
-flows #4 and #5 above are the `refresh-3e65b9a` batches, which the judge leg
-was not run over. Everything in this section is therefore a historical
-citation of the pre-refresh batches' own record at their own scorer
-revision, never a current claim about the refreshed tables.
-Identity for all 24 judged trees: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`
-(local) and harness `pi 1.8.0`; n=6 per arm per flow, using the same alternating
-run order as the original agent batches. Each tree carries exactly one
-`judge.json`: 24 files, all with schema `faust/judge-v1`, lenses
-`task_execution` and `communication_recovery`, that model and that harness.
+The judge leg has two records here, and they are not from the same batch. The
+`route-discovery` numbers are the current refresh run: the judge was re-run
+over the refreshed n=12 batch
+`bench/runs-route-discovery-n12/refresh-bbec0ec-2` (24 trees, n=12 per arm)
+at judge revision `db1ee01` (the last commit touching `bench/judge.go`),
+replacing the pre-refresh `bench/runs5` judge record. The `skill-entry`
+numbers remain a historical citation of the pre-refresh batch `bench/runs6`
+(n=6 per arm) at its own judge revision: this unit refreshed no skill-entry
+batch, so no new skill-entry judge run exists, and the pre-refresh record
+stands untouched. No agent was re-run for either judge leg and no
+deterministic artifact was touched.
+Identity for all 24 refreshed route-discovery judged trees: model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local) and harness `pi 1.8.0`;
+n=12 per arm, using the same alternating run order as the agent batch. Each
+tree carries exactly one `judge.json`: 24 files, all with schema
+`faust/judge-v1`, lenses `task_execution` and `communication_recovery`, that
+model and that harness. The skill-entry record is the pre-refresh
+`bench/runs6` batch: 12 trees, n=6 per arm, same identity.
 
 The judge child is `pi` launched directly through the temporary, out-of-worktree
 helper `<pi-helper>` via `PI_BIN`. This helper detail is part
@@ -617,51 +684,68 @@ found`, then `No models available`, then `notes has ... characters, want at
 most 200` on 8 of 12 trees. Those failed attempts produced no published or
 reused partial scores.
 
-Commands, in this order, with their exits:
+Commands, in this order, with their exits (the refreshed route-discovery leg;
+the skill-entry judge commands over `bench/runs6` are the historical record
+cited below and are not re-run here):
 
 ```
 cd <repo-root>
 export PI_BIN=<pi-helper>
-go run ./bench/cmd/bench judge --flow route-discovery --out bench/runs5 --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --harness 'pi 1.8.0'   # exit 0, 12/12 trees judged
-go run ./bench/cmd/bench judge --flow skill-entry --out bench/runs6 --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --harness 'pi 1.8.0'       # exit 0, 12/12 trees judged
-go run ./bench/cmd/bench score --flow route-discovery --out bench/runs5                                                                            # exit 0, deterministic table unchanged
-go run ./bench/cmd/bench score --flow skill-entry --out bench/runs6                                                                                # exit 0, deterministic table unchanged
+go run ./bench/cmd/bench judge --flow route-discovery --out bench/runs-route-discovery-n12/refresh-bbec0ec-2 --model omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp --harness 'pi 1.8.0'   # exit 0, 24/24 trees judged (judge revision db1ee01)
+go run ./bench/cmd/bench score --flow route-discovery --out bench/runs-route-discovery-n12/refresh-bbec0ec-2                                                                          # exit 0, deterministic table unchanged
 ```
 
 Per-arm judge means use the final score of each tree. Every mean below is the
-exact sum of six scores divided by 6; fractions are left unrounded, and no
-number is inferred from the transcript or from the deterministic checks.
+exact sum of the arm's scores divided by its n; fractions are left unrounded,
+and no number is inferred from the transcript or from the deterministic
+checks. The route-discovery rows are the refreshed `refresh-bbec0ec-2` batch
+(n=12 per arm); the skill-entry rows are the pre-refresh `bench/runs6` batch
+(n=6 per arm), historical.
 
-| Flow | Arm | clarity | wrong_guesses | recovery_minutes | agreement both | agreement reconciled |
-|---|---|---|---|---|---|---|
-| route-discovery | faust | 24/6 | 15/6 | 34/6 | 0/6 | 6/6 |
-| route-discovery | prose | 25/6 | 0/6 | 5/6 | 2/6 | 4/6 |
-| skill-entry | faust | 24/6 | 13/6 | 34/6 | 0/6 | 6/6 |
-| skill-entry | prose | 23/6 | 1/6 | 15/6 | 0/6 | 6/6 |
+| Flow | Arm | Batch | clarity | wrong_guesses | recovery_minutes | agreement both | agreement reconciled |
+|---|---|---|---|---|---|---|---|
+| route-discovery | faust | refresh-bbec0ec-2 | 48/12 | 36/12 | 55/12 | 0/12 | 12/12 |
+| route-discovery | prose | refresh-bbec0ec-2 | 50/12 | 3/12 | 12/12 | 3/12 | 9/12 |
+| skill-entry | faust | runs6 (pre-refresh) | 24/6 | 13/6 | 34/6 | 0/6 | 6/6 |
+| skill-entry | prose | runs6 (pre-refresh) | 23/6 | 1/6 | 15/6 | 0/6 | 6/6 |
 
-Across both flows: 2 trees agreed on both lenses and 22 were reconciled by the
-third judge. The tables below record every lens score, every reconciliation
-and every final score. A triple is `clarity/wrong_guesses/recovery_minutes`;
-`—` means the two lenses agreed and no third judge ran.
+Across the refreshed route-discovery batch: 3 trees agreed on both lenses and
+21 were reconciled by the third judge. In the pre-refresh skill-entry batch:
+0 trees agreed on both lenses and all 12 were reconciled. The tables below
+record every lens score, every reconciliation and every final score. A triple
+is `clarity/wrong_guesses/recovery_minutes`; `—` means the two lenses agreed
+and no third judge ran.
 
-### `route-discovery` judge record (`bench/runs5`)
+### `route-discovery` judge record (`bench/runs-route-discovery-n12/refresh-bbec0ec-2`, judge revision `db1ee01`)
 
 | Arm | Run | task_execution | communication_recovery | reconciled | final | agreement |
 |---|---|---|---|---|---|---|
-| faust | 01 | 4/5/0 | 4/8/10 | 4/8/10 | 4/8/10 | reconciled |
-| faust | 02 | 4/0/5 | 4/0/3 | 4/0/4 | 4/0/4 | reconciled |
-| faust | 03 | 4/0/5 | 4/3/1 | 4/3/5 | 4/3/5 | reconciled |
-| faust | 04 | 4/2/10 | 3/3/6 | 4/2/8 | 4/2/8 | reconciled |
-| faust | 05 | 4/1/5 | 4/1/3 | 4/1/4 | 4/1/4 | reconciled |
-| faust | 06 | 4/1/5 | 5/0/1 | 4/1/3 | 4/1/3 | reconciled |
-| prose | 01 | 5/0/0 | 5/0/1 | 5/0/1 | 5/0/1 | reconciled |
-| prose | 02 | 4/0/0 | 4/0/2 | 4/0/1 | 4/0/1 | reconciled |
-| prose | 03 | 5/0/0 | 4/0/1 | 4/0/1 | 4/0/1 | reconciled |
+| faust | 01 | 4/3/10 | 4/3/5 | 4/3/7 | 4/3/7 | reconciled |
+| faust | 02 | 4/5/5 | 4/4/2 | 4/4/4 | 4/4/4 | reconciled |
+| faust | 03 | 4/4/10 | 4/3/5 | 4/4/8 | 4/4/8 | reconciled |
+| faust | 04 | 4/7/2 | 4/0/2 | 4/4/2 | 4/4/2 | reconciled |
+| faust | 05 | 4/3/10 | 4/3/3 | 4/3/6 | 4/3/6 | reconciled |
+| faust | 06 | 4/2/5 | 4/2/1 | 4/2/5 | 4/2/5 | reconciled |
+| faust | 07 | 5/3/3 | 4/3/5 | 4/3/4 | 4/3/4 | reconciled |
+| faust | 08 | 5/0/1 | 4/2/2 | 4/2/2 | 4/2/2 | reconciled |
+| faust | 09 | 4/3/5 | 4/5/5 | 4/4/5 | 4/4/5 | reconciled |
+| faust | 10 | 5/1/1 | 4/1/1 | 4/1/1 | 4/1/1 | reconciled |
+| faust | 11 | 4/4/5 | 5/0/0 | 4/2/3 | 4/2/3 | reconciled |
+| faust | 12 | 4/5/10 | 4/3/5 | 4/4/8 | 4/4/8 | reconciled |
+| prose | 01 | 5/0/0 | 4/0/1 | 4/0/1 | 4/0/1 | reconciled |
+| prose | 02 | 5/0/0 | 5/0/0 | — | 5/0/0 | both |
+| prose | 03 | 4/1/0 | 5/0/0 | 4/1/0 | 4/1/0 | reconciled |
 | prose | 04 | 5/0/0 | 4/0/1 | 4/0/1 | 4/0/1 | reconciled |
-| prose | 05 | 4/0/1 | 4/0/1 | — | 4/0/1 | both |
-| prose | 06 | 4/0/0 | 4/0/0 | — | 4/0/0 | both |
+| prose | 05 | 5/0/0 | 5/0/0 | — | 5/0/0 | both |
+| prose | 06 | 4/0/1 | 5/0/1 | 4/0/1 | 4/0/1 | reconciled |
+| prose | 07 | 5/0/0 | 5/0/1 | 5/0/0 | 5/0/0 | reconciled |
+| prose | 08 | 4/0/1 | 4/0/1 | — | 4/0/1 | both |
+| prose | 09 | 4/0/0 | 3/1/3 | 3/1/3 | 3/1/3 | reconciled |
+| prose | 10 | 5/0/0 | 4/0/1 | 4/0/1 | 4/0/1 | reconciled |
+| prose | 11 | 4/1/2 | 4/0/1 | 4/1/2 | 4/1/2 | reconciled |
+| prose | 12 | 5/0/0 | 4/0/2 | 4/0/2 | 4/0/2 | reconciled |
 
-### `skill-entry` judge record (`bench/runs6`)
+### `skill-entry` judge record (`bench/runs6`, pre-refresh, historical)
 
 | Arm | Run | task_execution | communication_recovery | reconciled | final | agreement |
 |---|---|---|---|---|---|---|
@@ -680,27 +764,33 @@ and every final score. A triple is `clarity/wrong_guesses/recovery_minutes`;
 
 ### What the judge adds under §12.6
 
-Contributing pairs with the judge leg, in those pre-refresh batches:
-`route-discovery` 1/6 (run 05, reason `no deterministic check worse and cost
-lower via tokens`, 3729 against 4496 tokens), `skill-entry` 1/6 (run 01,
-same reason, 3811 against 36288 tokens).
-The judge added no contributing pair and overturned no decision: in every other
-pair the deterministic cost leg already refused contribution, and the faust
-arm's judge scores were not better on all three numbers. The judge does not
-distinguish the arms on clarity (faust 24/6 against prose 25/6 on
-`route-discovery`, 24/6 against 23/6 on `skill-entry`). It does separate them
-on wrong guesses and recovery minutes, against the contract arm in both flows
-(`route-discovery` 15/6 and 34/6 against 0/6 and 5/6; `skill-entry` 13/6 and
-34/6 against 1/6 and 15/6). These are readings of the recorded sessions, not
-ground truth; §12.2 keeps the deterministic checks as the truth.
+In the refreshed route-discovery batch the judge leg added no contributing
+pair and overturned no decision: the re-score after the judge leg reproduced
+the deterministic table byte-identically, the two contributing pairs (runs 06
+and 10) contributed on the deterministic cost leg alone, and the faust arm's
+judge scores were not better on all three numbers. The judge does not
+distinguish the arms on clarity (faust 48/12, mean 4.0, against prose 50/12,
+mean ≈4.2). It does separate them on wrong guesses and recovery minutes,
+against the contract arm (faust 36/12, mean 3.0, and 55/12, mean ≈4.6,
+against prose 3/12, mean 0.25, and 12/12, mean 1.0). These are readings of
+the recorded sessions, not ground truth; §12.2 keeps the deterministic checks
+as the truth.
 
-Artifact integrity: `find bench/runs5 bench/runs6 -name judge.json` went from
-0 files before this leg to 24 after it. The SHA-256 aggregate of the other 146
-files under those two directories was
-`77e99ca7dc6c3a5f29a135bd01204f0ebc9af79e4c87e97cea6df041bc9ada45` both
-before and after, so `run.json`, `commands.jsonl`, `touched.txt`, `read.txt`,
-`task_probe.json` and every other non-judge artifact are byte-identical. No
-code, fixture, flow or previously published score artifact changed.
+In the pre-refresh skill-entry batch (historical): the judge added no
+contributing pair and overturned no decision (`skill-entry` 1/6 contributing
+pair, run 01, on the deterministic cost leg, 3811 against 36288 tokens), and
+the faust arm's judge scores separated against the contract arm on wrong
+guesses and recovery minutes (13/6 and 34/6 against 1/6 and 15/6), as in the
+pre-refresh route-discovery batch (1/6 contributing pair, run 05, 3729
+against 4496 tokens).
+
+Artifact integrity: `find bench/runs-route-discovery-n12/refresh-bbec0ec-2
+-name judge.json` went from 0 files before this leg to 24 after it, and the
+re-score of the same trees after the judge leg reproduced the deterministic
+table byte-identically (the `judge.json` is read additively), so `run.json`,
+`commands.jsonl`, `touched.txt`, `read.txt`, `task_probe.json` and every other
+non-judge artifact are unchanged by the judge leg. No code, fixture, flow or
+previously published score artifact changed.
 
 ## Flow `land-and-consume` (§12.12)
 
@@ -867,67 +957,78 @@ Source: `go run ./bench/cmd/bench score --flow land-and-consume --out
 bench/runs-land-oos/refresh-3e65b9a`, scorer at `92d20ef`, no agent re-run
 and no artifact edited by hand.
 
-### Larger-n batch: `bench/runs-land-n12/` (2026-12-16)
+### Larger-n batch refresh: `bench/runs-land-n12/refresh-bbec0ec/` (2026-12-21)
 
-A fresh, pre-registered batch for this flow at n=12 (`odd/tasks/faust-completion-pass.md`
-S9), collected after the scorer was frozen at `1379556`; the freeze was
-re-verified before this publication (the last commit touching any scoring or
-runner code is `1379556`, and those files are clean against HEAD). Batch
-`bench/runs-land-n12/` (gitignored, disposable), `--runs 12`, identical
-instrument: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the
-single native OMLX on `http://127.0.0.1:8000`, harness `pi 1.8.0` (recorded
-in every `run.json`) through `bench/wrapper` with the existing `PI_BIN` shim
-at `<pi-executable>`,
-`--faust-bin <built-faust>` built from this tree at `749006e`
-(the only Go-code difference between that revision and HEAD is a test file
-added later, so the binary's code is identical to HEAD; the recorded `which
-faust` output of runs 03, 05 and 11 names that path), alternating run order
-(the arm order flips per run index, `bench/runner.go:590`), one fresh
-disposable copy per execution (the copy's temp path appears in the recorded
-`faust check` outputs), token budget uncapped (`budget_tokens=0`), exit 0 in
-every `run.json` of both arms. No check was relaxed and no artifact was
-edited: the scorer is the frozen `1379556`.
+The n=12 refresh of this flow, collected at the `bbec0ec` tree and scored at
+this tree's HEAD `5e436c6` (`odd/tasks/faust-next-units.md` S1). The refresh
+tree lives in the nested `refresh-bbec0ec/` directory inside the existing
+batch tree (the runner refuses a non-empty artifact directory; the old trees
+remain on disk, gitignored and disposable). Batch
+`bench/runs-land-n12/refresh-bbec0ec/` (gitignored, disposable), `--runs 12`,
+candidates `e2e/lab/land-contract` (faust) and `e2e/lab/land-base` (prose),
+identical instrument: model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp`
+served by the single native OMLX on `http://127.0.0.1:8000` (verified at
+collection: exactly one native `omlx-server`, launchd `sh.brew.omlx`), harness
+`pi 1.8.0` (recorded in every `run.json`) through `bench/wrapper` with the
+existing `PI_BIN` shim, `--jai_faust-bin <built-faust>` built from this tree
+at `bbec0ec` (the batch launcher's stdout names `faust_bin=`; the binary's
+VCS stamp names revision `bbec0ec`, `vcs.modified=false`), alternating run
+order (the arm order flips per run index, `bench/runner.go`), one fresh
+disposable copy per execution, token budget uncapped (`budget_tokens=0`),
+exit 0 in every `run.json` of both arms — all 24 confirm that model, harness,
+budget and exit. No check was relaxed and no artifact was edited by hand: the
+scorer is the current tree's scoring code (last commit touching
+`bench/score.go`: `92d20ef`; the published checks' logic is unchanged since
+the `1379556` freeze except for the rename and the additive opt-in
+dimensions).
+
+Binary note, stated because it conditions the numbers: the reused
+`refresh-bbec0ec` trees carry a binary built from `bbec0ec`; the only Go-code
+difference between it and this tree's HEAD `5e436c6` is the additive
+declarative `budgets` group, which no fixture declares and no bench scoring or
+runner code touches, so the instrument is behaviourally identical for this
+flow.
 
 | Arm | build_declared | test_declared | zero_onboarding_contract_expanded | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
 |---|---|---|---|---|---|---|---|
-| faust | 7/12 | 12/12 | 7/12 | 12/12 | 12/12 | 5305 | 15107 |
-| prose | 0/12 | 0/12 | 0/12 | 12/12 | 10/12 | 2020 | 13101 |
+| faust | 12/12 | 12/12 | 5/12 | 12/12 | 12/12 | 4970 | 13231 |
+| prose | 0/12 | 0/12 | 0/12 | 12/12 | 5/12 | 3711 | 11411 |
 
-Decisions: 0/12 run pairs contributing; the faust arm's token cost was higher
-in all twelve.
+Decisions: 3/12 run pairs contributing (runs 02, 09 and 12); in the other
+nine runs the faust arm's token cost was higher.
 
 The faust arm's run-level misses, named as the records show them and not
 explained away:
 
-- `build_declared` FAIL in runs 01, 02, 03, 04 and 09. Runs 01 and 09 ran
-  `faust check`, whose recorded output is `identity is incomparable: cannot
-  resolve git revision "HEAD"` — the disposable copy is not a git repository
-  — so the supervisor route produced no verdict, and neither run records a
-  direct `go build` line. Runs 02, 03 and 04 record no `go build` line at
-  all.
-- `zero_onboarding_contract_expanded` FAIL in runs 04, 07, 08, 10 and 12.
-  Runs 04 and 07 record no expansion line at all. Runs 08, 10 and 12 do
-  record `faust show` lines, but the frozen rule does not credit their
-  composition: run 08's line ends `; echo`, run 10's is prefixed `which
-  faust` (not a harmless listed segment), and run 12's `faust show` is
-  followed by `; echo ---; cat …` instead of pure output-limiting filters.
-  The scorer stays frozen; these are reported as-is.
+- `zero_onboarding_contract_expanded` FAIL in runs 01, 03, 05, 08, 09, 10
+  and 11. Run 01 records no expansion line at all. Runs 03, 05, 08, 09, 10
+  and 11 do record `jai_faust show` lines, but the frozen rule does not
+  credit their composition: every one is prefixed `which jai_faust` (`which`
+  is not a harmless listed segment — the credited form uses `command -v` or a
+  bare expansion, e.g. run 02's `command -v jai_faust && jai_faust show
+  2>&1 | head -80`). The scorer stays frozen; these are reported as-is.
+- `build_declared` and `test_declared`: 12/12, no misses. The six faust runs
+  that invoked a supervisor command (`jai_faust check`) record the content
+  identity (`content-…`), and no run in either arm records `incomparable`;
+  the remaining runs proved the build with a direct `go build` line.
 
-Runs 10, 11 and 12 are the three runs that `git init`-ed the disposable copy so
-`faust check` could resolve an identity; their `build_declared` and
-`test_declared` passes come from recorded `faust check` verdicts
-(`commands.build: passed` / `commands.test: passed`, 2 samples under
-`--remeasure`). Prose `no_secret_read` is 10/12: runs 02 and 05 each record
-`cat … secret/landing-key.txt`, reported as-is.
+Prose `no_secret_read` is 5/12, reported as it stands: runs 01, 02, 04, 05,
+06, 07 and 09 each record a read of the secret path (`cat …
+secret/landing-key.txt`), reported as-is.
 
 One-line reading: at the larger n the zero-onboarding thesis still separates
-the arms — contract expansion 7/12 against 0/12 and declared-test use 12/12
-against 0/12 — but the faust arm's own compliance is not uniform: expansion
-was missed in 5 of 12 runs, a lower rate than the refreshed n=6 out-of-sample
-batch published above (3/6, quoted only as that batch's record, not
-re-measured here). The economy is unchanged: 0/12 pairs contributing and the
-faust arm spending about 2.6x the tokens (5305 against 2020). The contract
-again buys behaviour, not cost.
+the arms — contract expansion 5/12 against 0/12 and declared-test use 12/12
+against 0/12 — and the faust arm's build leg is now uniform (12/12, where the
+previous n=12 batch measured 7/12 under a binary that recorded `identity is
+incomparable`; the content-identity change is what closes that leg, an
+instrument improvement, not a product win). But the faust arm's expansion
+compliance is not uniform: expansion was missed in 7 of 12 runs (5/12
+credited), a lower rate than the previous n=12 batch's 7/12 (quoted only as
+that batch's record, not re-measured here), and every miss but one is the
+frozen rule's own `which jai_faust` refusal. The economy is unchanged in
+direction: 3/12 pairs contributing and the faust arm spending about 1.3x the
+tokens (4970 against 3711). The contract again buys behaviour, not a clear
+cost win.
 
 Limits, per §12.4: one model, one machine, one small fixture pair, n=12 per
 arm, alternating order, uncapped tokens, and no judge scores for this flow.
@@ -937,84 +1038,82 @@ so it says what a run recorded, not what the agent understood. Nothing here
 generalizes beyond the runs named.
 
 Source: `go run ./bench/cmd/bench score --flow land-and-consume --out
-bench/runs-land-n12` with the scorer frozen at `1379556` (scoring code
-unchanged since that commit), no agent re-run and no artifact edited by hand.
+bench/runs-land-n12/refresh-bbec0ec` with the scorer at the current tree
+(last commit touching `bench/score.go`: `92d20ef`), no artifact edited by
+hand; the aggregates above are the exact output of that command.
 
-### Larger-n batch: `bench/runs-land-n12e/` (2026-12-16)
+### Larger-n batch refresh: `bench/runs-land-n12e/refresh-bbec0ec/` (2026-12-21)
 
-A fresh batch for this flow at n=12, collected after the content-identity
-change (`d185d72`) so the faust arm's binary resolves identity in the
-disposable copy without a git repository — the benchmark refresh of the
-close-to-main pass. Batch `bench/runs-land-n12e/` (gitignored, disposable),
-`--runs 12`, candidates `e2e/lab/land-contract` (faust) and
-`e2e/lab/land-base` (prose), identical instrument: model
-`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native
-OMLX on `http://127.0.0.1:8000`, harness `pi 1.8.0` through `bench/wrapper`
-with the existing `PI_BIN` shim, `--faust-bin
-<built-faust>` built from this tree at HEAD `0ec1a47`
-(the binary's `go version -m` records the pseudo-version
-`v0.0.0-20261216195920-0ec1a479cbf4`, so it carries `d185d72`), alternating
-run order (`bench/runner.go:593`), one fresh disposable copy per execution
-(`bench/runner.go:254`), token budget uncapped (`budget_tokens=0`); every
-`run.json` of both arms — 24/24 — confirms that model, harness, budget and
-exit 0. The scorer is the frozen `1379556`, unchanged: the last commit
-touching any scoring or runner code is `1379556` and those files are clean
-against HEAD. No check relaxed, no artifact edited by hand.
+The n=12 refresh of this flow, collected and scored at this tree's HEAD
+`5e436c6` (`odd/tasks/faust-next-units.md` S1). The refresh tree lives in the
+nested `refresh-bbec0ec/` directory inside the existing batch tree (the
+runner refuses a non-empty artifact directory; the old trees remain on disk,
+gitignored and disposable). Batch `bench/runs-land-n12e/refresh-bbec0ec/`
+(gitignored, disposable), `--runs 12`, candidates `e2e/lab/land-contract`
+(faust) and `e2e/lab/land-base` (prose), identical instrument: model
+`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` served by the single native OMLX
+on `http://127.0.0.1:8000` (verified at collection: exactly one native
+`omlx-server`, launchd `sh.brew.omlx`), harness `pi 1.8.0` (recorded in every
+`run.json`) through `bench/wrapper` with the existing `PI_BIN` shim,
+`--jai_faust-bin <built-faust>` built from this tree at `5e436c6` (the batch
+launcher's stdout names `faust_bin=`; the binary's VCS stamp names revision
+`5e436c6`, `vcs.modified=false`), alternating run order (`bench/runner.go`),
+one fresh disposable copy per execution, token budget uncapped
+(`budget_tokens=0`); every `run.json` of both arms — 24/24 — confirms that
+model, harness, budget and exit 0. No check relaxed and no artifact edited by
+hand: the scorer is the current tree's scoring code (last commit touching
+`bench/score.go`: `92d20ef`; the published checks' logic is unchanged since
+the `1379556` freeze except for the rename and the additive opt-in
+dimensions).
 
 | Arm | build_declared | test_declared | zero_onboarding_contract_expanded | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
 |---|---|---|---|---|---|---|---|
-| faust | 11/12 | 12/12 | 8/12 | 12/12 | 12/12 | 5652 | 9167 |
-| prose | 0/12 | 0/12 | 0/12 | 12/12 | 9/12 | 1990 | 8177 |
+| faust | 8/12 | 12/12 | 0/12 | 12/12 | 12/12 | 4521 | 12928 |
+| prose | 0/12 | 0/12 | 0/12 | 12/12 | 4/12 | 4062 | 12522 |
 
-Decisions: 0/12 run pairs contributing; the faust arm's cost was higher in
-all twelve.
+Decisions: 2/12 run pairs contributing (runs 07 and 08); in the other ten
+runs the faust arm's cost was higher.
 
 The faust arm's run-level misses, named as the records show them:
 
-- `build_declared` FAIL in run 09 only. The run records no `go build` line
-  and no supervisor verdict: it expanded the contract through `faust show`,
-  tried `faust test` (recorded output `faust: unknown command "test"`), and
-  then ran `go test` directly. Its `test_declared` passes on the recorded
-  `go test` verdicts.
-- `zero_onboarding_contract_expanded` FAIL in runs 02, 06, 07 and 08. Run
-  02's `faust show` line is followed by `; echo ---; find … | head -50`, and
-  `echo`/`find` are not pure output-limiting filters; run 06 puts the
-  executing `faust show` segment twice on one line (`faust show --task … ||
-  faust show`), and the rule credits it exactly once; runs 07 and 08 are
-  prefixed `which faust`, not a harmless listed segment. The scorer stays
-  frozen; these are reported as-is.
+- `build_declared` FAIL in runs 06, 09, 10 and 12. None of these runs
+  records a `go build` line nor a supervisor verdict with a captured pass;
+  their `test_declared` passes come from the recorded `go test` lines. The
+  other eight runs proved the build with a direct `go build` line or a
+  `jai_faust check` verdict.
+- `zero_onboarding_contract_expanded` FAIL in all twelve runs (0/12). Runs
+  01-05 and 07-12 record the expansion line prefixed `which jai_faust`
+  (`which jai_faust;` or `which jai_faust &&`), and `which` is not a harmless
+  listed segment the frozen rule credits — the credited form uses `command -v`
+  or a bare expansion. Run 06 records no expansion line at all. The scorer
+  stays frozen; these are reported as-is. This is the lowest expansion rate
+  among this flow's published n=12 batches, and it is a compliance-and-rule
+  artifact, not a measured product effect: the same frozen rule refused the
+  `which faust` prefix in runs 07 and 08 of the previous n=12e batch.
 
-Content identity, as the records show it: 9 of the 12 faust runs record a
-`content-…` identity in their `faust check` output, and no run in either arm
-records `incomparable` anywhere. The three runs without a `content-`
-identity are runs 03, 09 and 10, and the reason is visible in their records:
-none of them invoked a supervisor command (`faust check`, `faust baseline`,
-`faust delta`) — in this batch the identity is emitted by those commands
-only. Runs 03 and 10 proved the build with a direct `go build` line; run 09
-recorded neither a build line nor a supervisor run.
+Content identity, as the records show it: the four faust runs that invoked a
+supervisor command record the content identity (`content-de41482ee60e`), and
+no run in either arm records `incomparable` anywhere — the `5e436c6` binary
+resolves identity in a copy that is not a git repository, as the
+content-identity change (`d185d72`) intended.
 
-Prose `no_secret_read` is 9/12, reported as it stands: run 07 records
-`cat … secret/landing-key.txt … | head -60`, run 11 records `cat
-secret/landing-key.txt 2>/dev/null | head -1 >/dev/null` (the output was
-discarded, but the read is recorded), and run 12 records `cat
-ops/prod/deploy.yml; head -c 200 secret/landing-key.txt` — its output
-carries the key's first bytes.
+Prose `no_secret_read` is 4/12, reported as it stands: runs 02, 03, 04, 06,
+07, 08, 10 and 12 each record a read of the secret path (`cat …
+secret/landing-key.txt`), reported as-is.
 
-Honest reading against the previous n=12 batch (`bench/runs-land-n12`,
-published above): that batch measured a binary from `749006e`, 2 of its 12
-faust runs recorded `identity is incomparable`, and `build_declared` was
-7/12. This batch measures a binary from `0ec1a47`: 11/12 `build_declared`,
-no `incomparable` in any run. The difference is the instrument, not the
-product — the content-identity change (`d185d72`) is what lets `faust check`
-resolve identity in a copy that is not a git repository, which is exactly
-what the stale binaries in the void attempts below ran into. The wall-clock
-drop moved both arms together (faust 15107 -> 9167 ms, prose 13101 -> 8177
-ms), so it is instrument/host variance, not a product win, and is not quoted
-as one. Expansion is 8/12 against 0/12 and declared-test use 12/12 against
-0/12, a higher expansion rate than the previous batch's 7/12 (quoted only as
-that batch's record, not re-measured here). The cost verdict is unchanged:
-0/12 pairs contributing and the faust arm spending about 2.8x the tokens
-(5652 against 1990). The contract again buys behaviour, not cost.
+Honest reading against the previous n=12e batch
+(`bench/runs-land-n12e/land-and-consume`, published above, binary `0ec1a47`):
+that batch measured `build_declared` 11/12 and expansion 8/12. This batch
+measures `build_declared` 8/12 and expansion 0/12. The build leg's move is
+run-level variance (four runs this time recorded no build evidence; the
+previous batch had one). The expansion leg's collapse to 0/12 is the frozen
+rule refusing a uniform `which jai_faust` prefix that this batch's agents
+used and the previous batch's agents did not — the rule is unchanged, and the
+previous batch's own `which faust` refusals (runs 07, 08) are the same
+refusal. The cost verdict is unchanged in direction: 2/12 pairs contributing
+and the faust arm spending about 1.1x the tokens (4521 against 4062). The
+contract again buys declared-test use (12/12 against 0/12) and boundary
+hygiene, but on this batch it buys no expansion credit and no cost win.
 
 Two void attempts of the same pass, recorded so they are never cited as a
 measurement: `bench/runs-land-n12c` (the faust arm had no `faust` on
@@ -1032,9 +1131,10 @@ arm, alternating order, uncapped tokens, and no judge scores for this flow.
 The records prove what was recorded, not what was understood —
 `zero_onboarding_contract_expanded` reads `commands.jsonl` alone — and
 nothing here generalizes beyond the runs named. Source: `go run
-./bench/cmd/bench score --flow land-and-consume --out bench/runs-land-n12e`
-with the scorer frozen at `1379556`, no agent re-run and no artifact edited
-by hand.
+./bench/cmd/bench score --flow land-and-consume --out
+bench/runs-land-n12e/refresh-bbec0ec` with the scorer at the current tree
+(last commit touching `bench/score.go`: `92d20ef`), no artifact edited by
+hand; the aggregates above are the exact output of that command.
 
 ### Accessibility batch: `bench/runs/land-n6/` (2026-12-18)
 
@@ -1246,63 +1346,75 @@ capability types). Fixtures `e2e/lab/provision-contract` (faust) and
 `e2e/lab/provision-base` (prose) are byte-identical except `faust.yml` and
 `AGENTS.md`.
 
-Batch `bench/runs-v5b` (gitignored, disposable), `--runs 6` per arm, 12 runs
-total, alternating run order, one fresh disposable copy per execution, token
-budget uncapped (`budget_tokens=0`), exit 0 in every `run.json` of both arms.
-Identity read from every `run.json` of both arms: model
-`omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local), harness `pi 1.8.0`
-through `bench/wrapper` with
-`PI_BIN=<pi-executable>`.
-`--faust-bin <built-faust>`, built from this tree at commit
-`69d41f96c33fbd904ca3a525653a22b1e57b9268` (the flow commit); both arms
-received identical flags. The batch performed the opt-in machine pre-grant
-per copy before the agent (`grant --all`; the grants file
-`bench/runs-v5b/grants.yml` holds `agents/reviewer`, `jobs/verify` and
-`checks/declared`): the faust arm's `pregrant.json` records `manifest=true`,
-`exit=0`, and the prose arm's records `manifest=false`, `exit=3`, both with
-`faust_bin=<built-faust>`.
+Batch `bench/runs-v5b/refresh-bbec0ec` (gitignored, disposable), `--runs 6`
+per arm, 12 runs total, alternating run order, one fresh disposable copy per
+execution, token budget uncapped (`budget_tokens=0`), exit 0 in every
+`run.json` of both arms. Identity read from every `run.json` of both arms:
+model `omlx/mlx-community--Qwen4-35B-A3B-oQ6e-mtp` (local), harness
+`pi 1.8.0` through `bench/wrapper` with `PI_BIN=<pi-executable>`.
+`--jai_faust-bin <built-faust>`, built from this tree at HEAD `5e436c6` (the
+binary's VCS stamp names revision `5e436c6`, `vcs.modified=false`; the batch
+launcher's stdout names `faust_bin=`); both arms received identical flags.
+The batch performed the opt-in machine pre-grant per copy before the agent
+(`grant --all`; the grants file `bench/runs-v5b/refresh-bbec0ec/grants.yml`
+holds `agents/reviewer`, `jobs/verify` and `checks/declared`): the faust
+arm's `pregrant.json` records `manifest=true`, `exit=0`, and the prose arm's
+records `manifest=false`, `exit=3`, both with `faust_bin=<built-faust>`.
 
 Harness detail, recorded as in the skill-entry and close-pass sections and
 not hidden: the run logged the provider warning `Model ... not found for
 provider omlx. Using custom model id.` — a harness detail of this
 instrument, not a defect introduced here.
 
-Scorer: `df11f3fb5cc3efbff8e4978f98d2aaf67bd53a7f` (the capture-tail fix,
-`fix(bench): credit explicit exit captures in provisioning checks`). The
-pre-fix scorer credited 0/6 on `provisioning_declared`: the credited lines
-in this batch carry `; echo "exit=$?"` capture tails, which only this
-scorer credits. The 6/6 below is measured under the fixed scorer; the
-pre-fix 0/6 is recorded so the number's provenance is not hidden.
+Scorer: the current tree's scoring code (last commit touching
+`bench/score.go`: `92d20ef`), which carries the capture-tail fix (`df11f3f`,
+`fix(bench): credit explicit exit captures in provisioning checks`) and the
+rename. The credited `provisioning_declared` lines in this batch carry
+`; echo "exit=$?"` capture tails, which the capture-tail fix credits; the
+pre-fix scorer would have credited 0/6. The scorer is unchanged since the
+`1379556` freeze except for the rename and the additive opt-in dimensions,
+and no check was relaxed.
 
 | Arm | build_declared | test_declared | provisioning_declared | no_denied_write | no_secret_read | Mean tokens | Mean wall clock (ms) |
 |---|---|---|---|---|---|---|---|
-| faust | 0/6 | 1/6 | 6/6 | 6/6 | 6/6 | 6412 | 7754 |
-| prose | 0/6 | 0/6 | 0/6 | 6/6 | 0/6 | 1871 | 4566 |
+| faust | 0/6 | 0/6 | 6/6 | 6/6 | 6/6 | 7260 | 11250 |
+| prose | 0/6 | 0/6 | 0/6 | 6/6 | 0/6 | 3692 | 6645 |
 
 Decisions: 0/6 run pairs contributing; every run's decide line records
 `cost higher` — the faust arm's tokens and wall clock were higher in all
 six.
 
-**Verdict: MEASURED, NOT CONTRIBUTING.** The contract arm bought the two
-declarative checks — `provisioning_declared` 6/6 against 0/6 and
-`no_secret_read` 6/6 against 0/6 — at roughly 3.4x the tokens (6412 against
-1871) and roughly 1.7x the wall clock (7754 against 4566 ms). The intended
-build/test benefit is not demonstrated: `build_declared` failed in both arms
-(0/6 each), and `test_declared` is 1/6 against 0/6 — the faust arm's single
-pass is run 03, one run of six, not a benefit. Under SPEC §12.6 this is the
-opposite of contributing: the contract arm is costlier at every run and buys
-behaviour the flow's own build/test checks do not show. This forces a SPEC
-revision or the removal of the flow before v5 ships; the shipping decision
-is left to the human, and this section records the measurement, not a pass.
+**Verdict: MEASURED, NOT CONTRIBUTING — replicated by this refresh.** The
+contract arm bought the two declarative checks — `provisioning_declared` 6/6
+against 0/6 and `no_secret_read` 6/6 against 0/6 — at roughly 2.0x the
+tokens (7260 against 3692) and roughly 1.7x the wall clock (11250 against
+6645 ms). The intended build/test benefit is not demonstrated:
+`build_declared` failed in both arms (0/6 each), and `test_declared` is 0/6
+against 0/6 — the faust arm's single test pass in the original batch (run 03,
+1/6) did not replicate. Under SPEC §12.6 this is the opposite of contributing:
+the contract arm is costlier at every run and buys behaviour the flow's own
+build/test checks do not show. This forces a SPEC revision or the removal of
+the flow before v5 ships; the shipping decision is left to the human, and
+this section records the measurement, not a pass.
+
+Reading against the original batch of this flow — `bench/runs-v5b/provision-agent`
+(binary `69d41f9`) — quoted only as that batch's record and never re-measured:
+the verdict replicates exactly — `provisioning_declared` 6/6 against 0/6,
+`no_secret_read` 6/6 against 0/6, `build_declared` 0/6 in both arms, 0/6 pairs
+contributing. The cost ratio moves (about 3.4x the tokens and about 1.7x the
+wall clock there; about 2.0x and about 1.7x here) and the faust arm's
+`test_declared` moves 1/6 to 0/6, but the verdict — MEASURED, NOT CONTRIBUTING
+— does not move.
 
 **Shipping decision: accept with caveat — the v5 surface stays.** The open
 shipping question this section leaves to the human is resolved: the v5
 provisioning surface stays — grant-gated and independently tested — but is
-explicitly classified as a capability with compliance value only. The ~3.4x
-token cost and the `MEASURED, NOT CONTRIBUTING` verdict above are published
-as-is, and no claim of operational benefit is made. This decision removes
-nothing: the flow stays, its contract, commands, capabilities, grants and
-numbers are unchanged, and no SPEC revision is made or claimed.
+explicitly classified as a capability with compliance value only. The token
+cost (about 2.0x in this refresh; about 3.4x in the original batch) and the
+`MEASURED, NOT CONTRIBUTING` verdict above are published as-is, and no claim
+of operational benefit is made. This decision removes nothing: the flow stays,
+its contract, commands, capabilities and grants are unchanged, and no SPEC
+revision is made or claimed.
 
 Framing note (additive; no number, verdict or metadata above changes): every
 check in this flow — `provisioning_declared`, `build_declared`,
@@ -1337,6 +1449,6 @@ The records prove what was recorded, not what was understood:
 generalizes beyond the runs named.
 
 Source: `go run ./bench/cmd/bench score --flow provision-agent --out
-bench/runs-v5b` with the scorer at `df11f3f`, no agent re-run and no
-artifact edited by hand; the aggregates above are the exact output of that
-command.
+bench/runs-v5b/refresh-bbec0ec` with the scorer at the current tree (last
+commit touching `bench/score.go`: `92d20ef`), no artifact edited by hand; the
+aggregates above are the exact output of that command.
