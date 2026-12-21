@@ -609,6 +609,46 @@ func manifestSchema() map[string]any {
 		"description": "Optional declarative budgets group (U7): max_tokens, max_commands, max_wall_seconds, max_writes_bytes — all optional integers; absence of the group or of a member means unlimited for that dimension. Declarative only: jai_faust never enforces, never spawns and never exits differently because of a budget (\"faust states, harness loads\"); enforcement is host-side or harness-side. Knowledge like tools: never an activation surface — no fingerprint, no grant interaction, no exit-code change. Rendered by `jai_faust show` and `jai_faust session` (the budgets key carries the declared members only and is omitted when the group is absent; text mode renders one compact line when declared). A per-manifest declaration: `session` carries it from the nearest manifest only — it does not compose across --parent.",
 	}
 
+	// hooksSchema (harness-major T2 of odd/tasks/faust-harness-major.md,
+	// Spec S2): the declarative hooks surface. Closed object with the three
+	// optional keys in the canonical order; each value is the string-or-object
+	// union the strict decoder implements: a repo-relative script path (bare
+	// string — the preferred, deterministic form) or {cmd} (inline command).
+	// Declarative knowledge wired by `jai_faust hooks emit`: never executed by
+	// jai_faust, never written into .git/, never an activation surface — no
+	// fingerprint, no grant interaction, no exit-code change.
+	hookEntrySchema := map[string]any{
+		"oneOf": []any{
+			map[string]any{
+				"type": "string",
+				"description": "Repo-relative path to the hook script (the preferred form): must exist inside the repo " +
+					"(containment_violation, §3.5 — the same machinery skills/subagents/context.docs/procedures use). " +
+					"The emitted hook runs it with sh; jai_faust never executes it (invariant 9). " + varNote,
+			},
+			map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"required":             []string{"cmd"},
+				"properties": map[string]any{
+					"cmd": map[string]any{
+						"type":        "string",
+						"description": "The inline command the emitted hook runs via sh -c, verbatim, once (invariant 11). " + varNote,
+					},
+				},
+			},
+		},
+	}
+	hooksSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"pre_commit": hookEntrySchema,
+			"pre_push":   hookEntrySchema,
+			"ci":         hookEntrySchema,
+		},
+		"description": "Optional declarative hooks surface (harness-major T2): pre_commit, pre_push, ci — each a repo-relative script path (bare string, the preferred deterministic form) or {cmd} inline command. `jai_faust hooks emit` emits the declared hooks as deterministic installable artifacts (POSIX sh pre-commit/pre-push scripts, a CI pre-job fragment) in the canonical order pre_commit, pre_push, ci; jai_faust never executes a hook, never writes into .git/ and never spawns — hooks are knowledge/config, never an activation surface. An unknown key under hooks (or under an entry) is unknown_field (exit 2); a path that is absolute, escapes the repo or does not exist is containment_violation (exit 2); an entry with neither a path nor a cmd is missing_field (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the hooks key is omitted when the manifest declares no hooks; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without hooks behaves byte-identically everywhere.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "jai_faust.yml",
@@ -634,6 +674,7 @@ func manifestSchema() map[string]any {
 			"prompts":      promptsSchema,
 			"jobs":         jobsSchema,
 			"procedures":   proceduresSchema,
+			"hooks":        hooksSchema,
 			"setup":        setupSchema,
 			"verification": verificationSchema,
 			"budgets":      budgetsSchema,

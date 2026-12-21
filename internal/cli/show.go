@@ -50,6 +50,12 @@ type showData struct {
 	// activation surface — omitted when the manifest declares none, so an
 	// undeclared manifest's envelope is byte-identical.
 	Procedures []showProcedure `json:"procedures,omitempty"`
+	// Hooks is the additive harness-major T2 section: the declarative hooks
+	// surface ({pre_commit, pre_push, ci}) as declarative knowledge — never
+	// executed, never an activation surface — omitted when the manifest
+	// declares no hooks, so an undeclared manifest's envelope is
+	// byte-identical.
+	Hooks *hooksFace `json:"hooks,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): the declared
 	// members only — an absent member rides as unlimited (the key is
 	// omitted), and the whole key is omitted when the manifest declares no
@@ -599,6 +605,10 @@ func buildShowData(res *validate.Result) showData {
 			ID: p.ID, Triggers: nonNil(p.Triggers), Match: p.Match, When: p.When, Path: p.Path,
 		})
 	}
+	// harness-major T2: the declarative hooks surface rides additively; the
+	// pointer stays nil when the manifest declares no hooks, so the key is
+	// omitted and an undeclared manifest's bytes do not move.
+	d.Hooks = hooksFaceFrom(m)
 	// U7: the declarative budgets group rides additively; the pointer stays
 	// nil when the manifest declares no group, so the key is omitted and an
 	// undeclared manifest's bytes do not move.
@@ -878,6 +888,26 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 		for _, p := range m.Procedures {
 			fmt.Fprintf(w, "  %s\n", procedureLine(p))
 		}
+	}
+	// harness-major T2: the declarative hooks surface renders as declarative
+	// knowledge — one line per declared entry in the canonical order — after
+	// procedures, the manifest's own encode order. A manifest without the
+	// surface is byte-identical.
+	if h := m.Hooks; h != nil {
+		fmt.Fprintln(w, "\nhooks:")
+		hookLine := func(key string, e *manifest.HookEntry) {
+			if e == nil {
+				return
+			}
+			if e.Cmd != "" {
+				fmt.Fprintf(w, "  %s: cmd %q\n", key, agentsLineSafe(e.Cmd))
+				return
+			}
+			fmt.Fprintf(w, "  %s: %s\n", key, agentsLineSafe(e.Shorthand))
+		}
+		hookLine("pre_commit", h.PreCommit)
+		hookLine("pre_push", h.PrePush)
+		hookLine("ci", h.Ci)
 	}
 	// U7: the declarative budgets group renders as one compact line when
 	// declared — the declared members in the fixed order, key=value. Absence

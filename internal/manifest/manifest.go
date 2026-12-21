@@ -77,6 +77,15 @@ type Manifest struct {
 	// activation surface. Optional and omitempty: a manifest without it
 	// decodes and encodes exactly as before.
 	Procedures   []Procedure   `yaml:"procedures,omitempty"`
+	// Hooks is the additive harness-major T2 surface: the declarative hooks
+	// map ({pre_commit, pre_push, ci}) — each a repo-relative script path or
+	// a {cmd} inline command — wired by the internal/hook generator through
+	// `jai_faust hooks emit`. Declarative knowledge like tools: jai_faust
+	// never executes a hook, never writes into .git/ and never spawns — no
+	// capability, no fingerprint, no grant interaction, no exit-code change.
+	// Optional and omitempty: a manifest without it decodes and encodes
+	// exactly as before.
+	Hooks        *Hooks        `yaml:"hooks,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): optional
@@ -379,6 +388,11 @@ type rawManifest struct {
 	// (harness-major T1): the closed Procedure struct gives unknown-field
 	// rejection at every level for free.
 	Procedures   []Procedure   `yaml:"procedures,omitempty"`
+	// Hooks is kept as a raw node (harness-major T2): the section accepts the
+	// bare-string script-path form and the {cmd} object form, which a plain
+	// struct decode cannot express; decodeHooks decodes it with the same
+	// strict unknown-field semantics as the rest of the document.
+	Hooks        yaml.Node     `yaml:"hooks"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
 	// Budgets mirrors Manifest.Budgets for strict decode: the closed Budgets
@@ -456,6 +470,15 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		b, iss := decodeBoundaries(&raw.Boundaries)
 		issues = append(issues, iss...)
 		m.Boundaries = b
+	}
+
+	// hooks is decoded by hand (harness-major T2): the bare-string script-path
+	// form and the {cmd} object form, strict unknown-field checking at every
+	// level, every problem reported as an Issue like the rest of Parse.
+	if raw.Hooks.Kind != 0 {
+		h, iss := decodeHooks(&raw.Hooks)
+		issues = append(issues, iss...)
+		m.Hooks = h
 	}
 
 	keys := make([]string, 0, len(raw.Commands))
@@ -577,6 +600,17 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	// here, like the jobs cwd rule.
 	if len(m.Procedures) > 0 {
 		issues = append(issues, validateProcedures(m.Procedures)...)
+	}
+	// harness-major T2: the hooks surface fails closed at decode time like
+	// the rest of the document — an entry with neither a script path nor a
+	// cmd and a path that is absolute or escapes the repo are reported as
+	// Issues, so every manifest reader (validate, show, guard, …) exits 2 on
+	// them. The existence half of the path containment rule is judged by the
+	// validate machinery (it has the repository root); the lexical half
+	// (absolute, .. escape) is judged here, like the jobs cwd rule. The cmd
+	// form is judged by the ${VAR} whitelist in checkProvisioningVars.
+	if m.Hooks != nil {
+		issues = append(issues, validateHooks(m.Hooks)...)
 	}
 	issues = append(issues, checkProvisioningVars(m)...)
 
@@ -1137,6 +1171,10 @@ type manifestOut struct {
 	// §3.2), omitempty: a manifest without the section encodes
 	// byte-identically to what it encoded before.
 	Procedures   []Procedure   `yaml:"procedures,omitempty"`
+	// Hooks is emitted after procedures (the canonical field order of SPEC
+	// §3.2), omitempty: a manifest without the surface encodes
+	// byte-identically to what it encoded before.
+	Hooks        *Hooks        `yaml:"hooks,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
 	// Budgets is emitted after verification and before registry_signature
@@ -1167,6 +1205,7 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Prompts:      m.Prompts,
 		Jobs:         m.Jobs,
 		Procedures:   m.Procedures,
+		Hooks:        m.Hooks,
 		Setup:        m.Setup,
 		Verification: m.Verification,
 		Budgets:      m.Budgets,

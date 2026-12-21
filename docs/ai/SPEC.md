@@ -392,6 +392,7 @@ produce; the idempotency statement is what the second run does.
 | `status` | read | `--json`, `--watch <dur>`, `--service <name>` | 0, 2 | Pure read of the state dir: spawns no service, writes nothing. |
 | `plan` | read | `--json`, `--task <s>` | 0, 2 | Resolved landing plan: capabilities with grant status and one-line summaries, commands, checks, boundaries, context, the additive `session` object (§10.5) and `contract_generation`. Read-only, deterministic. |
 | `session [path]` | read | `--json`, `--parent <dir>`, `--task <s>` | 0, 1, 2, 3 | Resolved session document over the `session/` layer (§10.6-10.7). Read-only: no writes, no spawns, no network; two runs byte-identical. `--parent` belongs to `session` alone. The additive `--task <s>` embeds `data.task_slice` — the session sections the `context.tasks` route maps (`boundaries`→rules, `tools`→tools, `tooling`→subagents, `context`→prompts), `capabilities` and `contract_generation` always retained because they are authorization facts, unmatched sections empty arrays — selected through the same route rule, budget and truncation `show --task` uses; without the flag the output is byte-identical. No new exit or error code. |
+| `hooks emit` | read | `--json` | 0, 1, 2, 3 | Emits the declared `hooks` surface (§10.9) as deterministic installable artifacts (POSIX sh pre-commit/pre-push scripts, CI fragment) through the `internal/hook/` generator. Read-only: never executes a hook, never writes into `.git/`, no spawn (invariant 9). Exit 0 with an empty list when none declared; byte-identical on repeat. |
 | `baseline` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Records the declared check set under identity `(sha, tree_hash, diff_hash, dirty)` (or a content identity where no git commit resolves), at most 8 entries. Same identity replays; exit 0 whenever a record exists and every declared check in it was measured. |
 | `delta` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Attributes head against the recorded base in the fixed vocabulary (§4.3.2). No base: registers one, exits 3. A replay is not a green: exit 4. |
 | `check` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Measures the declared set now and attributes against the recorded base in one invocation. Exit 0 only when every declared check was measured now, passed, and compared against a real base. |
@@ -1045,6 +1046,38 @@ executed (invariant 9). `procedure_id_dup`, `invalid_procedure_when`,
 `invalid_match` and `invalid_trigger_pattern` are decode errors (exit 2). A
 manifest without `procedures` — or without `match` — renders byte-identically
 to what it rendered before: the new keys are absent, not empty.
+
+### 10.9 Declarative hooks surface (harness-major T2)
+
+The optional top-level `hooks` surface (harness-major T2, Spec S2) declares
+the repo's git/CI hooks as configuration: a closed map with the optional keys
+`pre_commit`, `pre_push` and `ci`. Each value is either a repo-relative path
+to a script (the bare-string form — the preferred representation,
+deterministic: the committed script is the hook) or an inline command (the
+`{cmd}` object form, run via `sh -c` verbatim once, invariant 11, subject to
+the §3.4 `${VAR}` whitelist). Strict decode like the rest of the document: an
+unknown key under `hooks` (or under an entry) is `unknown_field`, exit 2; a
+path that is absolute, escapes the repo or does not exist is
+`containment_violation`, exit 2 — the same machinery
+`skills`/`subagents`/`context.docs`/`procedures` use; an entry with neither a
+path nor a `cmd` is `missing_field`, exit 2.
+
+`jai_faust hooks emit` is the read-only generator that wires the surface
+through `internal/hook/`: it emits the declared hooks as deterministic
+installable artifacts — a POSIX sh pre-commit/pre-push script for
+`pre_commit`/`pre_push`, a CI pre-job fragment for `ci` — in the canonical
+order `pre_commit`, `pre_push`, `ci`. The generator never executes a hook,
+never writes into `.git/` (installation is the user's explicit step, printed
+in every artifact header) and spawns nothing (invariant 9): hooks are
+knowledge/config, never an activation surface — no capability, no
+fingerprint, no grant interaction, no exit-code change, no spawn behavior.
+Exit 0 ok (an empty `hooks` list when the manifest declares none), 1 usage,
+2 `config_invalid`, 3 `not_found`; two runs are byte-identical. `show` and
+`session` carry the declared surface additively (the `hooks` key is omitted
+when the manifest declares none; `session` carries it from the nearest
+manifest only, like `budgets` — it does not compose across `--parent`). A
+manifest without `hooks` renders byte-identically everywhere: the key is
+absent, not empty.
 
 ---
 

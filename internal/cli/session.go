@@ -90,6 +90,10 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 	// Read-only: the file was just decoded successfully by Resolve; the
 	// re-read is a second look at the same bytes, never a new authority.
 	budgets := nearestManifestBudgets(manifestPath)
+	// harness-major T2: the additive hooks surface rides the same way — from
+	// the NEAREST manifest only, a per-manifest declaration that does not
+	// compose across --parent, omitted when the manifest declares no hooks.
+	hooks := nearestManifestHooks(manifestPath)
 
 	// faust-audit-backlog T2 (S2): the additive --task flag embeds the
 	// task_slice object next to the session document. The route comes from
@@ -107,7 +111,7 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 				Schema:   "faust/v1",
 				Command:  "session",
 				OK:       true,
-				Data:     sessionTaskData{Session: s, TaskSlice: slice, Budgets: budgets},
+				Data:     sessionTaskData{Session: s, TaskSlice: slice, Budgets: budgets, Hooks: hooks},
 				Warnings: []string{},
 				Error:    nil,
 				Meta:     Meta{ExitCode: 0},
@@ -136,7 +140,7 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 			Schema:   "faust/v1",
 			Command:  "session",
 			OK:       true,
-			Data:     sessionBudgetsData{Session: s, Budgets: budgets},
+			Data:     sessionNearestData{Session: s, Budgets: budgets, Hooks: hooks},
 			Warnings: []string{},
 			Error:    nil,
 			Meta:     Meta{ExitCode: 0},
@@ -144,7 +148,7 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 		})
 		return 0
 	}
-	fmt.Fprint(stdout, renderSessionText(s, budgets))
+	fmt.Fprint(stdout, renderSessionText(s, budgets, hooks))
 	return 0
 }
 
@@ -159,16 +163,17 @@ type sessionBudgets struct {
 	MaxWritesBytes  *int `json:"max_writes_bytes,omitempty"`
 }
 
-// sessionBudgetsData is the --json data of `session --json`: the resolved
-// Session document with the additive budgets group riding after it when the
-// nearest manifest declares one (U7). budgets is a per-manifest declaration:
-// it comes from the nearest manifest only and does not compose across
-// --parent. The key is omitted when the nearest manifest declares no group
-// (unlimited), so an undeclared manifest's envelope is byte-identical to
-// what it was before the group existed.
-type sessionBudgetsData struct {
+// sessionNearestData is the --json data of `session --json`: the resolved
+// Session document with the additive nearest-manifest-only groups riding
+// after it when the nearest manifest declares them (U7 budgets, harness-major
+// T2 hooks). Both are per-manifest declarations: they come from the nearest
+// manifest only and do not compose across --parent. Each key is omitted when
+// the nearest manifest declares no group, so an undeclared manifest's
+// envelope is byte-identical to what it was before the group existed.
+type sessionNearestData struct {
 	*session.Session
 	Budgets *sessionBudgets `json:"budgets,omitempty"`
+	Hooks   *hooksFace      `json:"hooks,omitempty"`
 }
 
 // nearestManifestBudgets reads the nearest manifest the session was composed
@@ -194,6 +199,26 @@ func nearestManifestBudgets(manifestPath string) *sessionBudgets {
 		MaxWallSeconds:  b.MaxWallSeconds,
 		MaxWritesBytes:  b.MaxWritesBytes,
 	}
+}
+
+// nearestManifestHooks reads the nearest manifest the session was composed
+// from and returns its declared hooks surface, or nil when the manifest
+// declares none. session.Resolve has already decoded the file successfully,
+// so a re-read failure or a decode issue is unreachable in practice; it
+// yields nil (the surface is absent) rather than failing a read over
+// declarative knowledge. hooks is a per-manifest declaration: it comes from
+// the nearest manifest only and never composes across --parent (the same
+// rule budgets follow).
+func nearestManifestHooks(manifestPath string) *hooksFace {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil
+	}
+	m, issues := manifest.Parse(data)
+	if len(issues) > 0 || m.Hooks == nil {
+		return nil
+	}
+	return hooksFaceFrom(m)
 }
 
 // sessionFailure writes the failure envelope (JSON) or the message line
@@ -256,9 +281,10 @@ func manifestUnreadableNext() []NextEntry {
 // grant status per subagent and capability, "-" for an empty section. The
 // rendering is part of the contract (documented in the help text): same
 // inputs, same bytes. The budgets line (U7) rides after tools only when the
-// nearest manifest declares the group — a manifest without it renders
-// byte-identically to what it rendered before.
-func renderSessionText(s *session.Session, budgets *sessionBudgets) string {
+// nearest manifest declares the group, and the hooks line (harness-major T2)
+// rides after it only when the nearest manifest declares the surface — a
+// manifest without them renders byte-identically to what it rendered before.
+func renderSessionText(s *session.Session, budgets *sessionBudgets, hooks *hooksFace) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "session: %s\n", s.RepoRoot)
 	if s.ParentRoot != "" {
@@ -273,6 +299,9 @@ func renderSessionText(s *session.Session, budgets *sessionBudgets) string {
 		s.Tools.Source.Repo, len(s.Tools.Allowed), len(s.Tools.Denied))
 	if budgets != nil {
 		fmt.Fprintf(&b, "budgets: %s\n", budgetsLine(budgets.MaxTokens, budgets.MaxCommands, budgets.MaxWallSeconds, budgets.MaxWritesBytes))
+	}
+	if hooks != nil {
+		fmt.Fprintf(&b, "hooks: %s\n", hooksLine(hooks))
 	}
 
 	renderSharedSections(&b, s.Subagents, s.Prompts, s.Procedures, nil, s.Capabilities, s.ContractGeneration)
@@ -356,6 +385,7 @@ type sessionTaskData struct {
 	*session.Session
 	TaskSlice *sessionTaskSlice `json:"task_slice"`
 	Budgets   *sessionBudgets   `json:"budgets,omitempty"`
+	Hooks     *hooksFace        `json:"hooks,omitempty"`
 }
 
 // sessionTaskSlice is the additive task_slice object: the route the task

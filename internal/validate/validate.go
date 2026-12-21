@@ -383,6 +383,27 @@ func Run(opts Options) *Result {
 			fmt.Sprintf("procedures[%d].path", i))...)
 	}
 
+	// ── Hooks (harness-major T2) ─────────────────────────────────────────
+	// The existence half of the hooks path containment rule, judged by the
+	// same machinery skills/subagents/context.docs/procedures use: a declared
+	// script path must exist and be a regular file inside the repo. The
+	// lexical half (absolute path, .. escape) and the empty-entry report are
+	// decode-time Issues from manifest.Parse, so an empty path is skipped
+	// here: it is already reported, and reporting it twice would double the
+	// violation. The cmd form has no path to judge.
+	if m.Hooks != nil {
+		hookPath := func(key string, e *manifest.HookEntry) {
+			if e == nil || e.Shorthand == "" {
+				return
+			}
+			res.Violations = append(res.Violations, checkContainment(repoRoot, e.Shorthand,
+				"hooks."+key)...)
+		}
+		hookPath("pre_commit", m.Hooks.PreCommit)
+		hookPath("pre_push", m.Hooks.PrePush)
+		hookPath("ci", m.Hooks.Ci)
+	}
+
 	// ── Stack tokens ──────────────────────────────────────────────────────
 	for _, tok := range m.Stack {
 		if knownStack[tok] {

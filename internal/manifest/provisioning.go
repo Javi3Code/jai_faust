@@ -344,6 +344,20 @@ func checkProvisioningVars(m *Manifest) []Issue {
 			}
 		}
 	}
+	// harness-major T2: the declared hooks cmd strings are subject to the same
+	// ${VAR} whitelist as the jobs fields — the emitted hook runs the command
+	// via sh -c, so the command is a manifest command string like every other.
+	if m.Hooks != nil {
+		hookCmd := func(e *HookEntry) string {
+			if e == nil {
+				return ""
+			}
+			return e.Cmd
+		}
+		add(CheckVars(hookCmd(m.Hooks.PreCommit), allowed), "hooks.pre_commit.cmd")
+		add(CheckVars(hookCmd(m.Hooks.PrePush), allowed), "hooks.pre_push.cmd")
+		add(CheckVars(hookCmd(m.Hooks.Ci), allowed), "hooks.ci.cmd")
+	}
 	return issues
 }
 
@@ -361,6 +375,18 @@ func hasProvisioningVarInputs(m *Manifest) bool {
 			if ag.Cmd != "" || ag.Cwd != "" || len(ag.Env) > 0 {
 				return true
 			}
+		}
+	}
+	// harness-major T2: a declared hooks cmd is a provisioning var input.
+	if m.Hooks != nil {
+		if m.Hooks.PreCommit != nil && m.Hooks.PreCommit.Cmd != "" {
+			return true
+		}
+		if m.Hooks.PrePush != nil && m.Hooks.PrePush.Cmd != "" {
+			return true
+		}
+		if m.Hooks.Ci != nil && m.Hooks.Ci.Cmd != "" {
+			return true
 		}
 	}
 	return false
