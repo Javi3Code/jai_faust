@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > release date (2026-12-20) in git history. The dates below are reported as
 > recorded, not reconstructed.
 
+## Contents
+
+| Release | Date | One-liner |
+| --- | --- | --- |
+| [Unreleased](#unreleased) | — | Deny force-push via `+refspec` and branch deletion via push in the guard's always-blocked tier. |
+| [1.2.3](#123---2026-12-20) | 2026-12-20 | Publish the audit and spec documentation. |
+| [1.2.2](#122---2026-12-20) | 2026-12-20 | Harden doc-refs validation and artifact handling in CI. |
+| [1.2.1](#121---2026-12-20) | 2026-12-20 | Refresh official doc refs with a hash cache and publish the internal audit summary. |
+| [1.2.0](#120---2026-12-20) | 2026-12-20 | Add session integration helpers and sync the evidence-flow docs. |
+| [1.1.2](#112---2026-12-20) | 2026-12-20 | Close the remaining truncation test advisories. |
+| [1.1.1](#111---2026-12-20) | 2026-12-20 | Derive the truncation budgets from the served slice. |
+| [1.1.0](#110---2026-12-20) | 2026-12-20 | Add a compact task slice to the session output and ship an SBOM, a keyless signature and SLSA provenance with releases. |
+| [1.0.0](#100---2026-12-20) | 2026-12-20 | First public release of the machine-checkable contract layer. |
+
+## [Unreleased]
+
+### Fixed
+
+- **guard:** deny force-push via `+refspec` and branch deletion via push — the always-blocked tier now also denies forced updates via `+refspec` (entry `git-push-force-refspec`) and push-based branch deletion via `--delete` or empty-source `:dst` refspec (entry `git-push-branch-delete`); `--force-with-lease` and plain refspec/tag pushes stay allowed.
+
 ## [1.2.3] - 2026-12-20
 
 ### Changed
