@@ -85,6 +85,12 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 		return sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestViolationNext(), stdout)
 	}
 
+	// U7: the additive budgets group rides from the NEAREST manifest only —
+	// a per-manifest declaration that does not compose across --parent.
+	// Read-only: the file was just decoded successfully by Resolve; the
+	// re-read is a second look at the same bytes, never a new authority.
+	budgets := nearestManifestBudgets(manifestPath)
+
 	// faust-audit-backlog T2 (S2): the additive --task flag embeds the
 	// task_slice object next to the session document. The route comes from
 	// the nearest manifest's context.tasks — the same manifest session.Resolve
@@ -101,7 +107,7 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 				Schema:   "faust/v1",
 				Command:  "session",
 				OK:       true,
-				Data:     sessionTaskData{Session: s, TaskSlice: slice},
+				Data:     sessionTaskData{Session: s, TaskSlice: slice, Budgets: budgets},
 				Warnings: []string{},
 				Error:    nil,
 				Meta:     Meta{ExitCode: 0},
@@ -130,7 +136,7 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 			Schema:   "faust/v1",
 			Command:  "session",
 			OK:       true,
-			Data:     s,
+			Data:     sessionBudgetsData{Session: s, Budgets: budgets},
 			Warnings: []string{},
 			Error:    nil,
 			Meta:     Meta{ExitCode: 0},
@@ -138,8 +144,56 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 		})
 		return 0
 	}
-	fmt.Fprint(stdout, renderSessionText(s))
+	fmt.Fprint(stdout, renderSessionText(s, budgets))
 	return 0
+}
+
+// sessionBudgets is the JSON face of the budgets group (U7): declarative
+// knowledge like tools — never enforced, never an activation surface. Only
+// the declared members ride; an absent member means unlimited for that
+// dimension and its key is omitted (the additive-field convention).
+type sessionBudgets struct {
+	MaxTokens       *int `json:"max_tokens,omitempty"`
+	MaxCommands     *int `json:"max_commands,omitempty"`
+	MaxWallSeconds  *int `json:"max_wall_seconds,omitempty"`
+	MaxWritesBytes  *int `json:"max_writes_bytes,omitempty"`
+}
+
+// sessionBudgetsData is the --json data of `session --json`: the resolved
+// Session document with the additive budgets group riding after it when the
+// nearest manifest declares one (U7). budgets is a per-manifest declaration:
+// it comes from the nearest manifest only and does not compose across
+// --parent. The key is omitted when the nearest manifest declares no group
+// (unlimited), so an undeclared manifest's envelope is byte-identical to
+// what it was before the group existed.
+type sessionBudgetsData struct {
+	*session.Session
+	Budgets *sessionBudgets `json:"budgets,omitempty"`
+}
+
+// nearestManifestBudgets reads the nearest manifest the session was composed
+// from and returns its declared budgets group, or nil when the manifest
+// declares none. session.Resolve has already decoded the file successfully,
+// so a re-read failure or a decode issue is unreachable in practice; it
+// yields nil (the group is absent → unlimited) rather than failing a read
+// over declarative knowledge. budgets is a per-manifest declaration: it
+// comes from the nearest manifest only and never composes across --parent.
+func nearestManifestBudgets(manifestPath string) *sessionBudgets {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil
+	}
+	m, issues := manifest.Parse(data)
+	if len(issues) > 0 || m.Budgets == nil {
+		return nil
+	}
+	b := m.Budgets
+	return &sessionBudgets{
+		MaxTokens:       b.MaxTokens,
+		MaxCommands:     b.MaxCommands,
+		MaxWallSeconds:  b.MaxWallSeconds,
+		MaxWritesBytes:  b.MaxWritesBytes,
+	}
 }
 
 // sessionFailure writes the failure envelope (JSON) or the message line
@@ -201,8 +255,10 @@ func manifestUnreadableNext() []NextEntry {
 // resolved session document: one line per section, counts instead of entries,
 // grant status per subagent and capability, "-" for an empty section. The
 // rendering is part of the contract (documented in the help text): same
-// inputs, same bytes.
-func renderSessionText(s *session.Session) string {
+// inputs, same bytes. The budgets line (U7) rides after tools only when the
+// nearest manifest declares the group — a manifest without it renders
+// byte-identically to what it rendered before.
+func renderSessionText(s *session.Session, budgets *sessionBudgets) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "session: %s\n", s.RepoRoot)
 	if s.ParentRoot != "" {
@@ -215,6 +271,9 @@ func renderSessionText(s *session.Session) string {
 		len(s.Rules.DenyClasses), len(s.Rules.ProtectedPaths))
 	fmt.Fprintf(&b, "tools: source=%s allowed=%d denied=%d\n",
 		s.Tools.Source.Repo, len(s.Tools.Allowed), len(s.Tools.Denied))
+	if budgets != nil {
+		fmt.Fprintf(&b, "budgets: %s\n", budgetsLine(budgets.MaxTokens, budgets.MaxCommands, budgets.MaxWallSeconds, budgets.MaxWritesBytes))
+	}
 
 	renderSharedSections(&b, s.Subagents, s.Prompts, s.Capabilities, s.ContractGeneration)
 	return b.String()
@@ -271,10 +330,12 @@ func joinOrDash(entries []string) string {
 // sessionTaskData is the --json data of `session --task`: the resolved
 // Session document with the additive task_slice member riding after it, so
 // every pre-existing key keeps its position, name, type and meaning
-// (additive-only JSON).
+// (additive-only JSON). Budgets is the additive U7 group from the nearest
+// manifest, omitted when the nearest manifest declares none.
 type sessionTaskData struct {
 	*session.Session
 	TaskSlice *sessionTaskSlice `json:"task_slice"`
+	Budgets   *sessionBudgets   `json:"budgets,omitempty"`
 }
 
 // sessionTaskSlice is the additive task_slice object: the route the task

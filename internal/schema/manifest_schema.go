@@ -528,6 +528,36 @@ func manifestSchema() map[string]any {
 		"description": "Optional on-demand job declarations (v5 provisioning): the flexible, extensible job shape. No resident scheduler: jobs run on demand, never on a timer and never as a background service. Each job is a jobs/<name> capability (W2) and runs only under a matching grant (W3). A manifest without jobs behaves byte-identically everywhere.",
 	}
 
+	// budgetsSchema (U7 of odd/tasks/faust-next-units.md, C1/C2 decisions):
+	// the declarative budgets group. Closed object with four optional integer
+	// members; absence of the group or of a member means unlimited. The
+	// descriptions carry the enforcement boundary the schema cannot express:
+	// jai_faust never enforces, never spawns and never exits differently
+	// because of a budget.
+	budgetsSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"max_tokens": map[string]any{
+				"type": "integer",
+				"description": "Optional ceiling on the tokens an agent session may spend on this repo. Absent = unlimited. Declarative: jai_faust never enforces it — the host or harness loads and enforces it.",
+			},
+			"max_commands": map[string]any{
+				"type": "integer",
+				"description": "Optional ceiling on the commands an agent session may run on this repo. Absent = unlimited. Declarative: jai_faust never enforces it — the host or harness loads and enforces it.",
+			},
+			"max_wall_seconds": map[string]any{
+				"type": "integer",
+				"description": "Optional wall-clock ceiling in seconds for a job/launch. Absent = unlimited. The deadline pattern: the host enforces it (container, unprivileged user, harness-side timeout) or the documented pidfile + command-fingerprint kill pattern is used; jai_faust stays non-resident and never spawns a waiter.",
+			},
+			"max_writes_bytes": map[string]any{
+				"type": "integer",
+				"description": "Optional ceiling on the bytes an agent session may write on this repo. Absent = unlimited. Declarative: jai_faust never enforces it — the host or harness loads and enforces it.",
+			},
+		},
+		"description": "Optional declarative budgets group (U7): max_tokens, max_commands, max_wall_seconds, max_writes_bytes — all optional integers; absence of the group or of a member means unlimited for that dimension. Declarative only: jai_faust never enforces, never spawns and never exits differently because of a budget (\"faust states, harness loads\"); enforcement is host-side or harness-side. Knowledge like tools: never an activation surface — no fingerprint, no grant interaction, no exit-code change. Rendered by `jai_faust show` and `jai_faust session` (the budgets key carries the declared members only and is omitted when the group is absent; text mode renders one compact line when declared). A per-manifest declaration: `session` carries it from the nearest manifest only — it does not compose across --parent.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "jai_faust.yml",
@@ -554,6 +584,7 @@ func manifestSchema() map[string]any {
 			"jobs":         jobsSchema,
 			"setup":        setupSchema,
 			"verification": verificationSchema,
+			"budgets":      budgetsSchema,
 			"registry_signature": map[string]any{
 				"type":        "string",
 				"pattern":     "^sha256:[0-9a-f]{64}$",

@@ -72,6 +72,11 @@ type Manifest struct {
 	Jobs         []Job         `yaml:"jobs,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
+	// Budgets is the additive declarative budgets group (U7): optional
+	// knowledge like tools — never enforced, never an activation surface.
+	// Absence means unlimited; a manifest without it decodes and encodes
+	// exactly as before.
+	Budgets *Budgets `yaml:"budgets,omitempty"`
 	// RegistrySignature is the optional T43/S11 integrity attestation: a
 	// top-level string "sha256:<64 lowercase hex>" over the canonical form of
 	// the manifest (RegistrySignatureDigest). Optional and additive: absent
@@ -102,6 +107,25 @@ type Dependencies struct {
 // (invariant 9), execution is a granted act.
 type Verification struct {
 	Checks []string `yaml:"checks,omitempty"`
+}
+
+// Budgets is the optional top-level budgets group (U7 of
+// odd/tasks/faust-next-units.md, C1/C2 decisions): declarative budget
+// declarations for the repo's agent work. Every member is optional; absence
+// of the group, or of a member, means UNLIMITED for that dimension.
+// Declarative only: jai_faust never enforces a budget, never spawns and
+// never exits differently because of one — "faust states, harness loads";
+// enforcement is host-side (container, unprivileged user, harness-side
+// timeout) or harness-side, and the deadline pattern for job/launch is the
+// host enforcing max_wall_seconds or the documented pidfile +
+// command-fingerprint kill pattern. Knowledge like tools: never an
+// activation surface, no fingerprint, no grant interaction, no exit-code
+// change.
+type Budgets struct {
+	MaxTokens       *int `yaml:"max_tokens,omitempty"`
+	MaxCommands     *int `yaml:"max_commands,omitempty"`
+	MaxWallSeconds  *int `yaml:"max_wall_seconds,omitempty"`
+	MaxWritesBytes  *int `yaml:"max_writes_bytes,omitempty"`
 }
 
 // Command is commands.<key>. The YAML value is either a bare string
@@ -346,6 +370,10 @@ type rawManifest struct {
 	Jobs         []Job         `yaml:"jobs,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
+	// Budgets mirrors Manifest.Budgets for strict decode: the closed Budgets
+	// struct gives unknown-member rejection (unknown_field) and type
+	// rejection (decode_error) at every member for free.
+	Budgets *Budgets `yaml:"budgets,omitempty"`
 	// RegistrySignature mirrors Manifest.RegistrySignature for strict decode.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
@@ -404,6 +432,7 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		Jobs:              raw.Jobs,
 		Setup:             raw.Setup,
 		Verification:      raw.Verification,
+		Budgets:           raw.Budgets,
 		RegistrySignature: raw.RegistrySignature,
 		Commands:          map[string]*Command{},
 	}
@@ -1083,7 +1112,11 @@ type manifestOut struct {
 	Jobs         []Job         `yaml:"jobs,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
-	// RegistrySignature is emitted last (after verification) so the canonical
+	// Budgets is emitted after verification and before registry_signature
+	// (the canonical field order of SPEC §3.2), omitempty: a manifest without
+	// the group encodes byte-identically to what it encoded before.
+	Budgets *Budgets `yaml:"budgets,omitempty"`
+	// RegistrySignature is emitted last (after budgets) so the canonical
 	// field order of SPEC §3.2 stays stable and the field is additive.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
@@ -1108,6 +1141,7 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Jobs:         m.Jobs,
 		Setup:        m.Setup,
 		Verification: m.Verification,
+		Budgets:      m.Budgets,
 
 		RegistrySignature: m.RegistrySignature,
 	}, nil

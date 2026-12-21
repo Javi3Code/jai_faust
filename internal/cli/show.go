@@ -44,6 +44,11 @@ type showData struct {
 	// so an undeclared manifest's envelope is byte-identical.
 	Prompts []showPrompt `json:"prompts,omitempty"`
 	Jobs    []showJob    `json:"jobs,omitempty"`
+	// Budgets is the additive declarative budgets group (U7): the declared
+	// members only — an absent member rides as unlimited (the key is
+	// omitted), and the whole key is omitted when the manifest declares no
+	// group, so an undeclared manifest's envelope is byte-identical.
+	Budgets *showBudgets `json:"budgets,omitempty"`
 }
 
 type showCmd struct {
@@ -199,6 +204,17 @@ type showJob struct {
 	Env       map[string]string `json:"env,omitempty"`
 	DependsOn []string          `json:"depends_on,omitempty"`
 	When      string            `json:"when,omitempty"`
+}
+
+// showBudgets is the JSON face of the budgets group (U7): declarative
+// knowledge like tools — never enforced, never an activation surface. Only
+// the declared members ride; an absent member means unlimited for that
+// dimension and its key is omitted (the additive-field convention).
+type showBudgets struct {
+	MaxTokens       *int `json:"max_tokens,omitempty"`
+	MaxCommands     *int `json:"max_commands,omitempty"`
+	MaxWallSeconds  *int `json:"max_wall_seconds,omitempty"`
+	MaxWritesBytes  *int `json:"max_writes_bytes,omitempty"`
 }
 
 func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
@@ -542,6 +558,17 @@ func buildShowData(res *validate.Result) showData {
 	for _, j := range m.Jobs {
 		d.Jobs = append(d.Jobs, showJob{ID: j.ID, Cmd: j.Cmd, Cwd: j.Cwd, Env: j.Env, DependsOn: j.DependsOn, When: j.When})
 	}
+	// U7: the declarative budgets group rides additively; the pointer stays
+	// nil when the manifest declares no group, so the key is omitted and an
+	// undeclared manifest's bytes do not move.
+	if b := m.Budgets; b != nil {
+		d.Budgets = &showBudgets{
+			MaxTokens:       b.MaxTokens,
+			MaxCommands:     b.MaxCommands,
+			MaxWallSeconds:  b.MaxWallSeconds,
+			MaxWritesBytes:  b.MaxWritesBytes,
+		}
+	}
 	return d
 }
 
@@ -801,12 +828,41 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 			fmt.Fprintf(w, "  %s\n", jobLine(j))
 		}
 	}
+	// U7: the declarative budgets group renders as one compact line when
+	// declared — the declared members in the fixed order, key=value. Absence
+	// is unlimited and renders nothing, so a manifest without the group is
+	// byte-identical.
+	if b := m.Budgets; b != nil {
+		fmt.Fprintf(w, "\nbudgets: %s\n", budgetsLine(b.MaxTokens, b.MaxCommands, b.MaxWallSeconds, b.MaxWritesBytes))
+	}
 	if note != "" {
 		fmt.Fprintln(w, note)
 	}
 	for _, wmsg := range warnings {
 		fmt.Fprintf(w, "warning: %s\n", wmsg)
 	}
+}
+
+// budgetsLine renders the declared budgets members as one compact line:
+// key=value pairs in the fixed order max_tokens, max_commands,
+// max_wall_seconds, max_writes_bytes; an absent member is unlimited and
+// does not ride. An empty group renders "unlimited" (every dimension
+// unlimited). Shared by the show and session text renderings.
+func budgetsLine(maxTokens, maxCommands, maxWallSeconds, maxWritesBytes *int) string {
+	var parts []string
+	add := func(k string, v *int) {
+		if v != nil {
+			parts = append(parts, fmt.Sprintf("%s=%d", k, *v))
+		}
+	}
+	add("max_tokens", maxTokens)
+	add("max_commands", maxCommands)
+	add("max_wall_seconds", maxWallSeconds)
+	add("max_writes_bytes", maxWritesBytes)
+	if len(parts) == 0 {
+		return "unlimited"
+	}
+	return strings.Join(parts, " ")
 }
 
 func readinessDetail(r manifest.Readiness) string {

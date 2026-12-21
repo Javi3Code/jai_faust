@@ -120,6 +120,7 @@ silently drop a boundary.
 | `jobs` | []object | no | v5 on-demand jobs: `{id, cmd, cwd, env, depends_on, when}` (§10.2). |
 | `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
 | `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
+| `budgets` | object | no | Declarative budget declarations: `max_tokens`, `max_commands`, `max_wall_seconds`, `max_writes_bytes` (§3.3). Absence = unlimited; never enforced by jai_faust. |
 | `registry_signature` | string | no | Optional integrity attestation, `sha256:<64 lowercase hex>`, over the canonical form of the manifest (§3.3). |
 
 No field is a shell expression. Strings are data; the only substitution is
@@ -179,6 +180,23 @@ the resolved set (capability `setup/validation`, §5.1); a failure is exit 4.
 reads surface them, execute nothing. The only commands that execute them are
 `baseline`, `check` and `delta`, behind a grant of the resolved check set
 (capability `checks/declared`, §5.1).
+
+**`budgets`**: declarative budget declarations — `max_tokens`,
+`max_commands`, `max_wall_seconds`, `max_writes_bytes`, all optional
+integers. Absence of the group, or of a member, means UNLIMITED for that
+dimension. Declarative only: jai_faust never enforces a budget, never
+spawns and never exits differently because of one — "faust states, harness
+loads"; enforcement is host-side (container, unprivileged user,
+harness-side timeout) or harness-side. The deadline pattern for `job` and
+`launch` is `max_wall_seconds` enforced by the host, or the documented
+pidfile + command-fingerprint kill pattern; jai_faust stays non-resident
+and never spawns a waiter. No exit code, error code, grant or fingerprint
+semantics change: budgets is knowledge like `tools`, never an activation
+surface. Rendered by `show` and `session`: the JSON `budgets` key carries
+the declared members only and is omitted when the group is absent; text
+mode renders one compact line when declared. A per-manifest declaration:
+`session` carries it from the nearest manifest only — it does not compose
+across `--parent` (a later unit may revisit monorepo composition).
 
 **`registry_signature`**: canonicalization splits the manifest bytes on `\n`,
 drops every column-0 line starting with `registry_signature:`, rejoins, and
@@ -950,8 +968,10 @@ integration layer. `--json` serves the full `Session` document as exactly one
 Read-only: no writes, no spawns, no network; two runs against the same inputs
 are byte-identical. Exit 0 ok, 1 usage, 2 invalid config (invalid nearest
 manifest, unusable grants file, or a `--parent` whose manifest is missing or
-invalid), 3 not found (no `jai_faust.yml` at `[path]`). `--parent` belongs to
-`session` alone — every other command refuses it.
+invalid), 3 not found (no `jai_faust.yml` at `[path]`). The additive
+`budgets` group (§3.3) rides from the nearest manifest when declared — a
+per-manifest declaration that does not compose across `--parent`. `--parent`
+belongs to `session` alone — every other command refuses it.
 
 ### 10.7 The `session/` integration layer
 
