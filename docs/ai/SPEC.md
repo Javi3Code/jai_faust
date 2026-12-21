@@ -807,7 +807,7 @@ gate cannot rejoin — a stated limit, not a silent pass.
 
 ### 8.6 The red-team corpus
 
-`testdata/guard-redteam.json` — 77 adversarial cases in the same
+`testdata/guard-redteam.json` — 87 adversarial cases in the same
 `faust/guard-suite/v1` format — is enforced by `go test ./...`. Loosening a
 guard rule turns the build red; adding or changing a guard rule without
 touching the corpus is an incomplete change. The corpus has already earned its

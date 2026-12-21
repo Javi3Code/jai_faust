@@ -154,7 +154,7 @@ are issued.
 
 ## Evidence
 
-- `testdata/guard-redteam.json` — 77 adversarial cases in a
+- `testdata/guard-redteam.json` — 87 adversarial cases in a
   `faust/guard-suite/v1` document, enforced by `go test ./...`
   (`internal/guard/redteam_test.go`). The corpus found two real tier bypasses
   (a carrier nested beyond the unwrap depth; an escaped quote inside a quoted
@@ -201,7 +201,7 @@ is `go build -o jai_faust ./cmd/jai_faust` or `go run ./cmd/jai_faust …`):
 
 1. **Command evaluator** (the lexical gate) —
    `go test ./internal/guard/... -count=1`, including the committed red-team
-   corpus `testdata/guard-redteam.json` (77 cases, `redteam_test.go`);
+   corpus `testdata/guard-redteam.json` (87 cases, `redteam_test.go`);
    `jai_faust guard --suite [path]` runs a committed `faust/guard-suite/v1`
    policy suite read-only and never executes a judged line.
 2. **Route resolution** — `go test ./internal/cli/... ./session/... -count=1`

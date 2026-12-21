@@ -144,7 +144,7 @@ pescar otra respuesta.
   veredicto no recibe protección.
 - Cobertura de prueba del lado guard: `e2e/smoke/smoke_test.go:404-407`
   (`TestSmokeS11GuardHookGit`, el generador de hooks aplica el mismo gate
-  fail-closed) y `testdata/guard-redteam.json` (77 casos adversariales,
+  fail-closed) y `testdata/guard-redteam.json` (87 casos adversariales,
   `internal/guard/redteam_test.go`, referenciado en `SECURITY.md:155-160`).
 
 **Referencia oficial.** Guía agentic-AI de OWASP (fail-closed / deny por
