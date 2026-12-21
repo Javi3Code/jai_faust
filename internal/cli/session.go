@@ -275,16 +275,23 @@ func renderSessionText(s *session.Session, budgets *sessionBudgets) string {
 		fmt.Fprintf(&b, "budgets: %s\n", budgetsLine(budgets.MaxTokens, budgets.MaxCommands, budgets.MaxWallSeconds, budgets.MaxWritesBytes))
 	}
 
-	renderSharedSections(&b, s.Subagents, s.Prompts, s.Capabilities, s.ContractGeneration)
+	renderSharedSections(&b, s.Subagents, s.Prompts, s.Procedures, nil, s.Capabilities, s.ContractGeneration)
 	return b.String()
 }
 
 // renderSharedSections is the one renderer for the session sections both text
-// surfaces share — subagents, prompts, capabilities and contract_generation —
-// one line each, "-" for an empty section. Both renderSessionText and
-// renderSessionSliceText call it, so the rendering discipline lives once
-// instead of in a second renderer.
+// surfaces share — subagents, prompts, procedures, capabilities and
+// contract_generation — one line each, "-" for an empty section. Both
+// renderSessionText and renderSessionSliceText call it, so the rendering
+// discipline lives once instead of in a second renderer. procDecls is the
+// declared procedures section (the plain session text face: one id:when
+// entry per declaration, the line rendered only when the section is
+// declared); procInjections is the matched injection record (the task-slice
+// face: the one shared injected-procedure renderer). Both are nil on the
+// face they do not belong to, so a manifest without procedures renders
+// byte-identically.
 func renderSharedSections(b *strings.Builder, subs []session.Subagent, prompts []session.Prompt,
+	procDecls []session.Procedure, procInjections []showInjectedProcedure,
 	caps []session.Capability, contractGeneration string) {
 	saLines := make([]string, 0, len(subs))
 	for _, sa := range subs {
@@ -296,6 +303,19 @@ func renderSharedSections(b *strings.Builder, subs []session.Subagent, prompts [
 		promptLines = append(promptLines, p.ID+":"+p.When)
 	}
 	b.WriteString("prompts: " + joinOrDash(promptLines) + "\n")
+	if len(procDecls) > 0 {
+		procLines := make([]string, 0, len(procDecls))
+		for _, p := range procDecls {
+			procLines = append(procLines, p.ID+":"+p.When)
+		}
+		b.WriteString("procedures: " + joinOrDash(procLines) + "\n")
+	}
+	if len(procInjections) > 0 {
+		lines, _ := renderInjectedProcedureLines(procInjections)
+		for _, line := range lines {
+			b.WriteString(line + "\n")
+		}
+	}
 	capLines := make([]string, 0, len(caps))
 	for _, c := range caps {
 		capLines = append(capLines, c.ID+"="+c.Status)
@@ -355,6 +375,12 @@ type sessionTaskSlice struct {
 	Tools              session.Tools        `json:"tools"`
 	Subagents          []session.Subagent   `json:"subagents"`
 	Prompts            []session.Prompt     `json:"prompts"`
+	// Procedures is the additive harness-major T1 injection record: the
+	// procedures the task string matched from the resolved session section,
+	// each with its resolved document content. Omitted when nothing was
+	// injected, so every pre-existing key keeps its position, name, type and
+	// meaning (additive-only JSON).
+	Procedures         []showInjectedProcedure `json:"procedures,omitempty"`
 	Capabilities       []session.Capability `json:"capabilities"`
 	ContractGeneration string               `json:"contract_generation"`
 	TokensEstimate     int                  `json:"tokens_estimate"`
@@ -443,6 +469,26 @@ func buildSessionTaskSlice(m *manifest.Manifest, s *session.Session, task string
 	tools := emptySessionTools()
 	subs := []session.Subagent{}
 	prompts := []session.Prompt{}
+	// harness-major T1: auto-inject the procedures the task string matches
+	// from the resolved session section — the same selection rule the show
+	// task slice uses (procedureSelected: when==always unconditionally,
+	// when==task_match on a trigger match under the entry's match mode,
+	// when==check_failed never) — with the content the session layer already
+	// resolved. Independent of the route: a procedures trigger is the
+	// injection condition itself.
+	var injected []showInjectedProcedure
+	for _, pr := range s.Procedures {
+		if !procedureSelected(pr.When, pr.Match, pr.Triggers, task) {
+			continue
+		}
+		injected = append(injected, showInjectedProcedure{
+			ID:      pr.ID,
+			Path:    pr.Path,
+			When:    pr.When,
+			Match:   pr.Match,
+			Content: strings.TrimSuffix(pr.Content, "\n"),
+		})
+	}
 	if route != nil {
 		routeID = route.ID
 		if route.BudgetTokens != nil {
@@ -480,10 +526,11 @@ func buildSessionTaskSlice(m *manifest.Manifest, s *session.Session, task string
 		Tools:              tools,
 		Subagents:          subs,
 		Prompts:            prompts,
+		Procedures:         injected,
 		Capabilities:       s.Capabilities,
 		ContractGeneration: s.ContractGeneration,
 		BudgetTokens:       budget,
-		Content:            renderSessionSliceText(routeID, sections, dropped, rules, tools, subs, prompts, s.Capabilities, s.ContractGeneration),
+		Content:            renderSessionSliceText(routeID, sections, dropped, rules, tools, subs, prompts, injected, s.Capabilities, s.ContractGeneration),
 		DroppedSections:    dropped,
 	}
 	// The route budget bounds the whole serialized task slice, not only its
@@ -585,7 +632,8 @@ func emptySessionTools() session.Tools {
 // It is both the text-mode summary body and the content the budget measures
 // and truncates.
 func renderSessionSliceText(routeID string, sections []string, dropped []string, rules session.Rules, tools session.Tools,
-	subs []session.Subagent, prompts []session.Prompt, caps []session.Capability, contractGeneration string) string {
+	subs []session.Subagent, prompts []session.Prompt, injected []showInjectedProcedure,
+	caps []session.Capability, contractGeneration string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "route: %s\n", routeID)
 	fmt.Fprintf(&b, "sections: %s\n", joinOrDash(sections))
@@ -639,6 +687,6 @@ func renderSessionSliceText(routeID string, sections []string, dropped []string,
 	if len(tools.Denied) > 0 {
 		fmt.Fprintf(&b, "tools.denied: %s\n", strings.Join(tools.Denied, ", "))
 	}
-	renderSharedSections(&b, subs, prompts, caps, contractGeneration)
+	renderSharedSections(&b, subs, prompts, nil, injected, caps, contractGeneration)
 	return b.String()
 }

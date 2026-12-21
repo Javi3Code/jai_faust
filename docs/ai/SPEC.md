@@ -116,8 +116,9 @@ silently drop a boundary.
 | `tools` | object | no | Declarative tool allowlist: `allowed` (`{name, why, cost, when}`), `denied` (§3.3). Never executed, never resolved to a binary path. |
 | `handoff` | object | no | `must_report`: what a work unit must report, over the fixed vocabulary `changed_files`, `proof`, `assumptions`, `open_loops`. |
 | `context` | object | no | `links`, `docs`, `tasks` routing (§3.3). |
-| `prompts` | []object | no | v5 injection surface: `{id, triggers, when, text}` (§10.1). |
+| `prompts` | []object | no | v5 injection surface: `{id, triggers, match, when, text}` (§10.1, §10.8). |
 | `jobs` | []object | no | v5 on-demand jobs: `{id, cmd, cwd, env, depends_on, when}` (§10.2). |
+| `procedures` | []object | no | auto-injectable procedures: `{id, triggers, match, when, path}` (§10.8). |
 | `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
 | `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
 | `budgets` | object | no | Declarative budget declarations: `max_tokens`, `max_commands`, `max_wall_seconds`, `max_writes_bytes` (§3.3). Absence = unlimited; never enforced by jai_faust. |
@@ -239,7 +240,7 @@ not just the first; `--json` returns them as an array.
 | `deny_overflow` | A token appears in both `permissions.allow` and `permissions.deny`. |
 | `service_name_dup` / `readiness_ambiguous` / `readiness_missing` | Duplicate service names; a service with more than one readiness probe; a service with none. |
 | `mcp_name_dup` / `mcp_transport_fields` / `mcp_tool_name_dup` | Duplicate MCP server names; `stdio` without `command`, `http` without `url`, or `url` on a `stdio` entry; duplicate tool names under one server. |
-| `containment_violation` | A `skills`/`subagents`/`context.docs`/agent-`cwd` path is absolute, escapes the repo, resolves outside via symlink, or does not exist. |
+| `containment_violation` | A `skills`/`subagents`/`context.docs`/`procedures`/agent-`cwd` path is absolute, escapes the repo, resolves outside via symlink, or does not exist. |
 | `unknown_field` | Strict decode rejects unknown keys at every level; the failure also carries a schema-skew hint pointing at `jai_faust schema --json`. |
 | `symlinked_manifest` | `jai_faust.yml` is a symlink; it must be a regular file inside the repo. |
 | `unsupported_version` | `version` is not `1`. |
@@ -488,7 +489,8 @@ Violation codes (carried in `error.code` or per-row `code`), grouped:
   `mcp_tool_name_dup`, `agent_name_dup`, `tool_name_dup`, `unknown_tool_cost`,
   `unknown_handoff_item`, `unknown_section`, `unknown_class`, `task_id_dup`,
   `prompt_id_dup`, `invalid_prompt_when`, `invalid_job_when`, `job_id_dup`,
-  `job_dep_cycle`, `job_depends_unknown`.
+  `job_dep_cycle`, `job_depends_unknown`, `procedure_id_dup`,
+  `invalid_procedure_when`, `invalid_match`, `invalid_trigger_pattern`.
 - **Capabilities and grants**: `lock_drift`, `grant_drift`.
 - **Guard**: `guard_violations` (a command line or path matched a boundary deny
   rule or the hardcoded `always_blocked` tier), `guard_unreadable_input` (an
@@ -897,8 +899,10 @@ added, and the dependency count stays at two.
 
 ### 10.1 `prompts[]`
 
-Each entry is `{id, triggers, when, text}`. `when` is the enum
-`task_match` | `check_failed` | `always`. `prompts[]` is the injection
+Each entry is `{id, triggers, match, when, text}`. `when` is the enum
+`task_match` | `check_failed` | `always`; `match` is the optional trigger
+grammar (§10.8: `substring` — the default and the absent value — `regex` or
+`glob`). `prompts[]` is the injection
 surface: declarations resolved at launch time into the context of an agent
 jai_faust itself launches. The text is data — never executed, never
 interactive. `prompt_id_dup` and `invalid_prompt_when` are decode errors
@@ -935,8 +939,10 @@ a changed declaration changes the `agents/<name>` fingerprint, so the next
 launch is refused (exit 5) until the human grants the new set.
 
 Launch-time prompt selection: every `when: always` prompt, plus the
-`when: task_match` prompts whose lowercase-substring triggers match
-`--task <s>`. `when: check_failed` prompts are never selected at launch.
+`when: task_match` prompts whose triggers match `--task <s>` under the
+prompt's `match` mode (§10.8 — `substring`, the default and the absent
+value, is the lowercase-substring rule). `when: check_failed` prompts are
+never selected at launch.
 
 ### 10.4 `job <id>`
 
@@ -970,7 +976,11 @@ are byte-identical. Exit 0 ok, 1 usage, 2 invalid config (invalid nearest
 manifest, unusable grants file, or a `--parent` whose manifest is missing or
 invalid), 3 not found (no `jai_faust.yml` at `[path]`). The additive
 `budgets` group (§3.3) rides from the nearest manifest when declared — a
-per-manifest declaration that does not compose across `--parent`. `--parent`
+per-manifest declaration that does not compose across `--parent`. The
+additive `procedures` section (§10.8) composes by the same section-presence
+rule as prompts, with each document's content resolved from the repo that
+declared it; a declared document the layer cannot read fails the resolve
+closed (exit 2), and the section is omitted when no manifest declares it. `--parent`
 belongs to `session` alone — every other command refuses it.
 
 ### 10.7 The `session/` integration layer
@@ -981,19 +991,60 @@ deterministic: lists keep declaration order, capabilities are sorted by id,
 and no timestamp ever appears. **`Resolve(opts)`** composes a resolved session
 document from the nearest repository manifest and an optional parent manifest.
 **Override semantics**: per section — rules (boundaries), tools, subagents
-(`tooling.agents`) and prompts — the **nearest** manifest wins; a section
-absent in the nearest falls back to the parent. Every section carries its
-provenance: the repo role (`nearest` or `parent`) and the manifest path it came
-from. **Grants always override**: grant status is computed from the grant store
+(`tooling.agents`), prompts and procedures — the **nearest** manifest wins; a
+section absent in the nearest falls back to the parent. Every section carries
+its provenance: the repo role (`nearest` or `parent`) and the manifest path it
+came from. **Grants always override**: grant status is computed from the grant store
 — the machine's authority — via the same `store.State` mapping the core `plan`
 serves (`granted` | `not_granted` | `expired`); a manifest never declares grant
 status, so no repo can override a grant verdict, and a section that fell back
 to the parent is judged against the parent's own capability fingerprints.
 **`SelectPrompts(prompts, task, checkFailed)`** mirrors the launch semantics:
-`when: always` selects unconditionally; `when: task_match` selects only when a
-lowercase-substring trigger matches a non-empty task string; `when:
-check_failed` selects only on the check-failed signal — the core never selects
-it at launch, the layer exposes it so a harness can drive the loop.
+`when: always` selects unconditionally; `when: task_match` selects only when
+a trigger matches a non-empty task string under the prompt's `match` mode
+(§10.8); `when: check_failed` selects only on the check-failed signal — the
+core never selects it at launch, the layer exposes it so a harness can drive
+the loop.
+
+### 10.8 Intelligent triggers and auto-injectable procedures
+
+Two additive surfaces (harness-major T1, Spec S1) strengthen the declarative
+trigger machinery without touching the trust model: no exit code, envelope
+error code, capability, fingerprint, grant or spawn behavior changes — both
+are knowledge/config like `tools`, never an activation surface.
+
+**`match`** — the optional trigger grammar on `prompts[]` entries and
+`procedures[]` entries: `substring` (the default and the absent value —
+lowercase substrings matched against the task string, both sides lowercased
+at match time, byte-identical to the behavior before the field existed),
+`regex` (an RE2 pattern matched against the task string verbatim) or `glob`
+(a `filepath.Match` pattern matched against the whole task string verbatim).
+The enum lives in code (`manifest.MatchOrder`) and the served schema derives
+from it: an outside value is `invalid_match`, and a trigger that does not
+compile under the declared mode is `invalid_trigger_pattern` — both decode
+errors, exit 2, fail-closed. Matching is deterministic: same input, same
+verdict. One rule, every surface: `show --task` composition, launch-time
+prompt selection, the `session/` layer and the procedures injection all judge
+through `manifest.TriggerMatches`.
+
+**`procedures[]`** — the auto-injectable procedure surface: each entry is
+`{id, triggers, match, when, path}` where `path` is a repo-relative markdown
+procedure document under the existing containment rule (an absolute path, a
+`..` escape or a missing document is `containment_violation`, exit 2 — the
+same machinery `skills`/`subagents`/`context.docs` use). When a trigger
+matches the task under the entry's `match`, `show --task` and `session --task`
+auto-inject the procedure: its header and content render in the text slice
+and the matched entries ride as the additive `procedures` record of the
+`--json` face; the `session` document carries the resolved section with each
+document's content and provenance, and fails closed (exit 2) when a declared
+document cannot be read. `when` mirrors the prompts enum: `task_match`
+injects on a trigger match of a non-empty task, `always` injects
+unconditionally, `check_failed` is the check-failure remediation surface the
+task surfaces never inject. The document is data: it is rendered, never
+executed (invariant 9). `procedure_id_dup`, `invalid_procedure_when`,
+`invalid_match` and `invalid_trigger_pattern` are decode errors (exit 2). A
+manifest without `procedures` — or without `match` — renders byte-identically
+to what it rendered before: the new keys are absent, not empty.
 
 ---
 

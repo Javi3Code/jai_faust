@@ -31,14 +31,18 @@ var PromptWhenOrder = []string{"task_match", "check_failed", "always"}
 
 // Prompt is one prompts[] entry (v5 provisioning): the injection surface.
 // All four fields are required: id (stable, unique within the section),
-// triggers (lowercase substrings matched against the task string, exactly
-// like the context.tasks triggers), when (PromptWhenOrder) and text (the
-// prompt text, subject to the ${VAR} whitelist like every other manifest
-// string). Resolution into a launched agent's context is W4; W1 decodes,
-// validates and encodes the declaration and nothing more.
+// triggers (matched against the task string under the entry's match mode),
+// when (PromptWhenOrder) and text (the prompt text, subject to the ${VAR}
+// whitelist like every other manifest string). The optional match field
+// (harness-major T1) is the trigger grammar: substring (the default and the
+// absent value — lowercase substrings, both sides lowercased at match time,
+// exactly like the context.tasks triggers), regex or glob (see
+// TriggerMatches). Resolution into a launched agent's context is W4; W1
+// decodes, validates and encodes the declaration and nothing more.
 type Prompt struct {
 	ID       string   `yaml:"id"`
 	Triggers []string `yaml:"triggers"`
+	Match    string   `yaml:"match,omitempty"`
 	When     string   `yaml:"when"`
 	Text     string   `yaml:"text"`
 }
@@ -125,6 +129,17 @@ func validatePrompts(prompts []Prompt) []Issue {
 				Field:   fmt.Sprintf("prompts[%d].text", i),
 			})
 		}
+		// harness-major T1: the optional match field (substring|regex|glob,
+		// default substring) and the pattern grammar it declares. An
+		// out-of-enum value is invalid_match; a trigger that does not compile
+		// under the declared mode is invalid_trigger_pattern — both fail
+		// closed at decode, so a match surface is never served from an
+		// invented value or an invalid pattern.
+		if iss := validateMatchValue(fmt.Sprintf("prompts[%d].match", i), p.Match); iss != nil {
+			issues = append(issues, *iss)
+		}
+		issues = append(issues, validateTriggerPatterns(p.Match, p.Triggers,
+			fmt.Sprintf("prompts[%d].triggers", i))...)
 	}
 	return issues
 }
@@ -177,7 +192,7 @@ func validateJobs(jobs []Job) []Issue {
 					Message: "cwd is absolute; must be repo-relative",
 					Field:   fmt.Sprintf("jobs[%d].cwd", i),
 				})
-			} else if jobCwdEscapes(j.Cwd) {
+			} else if lexicalPathEscapes(j.Cwd) {
 				issues = append(issues, Issue{
 					Code:    "containment_violation",
 					Message: "cwd escapes the repository root",
@@ -208,21 +223,6 @@ func validateJobs(jobs []Job) []Issue {
 		}
 	}
 	return append(issues, jobDepCycles(jobs)...)
-}
-
-// jobCwdEscapes reports whether a declared cwd escapes the repository root:
-// a .. component anywhere in the path, or a cleaned path that resolves above
-// the root. The same lexical shape the deny_paths escape rule uses — the
-// manifest is data, and the check judges the declared string, never a
-// resolved one.
-func jobCwdEscapes(cwd string) bool {
-	for _, part := range strings.Split(cwd, "/") {
-		if part == ".." {
-			return true
-		}
-	}
-	cleaned := filepath.Clean(cwd)
-	return cleaned == ".." || strings.HasPrefix(cleaned, "../")
 }
 
 // jobDepCycles reports every dependency cycle of the jobs graph as one

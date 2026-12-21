@@ -70,6 +70,13 @@ type Manifest struct {
 	// resolved or spawned (invariant 9).
 	Prompts      []Prompt      `yaml:"prompts,omitempty"`
 	Jobs         []Job         `yaml:"jobs,omitempty"`
+	// Procedures is the additive harness-major T1 surface: the
+	// auto-injectable procedure declarations ({id, triggers, match, when,
+	// path}) whose documents show and session inject when a trigger matches
+	// the task. Declarative knowledge like tools: never executed, never an
+	// activation surface. Optional and omitempty: a manifest without it
+	// decodes and encodes exactly as before.
+	Procedures   []Procedure   `yaml:"procedures,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): optional
@@ -368,6 +375,10 @@ type rawManifest struct {
 	// unknown-field rejection at every level for free.
 	Prompts      []Prompt      `yaml:"prompts,omitempty"`
 	Jobs         []Job         `yaml:"jobs,omitempty"`
+	// Procedures mirrors Manifest.Procedures for the strict top-level decode
+	// (harness-major T1): the closed Procedure struct gives unknown-field
+	// rejection at every level for free.
+	Procedures   []Procedure   `yaml:"procedures,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
 	// Budgets mirrors Manifest.Budgets for strict decode: the closed Budgets
@@ -430,6 +441,7 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		Context:           raw.Context,
 		Prompts:           raw.Prompts,
 		Jobs:              raw.Jobs,
+		Procedures:        raw.Procedures,
 		Setup:             raw.Setup,
 		Verification:      raw.Verification,
 		Budgets:           raw.Budgets,
@@ -554,6 +566,17 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	}
 	if len(m.Jobs) > 0 {
 		issues = append(issues, validateJobs(m.Jobs)...)
+	}
+	// harness-major T1: the procedures section fails closed at decode time
+	// like the rest of the document — a duplicate id, a missing required
+	// field, an out-of-enum when or match, an invalid regex/glob trigger and
+	// an escaping path are reported as Issues, so every manifest reader
+	// (validate, show, guard, …) exits 2 on them. The existence half of the
+	// path containment rule is judged by the validate machinery (it has the
+	// repository root); the lexical half (absolute, .. escape) is judged
+	// here, like the jobs cwd rule.
+	if len(m.Procedures) > 0 {
+		issues = append(issues, validateProcedures(m.Procedures)...)
 	}
 	issues = append(issues, checkProvisioningVars(m)...)
 
@@ -1110,6 +1133,10 @@ type manifestOut struct {
 	// section encodes byte-identically to what it encoded before.
 	Prompts      []Prompt      `yaml:"prompts,omitempty"`
 	Jobs         []Job         `yaml:"jobs,omitempty"`
+	// Procedures is emitted after jobs (the canonical field order of SPEC
+	// §3.2), omitempty: a manifest without the section encodes
+	// byte-identically to what it encoded before.
+	Procedures   []Procedure   `yaml:"procedures,omitempty"`
 	Setup        *Setup        `yaml:"setup,omitempty"`
 	Verification *Verification `yaml:"verification,omitempty"`
 	// Budgets is emitted after verification and before registry_signature
@@ -1139,6 +1166,7 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Context:      m.Context,
 		Prompts:      m.Prompts,
 		Jobs:         m.Jobs,
+		Procedures:   m.Procedures,
 		Setup:        m.Setup,
 		Verification: m.Verification,
 		Budgets:      m.Budgets,

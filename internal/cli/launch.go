@@ -48,12 +48,15 @@ import (
 // ── data shapes ───────────────────────────────────────────────────────────
 
 // launchPromptDoc is one prompt selected into the provisioning document. The
-// declared id, when and triggers ride as declared metadata (the parent's W4a
-// decision); text is the prompt body the launched agent receives.
+// declared id, when, triggers and the optional match mode (harness-major
+// T1: substring — the default and the absent value — regex or glob) ride as
+// declared metadata (the parent's W4a decision); text is the prompt body the
+// launched agent receives.
 type launchPromptDoc struct {
 	ID       string   `json:"id"`
 	When     string   `json:"when"`
 	Triggers []string `json:"triggers"`
+	Match    string   `json:"match,omitempty"`
 	Text     string   `json:"text"`
 }
 
@@ -336,11 +339,13 @@ func launchConfigInvalid(f flags, msg string, stdout io.Writer) int {
 //   - tools: the sorted names of the declared tools.allowed;
 //   - paths: the declared context.docs in declaration order;
 //   - prompts: every prompt with when==always; the when==task_match prompts
-//     whose lowercase-substring triggers match the task string (the same rule
-//     context.tasks triggers use), selected only when --task is supplied; the
-//     when==check_failed prompts are excluded — that is the check-failure
-//     remediation surface, not a launch input. Triggers and when ride as
-//     declared metadata;
+//     whose triggers match the task string under the prompt's match mode
+//     (manifest.TriggerMatches — harness-major T1: substring, the default
+//     and the absent value, is the same lowercase-substring rule context.
+//     tasks triggers use; regex and glob match verbatim), selected only
+//     when --task is supplied; the when==check_failed prompts are excluded
+//     — that is the check-failure remediation surface, not a launch input.
+//     Triggers, match and when ride as declared metadata;
 //   - the agent's own declaration (name/why/when) and its spawn declaration
 //     (cmd verbatim, cwd and env as declared).
 //
@@ -363,12 +368,12 @@ func assembleProvisioningDocument(m *manifest.Manifest, ag manifest.AgentDecl, t
 		switch p.When {
 		case "always":
 			prompts = append(prompts, launchPromptDoc{
-				ID: p.ID, When: p.When, Triggers: append([]string{}, p.Triggers...), Text: p.Text,
+				ID: p.ID, When: p.When, Triggers: append([]string{}, p.Triggers...), Match: p.Match, Text: p.Text,
 			})
 		case "task_match":
-			if hasTask && promptTriggersMatch(p.Triggers, task) {
+			if hasTask && promptTriggersMatch(p.Match, p.Triggers, task) {
 				prompts = append(prompts, launchPromptDoc{
-					ID: p.ID, When: p.When, Triggers: append([]string{}, p.Triggers...), Text: p.Text,
+					ID: p.ID, When: p.When, Triggers: append([]string{}, p.Triggers...), Match: p.Match, Text: p.Text,
 				})
 			}
 		}
@@ -392,17 +397,15 @@ func assembleProvisioningDocument(m *manifest.Manifest, ag manifest.AgentDecl, t
 	}
 }
 
-// promptTriggersMatch reports whether any trigger is a lowercase substring of
-// the task string — the same rule the context.tasks triggers use (both sides
-// lowercased at match time).
-func promptTriggersMatch(triggers []string, task string) bool {
-	lower := strings.ToLower(task)
-	for _, tr := range triggers {
-		if strings.Contains(lower, strings.ToLower(tr)) {
-			return true
-		}
-	}
-	return false
+// promptTriggersMatch reports whether any trigger of the entry matches the
+// task string under the entry's match mode — the one deterministic matching
+// rule every surface uses (manifest.TriggerMatches): substring (the default
+// and the absent value — lowercase substrings, both sides lowercased at
+// match time, the rule the context.tasks triggers use), regex (RE2 pattern
+// against the task verbatim) or glob (filepath.Match against the whole task
+// verbatim).
+func promptTriggersMatch(match string, triggers []string, task string) bool {
+	return manifest.TriggerMatches(match, triggers, task)
 }
 
 // ── reporting ─────────────────────────────────────────────────────────────

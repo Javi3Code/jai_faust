@@ -477,7 +477,12 @@ func manifestSchema() map[string]any {
 					"type":        "array",
 					"minItems":    1,
 					"items":       map[string]any{"type": "string", "minLength": 1},
-					"description": "Lowercase substrings matched against the task string, exactly like the context.tasks triggers (both sides lowercased at match time); at least one, none empty.",
+					"description": "Trigger strings matched against the task string under the entry's match mode (default substring: lowercase substrings, both sides lowercased at match time, exactly like the context.tasks triggers); at least one, none empty. Under regex/glob every entry must compile (invalid_trigger_pattern, exit 2).",
+				},
+				"match": map[string]any{
+					"type":        "string",
+					"enum":        manifest.MatchOrder,
+					"description": "Optional trigger grammar (harness-major T1): substring (the default and the absent value — the existing lowercase-substring behavior, byte-identical), regex (RE2 pattern matched against the task string verbatim) or glob (filepath.Match pattern matched against the whole task string verbatim). An outside value is invalid_match (exit 2, fail-closed at decode); a trigger that does not compile under the declared mode is invalid_trigger_pattern (exit 2). Matching is deterministic: same input, same verdict.",
 				},
 				"when": map[string]any{
 					"type":        "string",
@@ -526,6 +531,52 @@ func manifestSchema() map[string]any {
 			},
 		},
 		"description": "Optional on-demand job declarations (v5 provisioning): the flexible, extensible job shape. No resident scheduler: jobs run on demand, never on a timer and never as a background service. Each job is a jobs/<name> capability (W2) and runs only under a matching grant (W3). A manifest without jobs behaves byte-identically everywhere.",
+	}
+
+	// proceduresSchema (harness-major T1 of odd/tasks/faust-harness-major.md,
+	// Spec S1): the auto-injectable procedure surface. Each entry is
+	// {id, triggers, match, when, path}: when a trigger matches the task
+	// under the entry's match mode, `show` and `session` auto-inject the
+	// procedure document the path names. Declarative knowledge like tools:
+	// the document is data, never executed, never an activation surface — no
+	// fingerprint, no grant interaction, no exit-code change. The when enum
+	// and the match enum are derived from the code tables
+	// (manifest.PromptWhenOrder, manifest.MatchOrder) so the served schema
+	// cannot drift from the strict decoder.
+	proceduresSchema := map[string]any{
+		"type": "array",
+		"items": map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"id", "triggers", "when", "path"},
+			"properties": map[string]any{
+				"id": map[string]any{
+					"type":        "string",
+					"description": "Stable procedure id, unique within the section (procedure_id_dup).",
+				},
+				"triggers": map[string]any{
+					"type":        "array",
+					"minItems":    1,
+					"items":       map[string]any{"type": "string", "minLength": 1},
+					"description": "Trigger strings matched against the task string under the entry's match mode (default substring: lowercase substrings, both sides lowercased at match time); at least one, none empty. Under regex/glob every entry must compile (invalid_trigger_pattern, exit 2).",
+				},
+				"match": map[string]any{
+					"type":        "string",
+					"enum":        manifest.MatchOrder,
+					"description": "Optional trigger grammar (harness-major T1): substring (the default and the absent value — the existing lowercase-substring behavior, byte-identical), regex (RE2 pattern matched against the task string verbatim) or glob (filepath.Match pattern matched against the whole task string verbatim). An outside value is invalid_match (exit 2, fail-closed at decode); a trigger that does not compile under the declared mode is invalid_trigger_pattern (exit 2). Matching is deterministic: same input, same verdict.",
+				},
+				"when": map[string]any{
+					"type":        "string",
+					"enum":        manifest.PromptWhenOrder,
+					"description": "task_match | check_failed | always (the same enum prompts use). task_match injects when a trigger matches the task; always injects unconditionally; check_failed is the check-failure remediation surface the task surfaces never inject. An outside value is invalid_procedure_when (exit 2, fail-closed at decode).",
+				},
+				"path": map[string]any{
+					"type":        "string",
+					"description": "Repo-relative markdown procedure document; must exist inside the repo (containment_violation, §3.5 — the same machinery skills/subagents/context.docs use). The document is data: `show` and `session` render it, nothing executes it (invariant 9).",
+				},
+			},
+		},
+		"description": "Optional auto-injectable procedure declarations (harness-major T1): each entry is {id, triggers, match, when, path}; when a trigger matches the task under the entry's match mode, `jai_faust show --task` and `jai_faust session --task` auto-inject the procedure document the path names (its content rides in the --json faces and the text render), and `jai_faust session` carries the resolved documents with their provenance. Declarative knowledge like tools: never executed, never an activation surface — no fingerprint, no grant interaction, no exit-code change. A manifest without procedures behaves byte-identically everywhere.",
 	}
 
 	// budgetsSchema (U7 of odd/tasks/faust-next-units.md, C1/C2 decisions):
@@ -582,6 +633,7 @@ func manifestSchema() map[string]any {
 			"context":      contextSchema,
 			"prompts":      promptsSchema,
 			"jobs":         jobsSchema,
+			"procedures":   proceduresSchema,
 			"setup":        setupSchema,
 			"verification": verificationSchema,
 			"budgets":      budgetsSchema,

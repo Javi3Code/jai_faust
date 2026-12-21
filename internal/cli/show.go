@@ -7,6 +7,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -44,6 +45,11 @@ type showData struct {
 	// so an undeclared manifest's envelope is byte-identical.
 	Prompts []showPrompt `json:"prompts,omitempty"`
 	Jobs    []showJob    `json:"jobs,omitempty"`
+	// Procedures is the additive harness-major T1 section: the procedures[]
+	// declarations as declarative knowledge — never executed, never an
+	// activation surface — omitted when the manifest declares none, so an
+	// undeclared manifest's envelope is byte-identical.
+	Procedures []showProcedure `json:"procedures,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): the declared
 	// members only — an absent member rides as unlimited (the key is
 	// omitted), and the whole key is omitted when the manifest declares no
@@ -186,12 +192,39 @@ type showLink struct {
 // showPrompt is the JSON face of one prompts[] entry (v5 provisioning, W3):
 // declarative knowledge. The injection surface is resolved at launch time
 // into the context of an agent jai_faust itself launches (W4); jai_faust never
-// writes another harness's configuration.
+// writes another harness's configuration. Match is the optional trigger
+// grammar (harness-major T1): substring (the default and the absent value),
+// regex or glob — omitted when the manifest declares none.
 type showPrompt struct {
 	ID       string   `json:"id"`
 	Triggers []string `json:"triggers"`
+	Match    string   `json:"match,omitempty"`
 	When     string   `json:"when"`
 	Text     string   `json:"text"`
+}
+
+// showProcedure is the JSON face of one procedures[] entry (harness-major
+// T1): the declaration as declarative knowledge. Match rides only when
+// declared; the whole key is omitted when the manifest declares no
+// procedures, so an undeclared manifest's envelope is byte-identical.
+type showProcedure struct {
+	ID       string   `json:"id"`
+	Triggers []string `json:"triggers"`
+	Match    string   `json:"match,omitempty"`
+	When     string   `json:"when"`
+	Path     string   `json:"path"`
+}
+
+// showInjectedProcedure is the JSON face of one injected procedure
+// (harness-major T1): the matched declaration plus its resolved document
+// content — the machine face of the injection the text face renders. Match
+// rides only when declared.
+type showInjectedProcedure struct {
+	ID      string `json:"id"`
+	Path    string `json:"path"`
+	When    string `json:"when"`
+	Match   string `json:"match,omitempty"`
+	Content string `json:"content"`
 }
 
 // showJob is the JSON face of one jobs[] entry (v5 provisioning, W3): the
@@ -553,10 +586,18 @@ func buildShowData(res *validate.Result) showData {
 	// additively; the slices stay nil when the manifest declares neither, so
 	// the keys are omitted and an undeclared manifest's bytes do not move.
 	for _, p := range m.Prompts {
-		d.Prompts = append(d.Prompts, showPrompt{ID: p.ID, Triggers: nonNil(p.Triggers), When: p.When, Text: p.Text})
+		d.Prompts = append(d.Prompts, showPrompt{ID: p.ID, Triggers: nonNil(p.Triggers), Match: p.Match, When: p.When, Text: p.Text})
 	}
 	for _, j := range m.Jobs {
 		d.Jobs = append(d.Jobs, showJob{ID: j.ID, Cmd: j.Cmd, Cwd: j.Cwd, Env: j.Env, DependsOn: j.DependsOn, When: j.When})
+	}
+	// harness-major T1: the procedures[] declarations ride additively; the
+	// slice stays nil when the manifest declares none, so the key is omitted
+	// and an undeclared manifest's bytes do not move.
+	for _, p := range m.Procedures {
+		d.Procedures = append(d.Procedures, showProcedure{
+			ID: p.ID, Triggers: nonNil(p.Triggers), Match: p.Match, When: p.When, Path: p.Path,
+		})
 	}
 	// U7: the declarative budgets group rides additively; the pointer stays
 	// nil when the manifest declares no group, so the key is omitted and an
@@ -828,6 +869,16 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 			fmt.Fprintf(w, "  %s\n", jobLine(j))
 		}
 	}
+	// harness-major T1: the procedures[] declarations render as declarative
+	// knowledge — one line per entry, every declared value flattened by
+	// agentsLineSafe — after jobs, the manifest's own encode order. A
+	// manifest without them is byte-identical.
+	if len(m.Procedures) > 0 {
+		fmt.Fprintln(w, "\nprocedures:")
+		for _, p := range m.Procedures {
+			fmt.Fprintf(w, "  %s\n", procedureLine(p))
+		}
+	}
 	// U7: the declarative budgets group renders as one compact line when
 	// declared — the declared members in the fixed order, key=value. Absence
 	// is unlimited and renders nothing, so a manifest without the group is
@@ -948,6 +999,16 @@ type showTaskData struct {
 	// route's sections and its composed rules, and participate in the
 	// budget and truncation like any other rendered text.
 	Hints []string `json:"hints,omitempty"`
+	// Procedures is the additive harness-major T1 injection record: the
+	// procedures the task string matched, in declaration order, each with
+	// its resolved document content — the machine face of the injection the
+	// text face renders. Only the entries the budgeted content actually
+	// emitted ride (a procedure cut by truncation does not ride, the same
+	// discipline data.hints keeps), so the key is omitted when nothing was
+	// injected and every pre-existing key — including contract_generation's
+	// documented last position — keeps its position, name, type and meaning
+	// (additive-only JSON).
+	Procedures []showInjectedProcedure `json:"procedures,omitempty"`
 	// ContractGeneration is the additive S1 surface (SPEC §4.3): the
 	// deterministic identifier of the contract generation this binary serves,
 	// the same value `schema --json` carries in its data, riding as the last
@@ -1042,6 +1103,12 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 	var hints []string
 	var hintLines string
 	hintStart := 0
+	// harness-major T1 injection state: the matched procedures, their
+	// rendered lines and the per-entry line counts (the budget-truncated
+	// face carries only the entries the text face actually emitted).
+	var injected []showInjectedProcedure
+	var procRendered []string
+	var procEntryLines []int
 	if route != nil {
 		routeID = route.ID
 		sections = append(sections, route.Sections...)
@@ -1064,6 +1131,14 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 		for _, line := range composePromptLines(m.Prompts, task) {
 			content += line + "\n"
 		}
+		// harness-major T1: auto-inject the procedures whose triggers match
+		// the task — independent of the route (a procedures trigger is the
+		// injection condition itself) — after the composed prompts and before
+		// the route's hints, participating in the budget and truncation like
+		// any other rendered text. Rendering only: no process spawn, no write
+		// into another harness's configuration.
+		content, injected, procRendered, procEntryLines = appendInjectedProcedures(
+			content, m.Procedures, task, repoRoot)
 		// S2: the route's hints render after the composed rules and
 		// participate in the budget and truncation below like any other
 		// rendered text. They are text for the harness to read — never an
@@ -1080,6 +1155,10 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 	} else {
 		// No match: the documented default — the same content as plain show.
 		content = plainShowBody(m)
+		// harness-major T1: the injection is independent of the route, so the
+		// no-route fallback injects the matched procedures too.
+		content, injected, procRendered, procEntryLines = appendInjectedProcedures(
+			content, m.Procedures, task, repoRoot)
 	}
 	// The estimate is the cost of the whole slice the route wants to return,
 	// measured before truncation; over_budget and truncated follow it.
@@ -1110,6 +1189,12 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 			off += len(line)
 		}
 		hints = hints[:emitted]
+		// harness-major T1: the injection record rides only the entries the
+		// budgeted content actually emitted (the same discipline data.hints
+		// keeps): a procedure cut by truncation does not ride.
+		if len(injected) > 0 {
+			injected = injected[:emittedProcedureEntries(content, procRendered, procEntryLines)]
+		}
 	}
 	return showTaskData{
 		Task:               task,
@@ -1126,6 +1211,7 @@ func buildTaskSlice(m *manifest.Manifest, repoRoot, task string) showTaskData {
 		MatchedTriggers:    nonNilStrings(matched),
 		MatchedRouteIDs:    nonNilStrings(matchedRouteIDs),
 		Hints:              nonNilStrings(hints),
+		Procedures:         injected,
 	}
 }
 
@@ -1274,9 +1360,33 @@ func nonNilStrings(items []string) []string {
 // one entry stays one line and an embedded newline can never forge a
 // contract line (W3, R3).
 func promptLine(p manifest.Prompt) string {
-	return fmt.Sprintf("- %s (when: %s) triggers: %s: %s",
+	line := fmt.Sprintf("- %s (when: %s) triggers: %s",
 		agentsLineSafe(p.ID), agentsLineSafe(p.When),
-		agentsLineSafe(strings.Join(p.Triggers, ", ")), agentsLineSafe(p.Text))
+		agentsLineSafe(strings.Join(p.Triggers, ", ")))
+	// harness-major T1: the match annotation rides only for a non-default
+	// mode — a declared substring match renders byte-identically to the
+	// absent default (the JSON declaration face carries the declared value).
+	if p.Match != "" && p.Match != manifest.MatchSubstring {
+		line += fmt.Sprintf(" (match: %s)", agentsLineSafe(p.Match))
+	}
+	return line + ": " + agentsLineSafe(p.Text)
+}
+
+// procedureLine renders one procedures[] declaration (harness-major T1) as
+// one compact line: id, when, triggers, the document path, and the match
+// annotation only for a non-default mode — a declared substring match
+// renders byte-identically to the absent default (the JSON declaration
+// face carries the declared value). Every declared value is flattened by
+// agentsLineSafe so one entry stays one line.
+func procedureLine(p manifest.Procedure) string {
+	line := fmt.Sprintf("- %s (when: %s) triggers: %s",
+		agentsLineSafe(p.ID), agentsLineSafe(p.When),
+		agentsLineSafe(strings.Join(p.Triggers, ", ")))
+	if p.Match != "" && p.Match != manifest.MatchSubstring {
+		line += fmt.Sprintf(" (match: %s)", agentsLineSafe(p.Match))
+	}
+	line += fmt.Sprintf(" path: %s", agentsLineSafe(p.Path))
+	return line
 }
 
 // jobLine renders one declared job as a single line: id, cmd, then the
@@ -1313,34 +1423,148 @@ func jobLine(j manifest.Job) string {
 
 // composePromptLines renders the v5 provisioning prompt composition of a
 // matched task route (W3, R5): for every declared prompt whose triggers
-// match the task string — the same lowercase-substring rule the
-// context.tasks triggers use — one line `prompt: <id> (when: <when>):
-// <text>` in declaration order, every declared value flattened by
-// agentsLineSafe so one entry stays one line. Rendering only: it composes
-// text for the reader, it never spawns a process, never prompts jai_faust
-// itself and never writes another harness's configuration; the launch-time
-// assembly by when and triggers belongs to W4.
+// match the task string under the prompt's match mode (manifest.
+// TriggerMatches — harness-major T1: substring, the default and the absent
+// value, is the same lowercase-substring rule the context.tasks triggers
+// use; regex and glob match verbatim), one line
+// `prompt: <id> (when: <when>): <text>` in declaration order, every
+// declared value flattened by agentsLineSafe so one entry stays one line.
+// Rendering only: it composes text for the reader, it never spawns a
+// process, never prompts jai_faust itself and never writes another
+// harness's configuration; the launch-time assembly by when and triggers
+// belongs to W4.
 func composePromptLines(prompts []manifest.Prompt, task string) []string {
 	if len(prompts) == 0 {
 		return nil
 	}
-	lower := strings.ToLower(task)
 	var out []string
 	for _, p := range prompts {
-		matched := false
-		for _, tr := range p.Triggers {
-			if strings.Contains(lower, strings.ToLower(tr)) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
+		if !manifest.TriggerMatches(p.Match, p.Triggers, task) {
 			continue
 		}
 		out = append(out, fmt.Sprintf("prompt: %s (when: %s): %s",
 			agentsLineSafe(p.ID), agentsLineSafe(p.When), agentsLineSafe(p.Text)))
 	}
 	return out
+}
+
+// ── procedures injection (harness-major T1) ───────────────────────────────
+//
+// The auto-injectable procedure surface: when a procedures[] trigger
+// matches the task under the entry's match mode, the procedure document is
+// injected into the task slice — its header and content render as text and
+// the matched entries ride as the additive data.procedures record. The
+// selection mirrors the launch-time prompt selection: when==always injects
+// unconditionally, when==task_match injects on a trigger match of a
+// non-empty task, when==check_failed is the check-failure remediation
+// surface and is never injected on a task surface. Rendering only: no
+// process spawn, no write into another harness's configuration (invariant
+// 9); the document is data, never executed.
+
+// injectProcedures selects the procedures the task surface injects for the
+// task string and resolves each selected document's content from the repo.
+// A document the read cannot reach is skipped: the containment machinery
+// (the validate layer for show, the session layer for session) has already
+// failed those manifests closed, so the skip is unreachable on a valid
+// manifest and a read never turns a declared procedure into a crash.
+func injectProcedures(procedures []manifest.Procedure, task, repoRoot string) []showInjectedProcedure {
+	var out []showInjectedProcedure
+	for _, p := range procedures {
+		if !procedureSelected(p.When, p.Match, p.Triggers, task) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(repoRoot, p.Path))
+		if err != nil {
+			continue
+		}
+		out = append(out, showInjectedProcedure{
+			ID:      p.ID,
+			Path:    p.Path,
+			When:    p.When,
+			Match:   p.Match,
+			Content: strings.TrimSuffix(string(data), "\n"),
+		})
+	}
+	return out
+}
+
+// procedureSelected reports whether a declaration is selected for injection
+// on a task surface: when==always unconditionally; when==task_match on a
+// non-empty task whose string matches any trigger under the entry's match
+// mode (manifest.TriggerMatches — the one deterministic matching rule);
+// when==check_failed never (the check-failure remediation surface the
+// launch selection also excludes).
+func procedureSelected(when, match string, triggers []string, task string) bool {
+	switch when {
+	case "always":
+		return true
+	case "task_match":
+		return task != "" && manifest.TriggerMatches(match, triggers, task)
+	default:
+		return false
+	}
+}
+
+// appendInjectedProcedures renders the procedures the task string matches
+// (harness-major T1) onto content and returns the new content plus the
+// injection state: the matched entries, their rendered lines and the
+// per-entry line counts the truncation protection consumes.
+func appendInjectedProcedures(content string, procedures []manifest.Procedure, task, repoRoot string) (string, []showInjectedProcedure, []string, []int) {
+	injected := injectProcedures(procedures, task, repoRoot)
+	rendered, entryLines := renderInjectedProcedureLines(injected)
+	for _, line := range rendered {
+		content += line + "\n"
+	}
+	return content, injected, rendered, entryLines
+}
+
+// renderInjectedProcedureLines renders the injected procedures as text
+// lines — one header line `procedure: <id> (when: <when>) <path>:` per
+// entry followed by the document content indented two spaces — and returns,
+// per entry, how many lines it rendered. It is the one renderer the show
+// task slice and the session task slice share, so an injected procedure
+// looks the same on both faces.
+func renderInjectedProcedureLines(injected []showInjectedProcedure) (lines []string, entryLines []int) {
+	for _, inj := range injected {
+		lines = append(lines, fmt.Sprintf("procedure: %s (when: %s) %s:",
+			agentsLineSafe(inj.ID), agentsLineSafe(inj.When), agentsLineSafe(inj.Path)))
+		n := 1
+		for _, cl := range strings.Split(inj.Content, "\n") {
+			if cl == "" {
+				lines = append(lines, "")
+			} else {
+				lines = append(lines, "  "+cl)
+			}
+			n++
+		}
+		entryLines = append(entryLines, n)
+	}
+	return lines, entryLines
+}
+
+// emittedProcedureEntries counts how many of the injected entries were
+// fully emitted in the budget-truncated content: the rendered lines are
+// consumed in order and an entry whose lines are cut by truncation does not
+// ride (the same discipline data.hints keeps). rendered carries the lines
+// without their trailing newlines; each contributed line+"\n" to content.
+func emittedProcedureEntries(content string, rendered []string, entryLines []int) int {
+	off := 0
+	emitted := 0
+	for i, n := range entryLines {
+		full := true
+		for _, line := range rendered[off : off+n] {
+			if off+len(line)+1 > len(content) {
+				full = false
+				break
+			}
+			off += len(line) + 1
+		}
+		if !full {
+			break
+		}
+		emitted = i + 1
+	}
+	return emitted
 }
 
 // buildTaskDigest builds the compact task-scoped digest (S1.1): the routed

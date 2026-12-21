@@ -347,7 +347,7 @@ func validateAgents(agents []AgentDecl) []Issue {
 					Message: "cwd is absolute; must be repo-relative",
 					Field:   itemField + ".cwd",
 				})
-			} else if jobCwdEscapes(a.Cwd) {
+			} else if lexicalPathEscapes(a.Cwd) {
 				issues = append(issues, Issue{
 					Code:    "containment_violation",
 					Message: "cwd escapes the repository root",

@@ -321,7 +321,7 @@ func violationCodes() map[string]string {
 		"deny_path_escape":         "A deny_paths entry contains .. or resolves outside the repo root (§3.5).",
 		"unknown_class":            "boundaries.deny_classes holds an id outside the documented boundary class set (git_hooks, ci_workflows, lifecycle_scripts, shell_startup, agent_config): the class table lives in code and a manifest can use a class, never invent one; reported at decode time, so validate exits 2 (T5). context.tasks[].rules entries are judged against the same documented set with the same error (S3 of faust-agent-contract-ergonomics).",
 		"deny_overflow":            "A token appears in both permissions.allow and permissions.deny (§3.5).",
-		"containment_violation":    "A skills/subagents/context.docs path is absolute, escapes the repo, resolves outside via symlink, or does not exist (§3.5).",
+		"containment_violation":    "A skills/subagents/context.docs/procedures path is absolute, escapes the repo, resolves outside via symlink, or does not exist (§3.5).",
 		"guard_violations":         "A command line or file path matched a boundary deny rule (deny_commands token-prefix, deny_paths glob) or the code-hardcoded always-blocked tier (rule `always_blocked`, which no manifest or grant lifts). Advisory only; the real boundary is the grant (L9, invariant 6). `guard --stage pre-tool` serves a structured pre-execution verdict for one command line (data.decision allow|deny, data.stage pre-tool, violations carrying the exact manifest boundary field, data.limits declaring the lexical limits); exit 5 deny, 0 allow, no flag-based escape.",
 		"guard_unreadable_input":   "A `guard --stage pre-tool` command line could not be read (over the documented 1 MiB scanner limit, or a read error): the verdict fails closed with data.decision deny and exit 5 — unknown input never looks clean.",
 		"invalid_link_url":         "A context link url is not http://, https:// or file://.",
@@ -355,5 +355,12 @@ func violationCodes() map[string]string {
 		"invalid_job_when":    "A jobs[].when is outside the documented enum task_match|check_failed|always (v5 provisioning): the same enum prompts use, optional on jobs. Reported at decode time, exit 2.",
 		"job_depends_unknown": "A jobs[].depends_on entry names an id no job declares (v5 provisioning): dependencies address declared jobs. Reported at decode time, exit 2.",
 		"job_dep_cycle":       "jobs[].depends_on contains a dependency cycle (v5 provisioning): the job graph must be acyclic. Reported at decode time, exit 2.",
+		// harness-major T1 (odd/tasks/faust-harness-major.md, Spec S1): the
+		// intelligent-trigger and auto-injectable-procedure codes, fail-closed
+		// at decode time.
+		"procedure_id_dup":        "Two procedures[] entries share an id (harness-major T1): procedure ids address procedures, so they must be unique. Reported at decode time, exit 2.",
+		"invalid_procedure_when":  "A procedures[].when is outside the documented enum task_match|check_failed|always (harness-major T1): the same enum prompts use. Reported at decode time, exit 2.",
+		"invalid_match":           "A prompts[].match or procedures[].match is outside the documented enum substring|regex|glob (harness-major T1): the enum lives in code and the served schema derives from it, so a manifest can use a value, never invent one. Reported at decode time, exit 2.",
+		"invalid_trigger_pattern": "A prompts[].triggers or procedures[].triggers entry does not compile under the entry's match mode (harness-major T1): a regex that does not compile, a glob that filepath.Match rejects. Reported at decode time, exit 2.",
 	}
 }

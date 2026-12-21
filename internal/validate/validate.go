@@ -369,6 +369,20 @@ func Run(opts Options) *Result {
 		}
 	}
 
+	// ── Procedures (harness-major T1) ─────────────────────────────────────
+	// The existence half of the procedures path containment rule, judged by
+	// the same machinery skills/subagents/context.docs use. The lexical half
+	// (absolute path, .. escape) and the missing-path report are decode-time
+	// Issues from manifest.Parse, so an empty path is skipped here: it is
+	// already reported, and reporting it twice would double the violation.
+	for i, p := range m.Procedures {
+		if p.Path == "" {
+			continue
+		}
+		res.Violations = append(res.Violations, checkContainment(repoRoot, p.Path,
+			fmt.Sprintf("procedures[%d].path", i))...)
+	}
+
 	// ── Stack tokens ──────────────────────────────────────────────────────
 	for _, tok := range m.Stack {
 		if knownStack[tok] {

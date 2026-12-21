@@ -23,11 +23,12 @@
 //
 // Prompt selection mirrors the launch semantics of internal/cli/launch.go:
 // when==always selects unconditionally; when==task_match selects only when a
-// lowercase-substring trigger matches a non-empty task string;
-// when==check_failed selects only on the check-failed signal — the core
-// never selects it at launch (launch.go), the layer exposes it so a harness
-// can drive the loop (T3). The loop itself lives in the harness or here,
-// never in the core (invariant 8).
+// trigger matches a non-empty task string under the entry's match mode
+// (manifest.TriggerMatches: substring — the default and the absent value —
+// regex or glob); when==check_failed selects only on the check-failed
+// signal — the core never selects it at launch (launch.go), the layer
+// exposes it so a harness can drive the loop (T3). The loop itself lives in
+// the harness or here, never in the core (invariant 8).
 //
 // Ergonomic integration helpers (faust-audit-v112 S3) sit on top of the same
 // read-only machinery so a harness can integrate jai_faust without learning
@@ -124,12 +125,32 @@ type Subagent struct {
 }
 
 // Prompt is one declared prompts[] entry verbatim, with the provenance of
-// the repo that declared it.
+// the repo that declared it. Match is the optional trigger grammar
+// (harness-major T1): substring (the default and the absent value), regex
+// or glob — omitted from the JSON face when the manifest declares none.
 type Prompt struct {
 	ID       string   `json:"id"`
 	Triggers []string `json:"triggers"`
+	Match    string   `json:"match,omitempty"`
 	When     string   `json:"when"`
 	Text     string   `json:"text"`
+	Source   Source   `json:"source"`
+}
+
+// Procedure is one declared procedures[] entry (harness-major T1) with its
+// resolved document content and the provenance of the repo that declared
+// it. The content is read from the repo at resolve time (the path passed
+// the containment rule at decode): the session document carries the
+// auto-injectable procedure ready for a harness to inject, and a document
+// the layer cannot read fails the resolve closed (config_invalid, exit 2).
+// Match is omitted from the JSON face when the manifest declares none.
+type Procedure struct {
+	ID       string   `json:"id"`
+	Triggers []string `json:"triggers"`
+	Match    string   `json:"match,omitempty"`
+	When     string   `json:"when"`
+	Path     string   `json:"path"`
+	Content  string   `json:"content"`
 	Source   Source   `json:"source"`
 }
 
@@ -148,7 +169,10 @@ type Capability struct {
 // Session is the resolved session document: the sections an agent session at
 // RepoRoot may use, composed with the override semantics of T2, every section
 // carrying its provenance. Every list is an empty array when nothing is
-// declared, never null; nothing in it executes (invariant 9).
+// declared, never null; nothing in it executes (invariant 9). Procedures is
+// the additive harness-major T1 surface: omitted when the resolved section
+// is empty, so a manifest without it serves byte-identically to what it
+// served before.
 type Session struct {
 	RepoRoot           string       `json:"repo_root"`
 	ParentRoot         string       `json:"parent_root,omitempty"`
@@ -156,6 +180,7 @@ type Session struct {
 	Tools              Tools        `json:"tools"`
 	Subagents          []Subagent   `json:"subagents"`
 	Prompts            []Prompt     `json:"prompts"`
+	Procedures         []Procedure  `json:"procedures,omitempty"`
 	Capabilities       []Capability `json:"capabilities"`
 	ContractGeneration string       `json:"contract_generation"`
 }
@@ -252,6 +277,15 @@ func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 		Prompts:            composePrompts(nearest, parent),
 		Capabilities:       composeCapabilities(nearest, nearestCaps, nearest.root, parent, parentByID, store),
 		ContractGeneration: schema.ContractGeneration(),
+	}
+	// harness-major T1: the auto-injectable procedures section, composed by
+	// the same section-presence rule as prompts, with each document's content
+	// resolved from the repo that declared it. A document the layer cannot
+	// read fails the resolve closed (the caller serves config_invalid, exit
+	// 2): the session never serves a declared procedure without its content.
+	s.Procedures, err = composeProcedures(nearest, parent)
+	if err != nil {
+		return nil, nil, err
 	}
 	return s, nearest, nil
 }
@@ -499,12 +533,50 @@ func composePrompts(nearest, parent *loadedManifest) []Prompt {
 		out = append(out, Prompt{
 			ID:       p.ID,
 			Triggers: append([]string{}, p.Triggers...),
+			Match:    p.Match,
 			When:     p.When,
 			Text:     p.Text,
 			Source:   Source{Repo: src.role, Path: src.path},
 		})
 	}
 	return out
+}
+
+// composeProcedures resolves the procedures section (harness-major T1) by
+// the same section presence rule composePrompts uses, and resolves each
+// entry's document content from the repo that declared the section: the
+// path passed the containment rule at decode (lexical at Parse, existence
+// at the validate machinery), and the layer reads the document it names.
+// A document the layer cannot read is a named error: the resolve fails
+// closed (the caller serves config_invalid, exit 2) rather than serving a
+// declared procedure without its content.
+func composeProcedures(nearest, parent *loadedManifest) ([]Procedure, error) {
+	src := nearest
+	procedures := nearest.m.Procedures
+	if procedures == nil && parent != nil {
+		src = parent
+		procedures = parent.m.Procedures
+	}
+	if procedures == nil {
+		return nil, nil
+	}
+	out := []Procedure{}
+	for _, p := range procedures {
+		data, err := os.ReadFile(filepath.Join(src.root, p.Path))
+		if err != nil {
+			return nil, fmt.Errorf("session: procedure %q: cannot read %s: %w", p.ID, filepath.Join(src.root, p.Path), err)
+		}
+		out = append(out, Procedure{
+			ID:       p.ID,
+			Triggers: append([]string{}, p.Triggers...),
+			Match:    p.Match,
+			When:     p.When,
+			Path:     p.Path,
+			Content:  strings.TrimSuffix(string(data), "\n"),
+			Source:   Source{Repo: src.role, Path: src.path},
+		})
+	}
+	return out, nil
 }
 
 // composeCapabilities lists the nearest repo's capabilities first (sorted by
@@ -567,9 +639,11 @@ func agentsOf(m *manifest.Manifest) []manifest.AgentDecl {
 // input). The semantics mirror the launch selection of internal/cli/launch.go:
 //
 //   - always: selected unconditionally;
-//   - task_match: selected only when task is non-empty and any trigger is a
-//     lowercase substring of the task string (both sides lowercased at match
-//     time — the same rule context.tasks triggers use);
+//   - task_match: selected only when task is non-empty and any trigger
+//     matches the task string under the entry's match mode
+//     (manifest.TriggerMatches: substring — the default and the absent
+//     value — lowercase substrings, both sides lowercased at match time,
+//     the rule context.tasks triggers use; regex or glob verbatim);
 //   - check_failed: selected only when checkFailed is true — the
 //     check-failure remediation surface the core never selects at launch
 //     (launch.go), exposed here so a harness can drive the loop (T3).
@@ -580,7 +654,7 @@ func SelectPrompts(prompts []Prompt, task string, checkFailed bool) []Prompt {
 		case "always":
 			out = append(out, copyPrompt(p))
 		case "task_match":
-			if task != "" && triggersMatch(p.Triggers, task) {
+			if task != "" && triggersMatch(p.Match, p.Triggers, task) {
 				out = append(out, copyPrompt(p))
 			}
 		case "check_failed":
@@ -605,15 +679,14 @@ func copyPrompt(p Prompt) Prompt {
 	return p
 }
 
-// triggersMatch reports whether any trigger is a lowercase substring of the
-// task string — the same rule the launch selection and context.tasks triggers
-// use (both sides lowercased at match time).
-func triggersMatch(triggers []string, task string) bool {
-	lower := strings.ToLower(task)
-	for _, tr := range triggers {
-		if strings.Contains(lower, strings.ToLower(tr)) {
-			return true
-		}
-	}
-	return false
+// triggersMatch reports whether any trigger of the entry matches the task
+// string under the entry's match mode — the one deterministic matching rule
+// every surface uses (manifest.TriggerMatches): substring (the default and
+// the absent value — lowercase substrings, both sides lowercased at match
+// time, the rule context.tasks triggers use), regex (RE2 pattern against
+// the task verbatim) or glob (filepath.Match against the whole task
+// verbatim). An unknown match mode matches nothing (fail-closed; decode
+// rejects it).
+func triggersMatch(match string, triggers []string, task string) bool {
+	return manifest.TriggerMatches(match, triggers, task)
 }
