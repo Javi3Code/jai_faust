@@ -587,6 +587,72 @@ func TestHooksSchemaServed(t *testing.T) {
 	}
 }
 
+// ---- newline cmd / null entry: exit 2 at decode (R1-001/R1-002) ----------------
+
+// A declared value with a newline breaks out of the CI fragment's YAML block
+// scalar, and a null entry (~ / null) must never decode into a literal
+// "~"/"null" script path: both are rejected at decode, exit 2, on every
+// manifest reader that gates on the same decode.
+func TestHooksNewlineCmdAndNullEntryExit2(t *testing.T) {
+	bin := faustBin(t)
+	env := runtimeEnv(t)
+
+	cases := []struct {
+		name      string
+		yaml      string
+		wantCode  string
+		wantField string
+	}{
+		{
+			"newline in cmd",
+			strings.Replace(hooksManifest, "    cmd: make lint\n",
+				"    cmd: \"echo hi\\necho bye\"\n", 1),
+			"decode_error", "hooks.pre_push.cmd",
+		},
+		{
+			"null entry",
+			strings.Replace(hooksManifest, "  pre_commit: scripts/hooks/pre-commit.sh\n",
+				"  pre_commit: ~\n", 1),
+			"missing_field", "hooks.pre_commit",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := hooksRepo(t, tc.yaml)
+			r := runIn(t, bin, repo, env, "validate", "--json")
+			if r.exit != 2 {
+				t.Fatalf("validate --json exit = %d, want 2 (stdout: %q)", r.exit, r.stdout)
+			}
+			var envDoc map[string]any
+			json.Unmarshal([]byte(r.stdout), &envDoc)
+			errObj, _ := envDoc["error"].(map[string]any)
+			if errObj == nil || errObj["code"] != "config_invalid" {
+				t.Fatalf("error code wrong: %v", envDoc["error"])
+			}
+			violations, _ := errObj["violations"].([]any)
+			found := false
+			for _, v := range violations {
+				row, _ := v.(map[string]any)
+				if row["code"] == tc.wantCode && row["field"] == tc.wantField {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("no %s violation for field %q in %v", tc.wantCode, tc.wantField, violations)
+			}
+			// Every manifest reader gates on the same decode.
+			rh := runIn(t, bin, repo, env, "hooks", "emit", "--json")
+			if rh.exit != 2 {
+				t.Fatalf("hooks emit --json exit = %d, want 2", rh.exit)
+			}
+			rsh := runIn(t, bin, repo, env, "show", "--json")
+			if rsh.exit != 2 {
+				t.Fatalf("show --json exit = %d, want 2", rsh.exit)
+			}
+		})
+	}
+}
+
 // ---- the cmd form is single-quote-escaped in the emitted script ----------------
 
 func TestHooksEmitCmdQuoting(t *testing.T) {

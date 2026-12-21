@@ -22,6 +22,7 @@ package manifest
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -110,11 +111,22 @@ func decodeHooks(node *yaml.Node) (*Hooks, []Issue) {
 // repo-relative script path) or an object whose only allowed member is cmd.
 // An unknown member is unknown_field, a non-string/non-object value is
 // decode_error, an empty object is missing_field — the same codes the strict
-// top-level decode produces for the rest of the document.
+// top-level decode produces for the rest of the document. A null entry
+// (`~` / `null`) is missing_field too (R1-002): it is an entry with neither
+// a script path nor a cmd, and it must never decode into a declared entry —
+// yaml.v3 keeps the raw scalar text in the node value, so `~`/`null` would
+// otherwise become a literal script path.
 func decodeHookEntry(val *yaml.Node, field string) (*HookEntry, []Issue) {
 	switch val.Kind {
 	case yaml.ScalarNode:
-		if val.Tag != "!!str" && val.Tag != "!!null" {
+		if val.Tag == "!!null" {
+			return nil, []Issue{{
+				Code:    "missing_field",
+				Message: field + " requires a repo-relative script path or a cmd",
+				Field:   field,
+			}}
+		}
+		if val.Tag != "!!str" {
 			return nil, []Issue{{
 				Code:    "decode_error",
 				Message: field + " must be a string or an object",
@@ -170,6 +182,11 @@ func decodeHookEntry(val *yaml.Node, field string) (*HookEntry, []Issue) {
 // fail-closed like the rest of Parse:
 //
 //   - an entry with neither a script path nor a cmd is missing_field
+//   - a declared value that contains a newline is decode_error (R1-001): the
+//     CI fragment embeds the value into a YAML literal block scalar
+//     (`run: |`), where a newline cannot be neutralized by shell quoting —
+//     it breaks out of the block. The value is rejected at decode instead,
+//     in both forms (script path and cmd), so the generator never sees one
 //   - a script path that is absolute or escapes the repo is
 //     containment_violation — the lexical half of the rule, the same shape
 //     the jobs cwd and procedures path rules use; the existence half (the
@@ -190,6 +207,22 @@ func validateHooks(h *Hooks) []Issue {
 				Code:    "missing_field",
 				Message: field + " requires a repo-relative script path or a cmd",
 				Field:   field,
+			})
+			return
+		}
+		if strings.ContainsAny(e.Shorthand, "\n\r") {
+			issues = append(issues, Issue{
+				Code:    "decode_error",
+				Message: field + " must not contain newlines",
+				Field:   field,
+			})
+			return
+		}
+		if strings.ContainsAny(e.Cmd, "\n\r") {
+			issues = append(issues, Issue{
+				Code:    "decode_error",
+				Message: field + ".cmd must not contain newlines",
+				Field:   field + ".cmd",
 			})
 			return
 		}

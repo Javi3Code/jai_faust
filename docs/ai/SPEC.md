@@ -1079,6 +1079,32 @@ manifest only, like `budgets` — it does not compose across `--parent`). A
 manifest without `hooks` renders byte-identically everywhere: the key is
 absent, not empty.
 
+Hardening rules (T2 native review, R1-001..R1-004), all fail-closed and
+additive — the exit-code meanings 0–5 are unchanged:
+
+- **No newlines in a declared value** (R1-001): the CI fragment embeds the
+  declared value into a YAML literal block scalar (`run: |`), where a newline
+  cannot be neutralized by shell single-quote escaping — it breaks out of the
+  block. A declared value (script path or `cmd`) that contains a newline is a
+  `decode_error`, exit 2, rejected at decode in both forms, so the generator
+  never sees one.
+- **A null entry is rejected** (R1-002): `hooks: {pre_commit: ~}` (or `null`)
+  is an entry with neither a script path nor a `cmd` — `missing_field`, exit
+  2, the same code the empty-entry rule uses. It never decodes into a
+  declared entry: the YAML decoder keeps the raw scalar text, so `~`/`null`
+  would otherwise become a literal script path.
+- **The `session` nearest-manifest hooks re-read is fail-closed** (R1-003):
+  an unreadable manifest on the re-read is `config_invalid` (2) classified as
+  an I/O failure, and a re-read that decodes with issues is `config_invalid`
+  (2) carrying the violation text — never a silent nil that omits the
+  additive `hooks` key with no warning. The absence floor is kept: a
+  genuinely hook-free manifest yields no `hooks` key, exit 0.
+- **A generator fault is `config_invalid`, not usage** (R1-004): a
+  `hook.GenerateDeclared` error (an unknown hook name or form) is exit 2 with
+  the fault text in the envelope — the CLI only feeds the generator entries
+  decoded from a validated manifest, so a fault there is an internal
+  condition, never a caller mistake (exit 1).
+
 ---
 
 ## 11. Considered, deferred and not adopted

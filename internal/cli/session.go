@@ -93,7 +93,13 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 	// harness-major T2: the additive hooks surface rides the same way — from
 	// the NEAREST manifest only, a per-manifest declaration that does not
 	// compose across --parent, omitted when the manifest declares no hooks.
-	hooks := nearestManifestHooks(manifestPath)
+	// Fail-closed (R1-003): an unreadable or invalid manifest on the re-read
+	// is config_invalid (2), never a silent nil that omits the key with no
+	// warning; the absence floor for a genuinely hook-free manifest is kept.
+	hooks, hooksCode := nearestManifestHooks(f, manifestPath, stdout)
+	if hooksCode != 0 {
+		return hooksCode
+	}
 
 	// faust-audit-backlog T2 (S2): the additive --task flag embeds the
 	// task_slice object next to the session document. The route comes from
@@ -203,22 +209,34 @@ func nearestManifestBudgets(manifestPath string) *sessionBudgets {
 
 // nearestManifestHooks reads the nearest manifest the session was composed
 // from and returns its declared hooks surface, or nil when the manifest
-// declares none. session.Resolve has already decoded the file successfully,
-// so a re-read failure or a decode issue is unreachable in practice; it
-// yields nil (the surface is absent) rather than failing a read over
-// declarative knowledge. hooks is a per-manifest declaration: it comes from
-// the nearest manifest only and never composes across --parent (the same
-// rule budgets follow).
-func nearestManifestHooks(manifestPath string) *hooksFace {
+// declares none. Fail-closed (R1-003): session.Resolve has already decoded
+// the file successfully, so a re-read failure or a decode issue is
+// unreachable in practice — but it is never a silent nil either: an I/O
+// failure is config_invalid (2) classified as an unreadable manifest, and a
+// re-read that decodes with issues is config_invalid (2) carrying the
+// violation text — the same classification the task-slice re-read uses
+// (sessionTaskSliceFor). The additive absence floor is kept: a genuinely
+// hook-free manifest yields nil (the key is omitted), exit 0. hooks is a
+// per-manifest declaration: it comes from the nearest manifest only and
+// never composes across --parent (the same rule budgets follow).
+func nearestManifestHooks(f flags, manifestPath string, stdout io.Writer) (*hooksFace, int) {
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return nil
+		// An I/O failure reading the manifest: config_invalid (2), but an
+		// unreadable file — never reported as a manifest violation.
+		return nil, sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestUnreadableNext(), stdout)
 	}
 	m, issues := manifest.Parse(data)
-	if len(issues) > 0 || m.Hooks == nil {
-		return nil
+	if len(issues) > 0 {
+		// A re-read that decodes with issues: a manifest violation,
+		// config_invalid (2), never a silent omission of the additive key.
+		msgs := make([]string, 0, len(issues))
+		for _, iss := range issues {
+			msgs = append(msgs, iss.Code+": "+iss.Message)
+		}
+		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
 	}
-	return hooksFaceFrom(m)
+	return hooksFaceFrom(m), 0
 }
 
 // sessionFailure writes the failure envelope (JSON) or the message line

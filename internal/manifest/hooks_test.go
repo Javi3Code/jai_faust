@@ -107,6 +107,107 @@ func TestHooksParseStrict(t *testing.T) {
 	}
 }
 
+// ---- newline values are rejected at decode (R1-001) ----------------------------
+
+// The CI fragment embeds a declared value into a YAML literal block scalar
+// (`run: |`), where a newline cannot be neutralized by shell quoting: it
+// breaks out of the block. A declared value with a newline is therefore a
+// decode error (exit 2), fail-closed, in both forms (script path and cmd).
+func TestHooksNewlineValuesRejected(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+
+	cases := []struct {
+		name      string
+		yaml      string
+		wantField string
+	}{
+		{
+			"newline in an inline cmd",
+			strings.Replace(hooksTestManifest, "    cmd: make lint\n",
+				"    cmd: \"echo hi\\necho bye\"\n", 1),
+			"hooks.pre_push.cmd",
+		},
+		{
+			"newline in a script path",
+			strings.Replace(hooksTestManifest, "  pre_commit: scripts/hooks/pre-commit.sh\n",
+				"  pre_commit: \"scripts/hook\\ns.sh\"\n", 1),
+			"hooks.pre_commit",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, iss := Parse([]byte(tc.yaml))
+			found := false
+			for _, i := range iss {
+				if i.Code == "decode_error" && i.Field == tc.wantField {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("no decode_error issue for field %q in %v", tc.wantField, iss)
+			}
+		})
+	}
+}
+
+// ---- null entries are rejected at decode (R1-002) -------------------------------
+
+// A null entry (`~` / `null`) is an entry with neither a script path nor a
+// cmd: reject it with the same missing_field code the empty-entry rule uses.
+// It must never decode into a declared entry — yaml.v3 keeps the raw scalar
+// text in the node value, so `~`/`null` would otherwise become a literal
+// script path.
+func TestHooksNullEntryRejected(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+
+	cases := []struct {
+		name string
+		yaml string
+		key  string
+	}{
+		{
+			"tilde null entry",
+			strings.Replace(hooksTestManifest, "  pre_commit: scripts/hooks/pre-commit.sh\n",
+				"  pre_commit: ~\n", 1),
+			"pre_commit",
+		},
+		{
+			"explicit null entry",
+			strings.Replace(hooksTestManifest, "  pre_push:\n    cmd: make lint\n",
+				"  pre_push: null\n", 1),
+			"pre_push",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, iss := Parse([]byte(tc.yaml))
+			found := false
+			for _, i := range iss {
+				if i.Code == "missing_field" && i.Field == "hooks."+tc.key {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("no missing_field issue for hooks.%s in %v", tc.key, iss)
+			}
+			// The null entry must not decode into a declared entry: the key
+			// stays absent, never a literal "~"/"null" script path.
+			if m != nil && m.Hooks != nil {
+				var e *HookEntry
+				switch tc.key {
+				case "pre_commit":
+					e = m.Hooks.PreCommit
+				case "pre_push":
+					e = m.Hooks.PrePush
+				}
+				if e != nil {
+					t.Fatalf("hooks.%s must stay absent, got %+v", tc.key, *e)
+				}
+			}
+		})
+	}
+}
+
 // ---- lexical containment -------------------------------------------------------
 
 func TestHooksLexicalContainment(t *testing.T) {

@@ -165,8 +165,10 @@ type DeclaredArtifact struct {
 
 // GenerateDeclared returns the deterministic artifacts for the declared
 // entries, in the order given (the CLI passes them in DeclaredHookOrder).
-// An unknown hook name or form is an error formatted for the CLI usage
-// message (exit 1): the generator fails closed on input it does not know.
+// An unknown hook name or form is an error: the generator fails closed on
+// input it does not know. The CLI classifies a generator fault as
+// config_invalid (exit 2), not usage — the entries only ever come from a
+// validated manifest, so a fault here is an internal condition (R1-004).
 func GenerateDeclared(entries []DeclaredEntry) ([]DeclaredArtifact, error) {
 	arts := make([]DeclaredArtifact, 0, len(entries))
 	for _, e := range entries {

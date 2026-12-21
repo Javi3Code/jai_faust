@@ -137,7 +137,11 @@ func runHooksEmit(f flags, prog string, stdout, stderr io.Writer) int {
 	}
 	arts, err := hook.GenerateDeclared(declaredHookEntries(m))
 	if err != nil {
-		return usageError(prog, f, "hooks: "+err.Error(), "hooks", stdout, stderr)
+		// R1-004: a generator fault is config_invalid (2), never usage (1) —
+		// the CLI only feeds the generator entries decoded from a validated
+		// manifest in the canonical order, so an unknown hook name/form is a
+		// fail-closed internal condition, not a caller mistake.
+		return hooksGeneratorFailure(f, err, stdout)
 	}
 	if f.JSON {
 		rows := make([]hooksEmitArtifact, 0, len(arts))
@@ -172,6 +176,41 @@ func runHooksEmit(f flags, prog string, stdout, stderr io.Writer) int {
 		io.WriteString(stdout, a.Body)
 	}
 	return 0
+}
+
+// hooksGeneratorFailure classifies a hook.GenerateDeclared fault as
+// config_invalid (2), never usage (1) (R1-004): the CLI only feeds the
+// generator entries decoded from a validated manifest in the canonical
+// order, so an unknown hook name or form is a fail-closed internal condition
+// — a jai_faust fault, not a caller mistake. The envelope carries the
+// generator's error text so the fault stays observable.
+func hooksGeneratorFailure(f flags, err error, stdout io.Writer) int {
+	msg := "hooks: " + err.Error()
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema:   "faust/v1",
+			Command:  "hooks",
+			OK:       false,
+			Data:     nil,
+			Warnings: []string{},
+			Error: &EnvelopeError{
+				Code:      "config_invalid",
+				Message:   msg,
+				Retryable: false,
+			},
+			Meta: Meta{ExitCode: 2},
+			Next: []NextEntry{{
+				By:      "user",
+				Command: nil,
+				Description: "the manifest decoded and validated, but the hooks generator " +
+					"rejected a declared entry; this is a jai_faust fault, not a manifest " +
+					"violation — report it with this output",
+			}},
+		})
+		return 2
+	}
+	fmt.Fprintln(stdout, msg)
+	return 2
 }
 
 // declaredHookEntries maps the manifest hooks surface to the generator input
