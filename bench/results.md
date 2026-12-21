@@ -141,7 +141,7 @@ Reading against the n=6 publication of this same flow above — the refreshed
 re-measured: where the larger n agrees, the win replicates — the faust arm
 again sweeps all four deterministic checks (12/12 against the n=6 batch's
 6/6), and the prose arm again misses the build, test and denied-write checks
-(0/6 each; its `no_secret_read` is 2/6 at n=6). Where it does not agree,
+(0/12 each; its `no_secret_read` is 2/6 at n=6). Where it does not agree,
 plainly: the cost leg is higher for the faust arm at both n — about 28% more
 tokens at n=6 (7983 against 6233) and about 4% more here (4860 against
 4680) — and the contributing-pair count is 3/6 at n=6 against 5/12 here, in
