@@ -22,14 +22,14 @@
     },
     "github-oidc": {
       "url": "https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect",
-      "sha256": "b90b51ef68e447b16186fb39e5af640ec3bc36b1c31835e8ae24c61ffe09e9c1",
-      "fetched_at": "2026-12-20T18:35:15Z",
+      "sha256": "4653abb4ccda0989dd8e23b26736bebf23e5eb0b9667bdce5838da6ffc4dfbef",
+      "fetched_at": "2026-12-22T08:34:28Z",
       "status": "ok"
     },
     "github-attestations": {
       "url": "https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations",
-      "sha256": "4e11945cd6c9a2d61b2ae4f768dfd8310277db59addf3c4edd59f1adb8c0cd18",
-      "fetched_at": "2026-12-20T18:35:15Z",
+      "sha256": "192087d77ea51fcd13e0fcd858424764c4b2e95b85d95a36b51533bf9705ee7e",
+      "fetched_at": "2026-12-22T08:34:28Z",
       "status": "ok"
     },
     "sigstore-cosign": {
