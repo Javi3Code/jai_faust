@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [1.6.0](#160---2026-12-22) | 2026-12-22 | Add the guard observe mode, the read-only MCP guard_verdict tool, the harness invocation plan, stdio containment, Faust→Faust composition, audit show/policy, benchmarks and the standard-positioning docs. |
 | [1.5.0](#150---2026-12-22) | 2026-12-22 | Add the memory and acp execution halves, the U6 run-receipt audit events and the acp capability/grant fix. |
 | [1.4.0](#140---2026-12-22) | 2026-12-22 | Add the guard batch JSONL mode, the append-only audit log and the restrict-only agent_profile surface. |
 | [1.3.0](#130---2026-12-22) | 2026-12-22 | Add declarative budgets, triggers/procedures, hooks, agent, harness, acp and memory surfaces; fix guard force-push and branch deletion. |
@@ -27,6 +28,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | [1.0.0](#100---2026-12-20) | 2026-12-20 | First public release of the machine-checkable contract layer. |
 
 ## [Unreleased]
+
+## [1.6.0] - 2026-12-22
+
+### Added
+
+- **guard:** add `guard.mode` with an `observe` mode (closed object, enum `[enforce, observe]`, default `enforce`); observe keeps verdicts computed and audited but boundary-only denies serve exit 0 annotated `would_deny`; the always-blocked tier, unjudgeable and unreadable refusals still deny exit 5; an unknown mode is exit 2 `invalid_enum` (b3d9e07).
+- **mcp:** expose guard verdicts read-only as the `guard_verdict` tool; it never executes, is never granted or fingerprinted, and fails closed on an unusable manifest (601fb4b).
+- **harness:** emit a deterministic invocation plan (endpoint, prompt, budget) on the `show` and `session` faces; `llm` stays declared-only and no network or process is opened (f90bfeb).
+- **acp:** contain stdio connector descendants at the reap point (one `ps` snapshot + BFS over ppid + SIGTERM/SIGKILL + survivor re-snapshot) and surface the containment outcome on the operator faces and the audit stream (73f30c8, fc0fbc2).
+- **manifest:** compose referenced Faust manifests via `composition.refs` with a fail-closed resolver (nearest-wins, lists replaced, cycle/depth/ref-failure exit 2); the `show` and `session` faces reflect the composed config (25a8fec, 76d6cc6).
+- **audit:** add the read-only `audit show` command with hash-chain verification and the configurable `audit.policy` (`fail_open|fail_closed`) with an additive hash chain (87fc00e, c951b6f).
+- **test:** add deterministic benchmarks for the audit, memory and acp hot paths and a two-harness governance-parity e2e demo (1258f55, 1198cea).
+
+### Changed
+
+- **docs:** encode the standard positioning and capability semantics (SPEC §13 principles, §14 capability states, §15 public-interface contract, §13.2 native-runtime decision), add the scaling/complexity reference, and correct the stale red-team count (cf71be8, 6c8d941, 96f6c49, cd024c2, 4308ce5).
+
+### Performance
+
+- **audit:** read only the trailing line for the chain-head digest and decode each audit line once in `audit show` (5b3c37e, d1505ed).
+- **guard:** compile boundary rules once per invocation (0e47580).
+- **session:** resolve parent capabilities once per session Resolve (33f67c1).
+
+### Chore
+
+- **promo:** stop tracking the broken 2026-12-21 announcement video; the good cut lives in the design repo (3ab63c9).
 
 ## [1.5.0] - 2026-12-22
 
