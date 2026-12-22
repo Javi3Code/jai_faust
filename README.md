@@ -59,6 +59,7 @@ expander      suite plan | apply | check | lock      (v3)
 grants        grant  mcp                             (v4)
 attribution   baseline  check  delta
 toolbox       receipt verify  diff check
+audit         audit show
 execution     memory put | get | list   acp connect  (v1.5; stdio transport main-only)
 ```
 
@@ -111,6 +112,15 @@ execution     memory put | get | list   acp connect  (v1.5; stdio transport main
   the working-tree diff against `deny_paths`, `deny_classes`,
   `protected_paths` and lifecycle script keys, statically, shelling out to git
   only.
+- **Audit** — `audit show` reads the machine audit log (the append-only
+  JSONL of guard pre-tool decisions and execution events, SPEC §8.7) from the
+  state dir and verifies its additive hash chain (§10.17): the payload
+  carries the events plus the chain result — `valid`, `verified` count,
+  `broken_at` — with the rotated generations included in chain order. An
+  observational read: writes nothing, spawns nothing; exit 0 whenever the log
+  was read (chain valid OR broken, the broken state is reported in the data,
+  it is not a verdict), 1 usage/flag errors, 4 read/IO failure; a missing log
+  is the normal fresh case (exit 0, zero events, chain valid).
 - **Execution (v1.5)** — `memory put|get|list` reads and writes records under
   the `memory/<backend>` machine grant: v1 ships the `file` backend (one
   record per key, atomic writes, idempotent put; `ttl_seconds` is advisory,

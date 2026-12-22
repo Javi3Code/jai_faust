@@ -1108,15 +1108,67 @@ func TestServedCommandTreeCarriesAgentRow(t *testing.T) {
 		}
 	}
 	// Contract order: the SPEC §4.3 table places `agent` right after
-	// `hooks emit` and before `baseline`.
+	// `hooks emit` and before `baseline`, and `audit show` (faust-
+	// audit-followups S2) as the last row, after `mcp`.
 	wantOrder := []string{
 		"validate", "schema", "detect", "ls", "show", "init", "add", "edit", "rm",
 		"scan", "up", "down", "status", "plan", "session", "hooks emit", "agent", "baseline", "delta", "check",
 		"guard", "diff check", "receipt verify",
 		"suite plan", "suite apply", "suite check", "suite lock",
 		"grant", "launch", "job", "memory put", "memory get", "memory list", "acp connect", "mcp",
+		"audit show",
 	}
 	if strings.Join(order, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("command tree wrong:\n got: %v\nwant: %v", order, wantOrder)
+	}
+}
+
+// TestServedCommandTreeCarriesAuditShowRow: SPEC §4.3 states the served tree
+// is exactly that table, and the table has a row for `audit show`
+// (faust-audit-followups S2, the read surface of the machine audit log).
+// A served tree without the row is a lying contract: the command is
+// dispatched (contractCommands carries it) but the contract the binary
+// serves does not know it exists.
+func TestServedCommandTreeCarriesAuditShowRow(t *testing.T) {
+	_, env := schemaEnvelope(t)
+	data, _ := env["data"].(map[string]any)
+	commands, _ := data["commands"].([]any)
+	if len(commands) == 0 {
+		t.Fatalf("data.commands wrong: %v", data["commands"])
+	}
+
+	var auditRow map[string]any
+	for _, c := range commands {
+		cm, _ := c.(map[string]any)
+		if name, _ := cm["name"].(string); name == "audit show" {
+			auditRow = cm
+		}
+	}
+	if auditRow == nil {
+		t.Fatalf("the served command tree has no audit show row (SPEC §4.3 has one): %v", commands)
+	}
+	if auditRow["class"] != "read" {
+		t.Fatalf("audit show class = %v, want read (a pure read, invariant 9)", auditRow["class"])
+	}
+	flags, _ := auditRow["flags"].([]any)
+	joined := ""
+	for _, f := range flags {
+		s, _ := f.(string)
+		joined += s + " "
+	}
+	if !strings.Contains(joined, "--json") {
+		t.Fatalf("audit show flags = %q, want --json (every read command serves --json)", joined)
+	}
+	desc, _ := auditRow["description"].(string)
+	if desc == "" {
+		t.Fatal("audit show description is empty")
+	}
+	// The row must state the real behavior: read-only, the chain verification
+	// it serves, and the exit codes the command actually returns (0 ok —
+	// chain valid OR broken reported in the data, 1 usage, 4 read/IO failure).
+	for _, want := range []string{"read-only", "chain", "0", "1", "4"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("audit show description must state %q (the real behavior of the command); got: %q", want, desc)
+		}
 	}
 }

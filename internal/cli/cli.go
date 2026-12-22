@@ -195,6 +195,7 @@ var contractCommands = map[string]bool{
 	"agent":   true,
 	"memory":  true,
 	"acp":     true,
+	"audit":   true,
 }
 
 const helpText = `jai_faust — the pact between a repo and your agent
@@ -236,6 +237,7 @@ Commands:
   suite plan|apply|check|lock  capability plan/apply/check/lock (v3 expander)
   grant --list|--add|--allow|--revoke|--all  manage machine grants (v4 grant boundary)
   mcp --list|--serve                 list or serve capabilities over MCP (v4)
+  audit show                         read the machine audit log and verify its hash chain (read-only: the events of the append-only JSONL log — pre-tool verdicts and execution events — plus the chain result: valid, verified count, broken_at; rotated generations included in chain order; --json; exit 0 log read — chain valid OR broken reported in the data, 1 usage, 4 read/IO failure)
 
 Global flags:
   --json             stdout becomes one JSON envelope (faust/v1)
@@ -440,7 +442,10 @@ capabilities with the store-computed grant status, contract_generation —
 read-only, byte-identical on repeat),
 and hooks emit (the declarative hooks surface — hooks.pre_commit/pre_push/ci —
 emitted as installable scripts/fragments: read-only, never executes a hook,
-never writes into .git/).
+never writes into .git/), and audit show (the read surface of the machine
+audit log: the events plus the hash-chain verification result, read-only —
+exit 0 when the log was read, chain valid or broken reported in the data,
+1 usage, 4 read/IO failure).
 Other commands
 exit 1 (usage).
 `
@@ -608,6 +613,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runMemory(f, prog, stdout, stderr, positional)
 	case "acp":
 		return runAcp(f, prog, stdout, stderr, positional)
+	case "audit":
+		return runAudit(f, prog, stdout, stderr, positional)
 	case "baseline":
 		return runBaseline(f, prog, stdout, stderr, positional)
 	case "check":

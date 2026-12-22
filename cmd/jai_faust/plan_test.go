@@ -670,13 +670,14 @@ func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 	}
 
 	// The tree is exactly the SPEC §4.3 set plus `plan`, `session`,
-	// `hooks emit` and `agent`, in contract order.
+	// `hooks emit`, `agent` and `audit show`, in contract order.
 	wantOrder := []string{
 		"validate", "schema", "detect", "ls", "show", "init", "add", "edit", "rm",
 		"scan", "up", "down", "status", "plan", "session", "hooks emit", "agent", "baseline", "delta", "check",
 		"guard", "diff check", "receipt verify",
 		"suite plan", "suite apply", "suite check", "suite lock",
 		"grant", "launch", "job", "memory put", "memory get", "memory list", "acp connect", "mcp",
+		"audit show",
 	}
 	gotOrder := []string{}
 	byName := map[string]map[string]any{}

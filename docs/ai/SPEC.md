@@ -460,6 +460,7 @@ produce; the idempotency statement is what the second run does.
 | `memory list` | read | `--json`, `--dry-run` | 0, 1, 2, 3, 4, 5 | Lists the store keys (sorted) + count under the `memory/<backend>` grant; an empty store is an empty array, never null. Backend `none`: documented no-op, exit 0, no I/O. |
 | `acp connect` | write | `--json`, `--dry-run`, `--request <file>`, `--timeout <s>` | 0, 1, 2, 3, 4, 5 | Performs one bounded JSON-RPC 2.0 exchange against the declared `acp` endpoint under the `acp/<endpoint-hash>` grant (§10.16): without `--request` a minimal ACP v1 `initialize` is sent; the response is wrapped into a `faust/v1` envelope. No `acp` surface or `enabled: false`: exit 2; absent grant: exit 5 with no request sent and no child started; unreachable / timeout / protocol error: exit 4 with the named error code. `--dry-run` sends nothing and needs no grant. The http endpoint is one POST; the `stdio://` endpoint spawns the connector child for the single exchange and reaps it before returning — nothing stays resident. |
 | `mcp` | read / serve | `--list`, `--serve`, `--json` | 0, 2, 5 | `--list` is read-only. `--serve` is a long-lived stdio server that exposes exactly the granted capabilities; a tool call for an ungranted capability returns an MCP error rather than spawning it. |
+| `audit show` | read | `--json` | 0, 1, 4 | Reads the machine audit log (§8.7) from the state dir and verifies its additive hash chain (§10.17): the payload carries the events (pre-tool and execution, the existing wire structs) plus the chain result — `valid`, `verified` count, `broken_at` (the 1-based event number of the first broken link, null when the chain holds) — with the rotated generations included in chain order. Observational read: writes nothing, spawns nothing. Exit 0 whenever the log was read — chain valid OR broken, the broken state is reported in the data, it is not a verdict; 1 usage/flag errors; 4 read/IO failure (unreadable state dir). A missing log is the normal fresh case: exit 0, zero events, chain valid. |
 
 Every command that reads has `--json`. Every command that writes accepts
 `--dry-run` and, under it, performs no filesystem write, no process spawn, and
@@ -942,7 +943,15 @@ rotate again.
 write failure (an unwritable state dir, a full disk) emits one warning on
 stderr and changes nothing: the verdict, its exit code and stdout are
 untouched, and no new exit code is introduced (invariant 2). The log file is
-user-inspectable directly; there is no `audit show` command. The
+user-inspectable directly, and `audit show` is its supported read surface: it
+reads the log from the state dir (the rotated generations included, in chain
+order — the chain continues across generations by design) and verifies the
+hash chain, serving the events plus the chain result — `valid`, `verified`
+count, `broken_at` — as one faust/v1 document with `--json` (§10.17). It is
+an observational read: exit 0 whenever the log was read — chain valid OR
+broken, the broken state is reported in the data, it is not a verdict; 1
+usage/flag errors; 4 read/IO failure (unreadable state dir); a missing log is
+the normal fresh case (exit 0, zero events, chain valid). The
 configurable `audit.policy` member (§10.17) can flip this per manifest:
 `fail_closed` aborts the operation on a failed audit write and exits 4
 (`external_failure`) — no new exit code, no new envelope code.
@@ -1796,7 +1805,10 @@ of a fresh log carries no prev; the chain continues across rotations (the
 prev is taken from the last line of the live file BEFORE the rotation, so the
 first event of a new generation links to the last event of the previous one).
 The wire order of every pre-existing field is unchanged — the tail field
-appends at the end only.
+appends at the end only. The `audit show` command (§8.7) is the supported
+reader: it verifies the chain over the full sequence (the rotated
+generations in chain order, then the live file) and serves the result —
+`valid`, `verified` count, `broken_at` — in its payload.
 
 ---
 

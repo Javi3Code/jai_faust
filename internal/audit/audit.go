@@ -246,6 +246,49 @@ func ChainDigest(line []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ChainResult is the structured outcome of a chain verification — the
+// result the `audit show` read surface serves (faust-audit-followups S2):
+// Valid reports whether every link holds; Verified is the number of events
+// whose link held (all events when the chain holds, the events before the
+// first broken link otherwise); BrokenAt is the 1-based event number of the
+// first broken link — the same vocabulary the VerifyChain error names — or
+// nil when the chain holds (JSON: null).
+type ChainResult struct {
+	Valid    bool `json:"valid"`
+	Verified int  `json:"verified"`
+	BrokenAt *int `json:"broken_at"`
+}
+
+// VerifyChainResult walks the same chain VerifyChain checks and returns the
+// structured outcome alongside the error: the two surfaces are one walk, so
+// they never disagree, and VerifyChain keeps its exact messages. The error
+// is VerifyChain's surface over the result; callers that serve the facts as
+// data (the audit read) use the ChainResult and ignore it.
+func VerifyChainResult(lines []string) (ChainResult, error) {
+	for i, line := range lines {
+		if i == 0 {
+			continue // the chain head: nothing before it in the run
+		}
+		var doc struct {
+			PrevSHA256 string `json:"prev_sha256"`
+		}
+		if err := json.Unmarshal([]byte(line), &doc); err != nil {
+			at := i + 1
+			return ChainResult{Valid: false, Verified: i, BrokenAt: &at},
+				fmt.Errorf("audit chain: event %d is not valid JSON: %w", i+1, err)
+		}
+		if doc.PrevSHA256 == "" {
+			continue // an event without the field (pre-chain log): no constraint
+		}
+		if want := ChainDigest([]byte(lines[i-1])); doc.PrevSHA256 != want {
+			at := i + 1
+			return ChainResult{Valid: false, Verified: i, BrokenAt: &at},
+				fmt.Errorf("audit chain broken at event %d: prev_sha256 %s does not match the digest of the previous event (%s) — the log was tampered with, truncated or reordered", i+1, doc.PrevSHA256, want)
+		}
+	}
+	return ChainResult{Valid: true, Verified: len(lines)}, nil
+}
+
 // VerifyChain checks the hash chain of an audit log: every event carrying a
 // prev_sha256 must match the digest of the event line immediately before it
 // (the serialized form: the exact JSON line bytes without the trailing
@@ -258,24 +301,8 @@ func ChainDigest(line []byte) string {
 // returns nil when the chain holds, or an error naming the first broken
 // link (1-based event number): a tampered, removed or reordered event.
 func VerifyChain(lines []string) error {
-	for i, line := range lines {
-		if i == 0 {
-			continue // the chain head: nothing before it in the run
-		}
-		var doc struct {
-			PrevSHA256 string `json:"prev_sha256"`
-		}
-		if err := json.Unmarshal([]byte(line), &doc); err != nil {
-			return fmt.Errorf("audit chain: event %d is not valid JSON: %w", i+1, err)
-		}
-		if doc.PrevSHA256 == "" {
-			continue // an event without the field (pre-chain log): no constraint
-		}
-		if want := ChainDigest([]byte(lines[i-1])); doc.PrevSHA256 != want {
-			return fmt.Errorf("audit chain broken at event %d: prev_sha256 %s does not match the digest of the previous event (%s) — the log was tampered with, truncated or reordered", i+1, doc.PrevSHA256, want)
-		}
-	}
-	return nil
+	_, err := VerifyChainResult(lines)
+	return err
 }
 
 // prevDigest returns the chain link of the event about to be appended: the
