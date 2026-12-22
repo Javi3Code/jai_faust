@@ -57,9 +57,9 @@ type Manifest struct {
 	// (the sanctioned tools, the work-unit reporting obligations). Optional
 	// and omitempty: a manifest without them decodes and encodes exactly as
 	// before. Tools is never executed and never path-resolved.
-	Tools        *Tools        `yaml:"tools,omitempty"`
-	Handoff      *Handoff      `yaml:"handoff,omitempty"`
-	Context      *Context      `yaml:"context"`
+	Tools   *Tools   `yaml:"tools,omitempty"`
+	Handoff *Handoff `yaml:"handoff,omitempty"`
+	Context *Context `yaml:"context"`
 	// Prompts and Jobs are the additive v5 provisioning sections
 	// (odd/tasks/faust-v5-provisioning.md W1, S1-S5): prompts[] is the
 	// injection surface (declarations resolved at launch time into the
@@ -68,15 +68,15 @@ type Manifest struct {
 	// omitempty: a manifest without them decodes and encodes exactly as
 	// before. W1 decodes, validates and encodes them; nothing is executed,
 	// resolved or spawned (invariant 9).
-	Prompts      []Prompt      `yaml:"prompts,omitempty"`
-	Jobs         []Job         `yaml:"jobs,omitempty"`
+	Prompts []Prompt `yaml:"prompts,omitempty"`
+	Jobs    []Job    `yaml:"jobs,omitempty"`
 	// Procedures is the additive harness-major T1 surface: the
 	// auto-injectable procedure declarations ({id, triggers, match, when,
 	// path}) whose documents show and session inject when a trigger matches
 	// the task. Declarative knowledge like tools: never executed, never an
 	// activation surface. Optional and omitempty: a manifest without it
 	// decodes and encodes exactly as before.
-	Procedures   []Procedure   `yaml:"procedures,omitempty"`
+	Procedures []Procedure `yaml:"procedures,omitempty"`
 	// Hooks is the additive harness-major T2 surface: the declarative hooks
 	// map ({pre_commit, pre_push, ci}) — each a repo-relative script path or
 	// a {cmd} inline command — wired by the internal/hook generator through
@@ -85,9 +85,18 @@ type Manifest struct {
 	// capability, no fingerprint, no grant interaction, no exit-code change.
 	// Optional and omitempty: a manifest without it decodes and encodes
 	// exactly as before.
-	Hooks        *Hooks        `yaml:"hooks,omitempty"`
-	Setup        *Setup        `yaml:"setup,omitempty"`
-	Verification *Verification `yaml:"verification,omitempty"`
+	Hooks *Hooks `yaml:"hooks,omitempty"`
+	// Harness is the additive harness-major T3 surface: the declarative
+	// composition of deterministic and probabilistic stages
+	// ({kind, gate?, stage?, when?}) — config/knowledge, never an
+	// activation surface. Nothing executes: a deterministic stage references
+	// an existing gate read-only, a probabilistic stage is DECLARED ONLY
+	// (no connector, no LLM call). No capability, no fingerprint, no grant
+	// interaction, no exit-code change, no spawn. Optional and omitempty: a
+	// manifest without it decodes and encodes exactly as before.
+	Harness      []HarnessStage `yaml:"harness,omitempty"`
+	Setup        *Setup         `yaml:"setup,omitempty"`
+	Verification *Verification  `yaml:"verification,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): optional
 	// knowledge like tools — never enforced, never an activation surface.
 	// Absence means unlimited; a manifest without it decodes and encodes
@@ -138,10 +147,10 @@ type Verification struct {
 // activation surface, no fingerprint, no grant interaction, no exit-code
 // change.
 type Budgets struct {
-	MaxTokens       *int `yaml:"max_tokens,omitempty"`
-	MaxCommands     *int `yaml:"max_commands,omitempty"`
-	MaxWallSeconds  *int `yaml:"max_wall_seconds,omitempty"`
-	MaxWritesBytes  *int `yaml:"max_writes_bytes,omitempty"`
+	MaxTokens      *int `yaml:"max_tokens,omitempty"`
+	MaxCommands    *int `yaml:"max_commands,omitempty"`
+	MaxWallSeconds *int `yaml:"max_wall_seconds,omitempty"`
+	MaxWritesBytes *int `yaml:"max_writes_bytes,omitempty"`
 }
 
 // Command is commands.<key>. The YAML value is either a bare string
@@ -232,9 +241,9 @@ type Boundaries struct {
 }
 
 type Tooling struct {
-	MCP       []MCPServer  `yaml:"mcp,omitempty"`
-	Skills    []string     `yaml:"skills,omitempty"`
-	Subagents []Subagent   `yaml:"subagents,omitempty"`
+	MCP       []MCPServer `yaml:"mcp,omitempty"`
+	Skills    []string    `yaml:"skills,omitempty"`
+	Subagents []Subagent  `yaml:"subagents,omitempty"`
 	// Agents is the additive S1 surface (faust-agent-contract-ergonomics):
 	// declarative knowledge of the agents the project works with, like
 	// tools.allowed. It never creates a grant, never activates an agent,
@@ -376,25 +385,29 @@ type rawManifest struct {
 	Boundaries yaml.Node `yaml:"boundaries"`
 	Tooling    *Tooling  `yaml:"tooling"`
 	// Tools and Handoff mirror Manifest for the strict top-level decode.
-	Tools        *Tools        `yaml:"tools,omitempty"`
-	Handoff      *Handoff      `yaml:"handoff,omitempty"`
-	Context      *Context      `yaml:"context"`
+	Tools   *Tools   `yaml:"tools,omitempty"`
+	Handoff *Handoff `yaml:"handoff,omitempty"`
+	Context *Context `yaml:"context"`
 	// Prompts and Jobs mirror Manifest for the strict top-level decode
 	// (v5 provisioning, W1): the closed Prompt/Job structs give strict
 	// unknown-field rejection at every level for free.
-	Prompts      []Prompt      `yaml:"prompts,omitempty"`
-	Jobs         []Job         `yaml:"jobs,omitempty"`
+	Prompts []Prompt `yaml:"prompts,omitempty"`
+	Jobs    []Job    `yaml:"jobs,omitempty"`
 	// Procedures mirrors Manifest.Procedures for the strict top-level decode
 	// (harness-major T1): the closed Procedure struct gives unknown-field
 	// rejection at every level for free.
-	Procedures   []Procedure   `yaml:"procedures,omitempty"`
+	Procedures []Procedure `yaml:"procedures,omitempty"`
 	// Hooks is kept as a raw node (harness-major T2): the section accepts the
 	// bare-string script-path form and the {cmd} object form, which a plain
 	// struct decode cannot express; decodeHooks decodes it with the same
 	// strict unknown-field semantics as the rest of the document.
-	Hooks        yaml.Node     `yaml:"hooks"`
-	Setup        *Setup        `yaml:"setup,omitempty"`
-	Verification *Verification `yaml:"verification,omitempty"`
+	Hooks yaml.Node `yaml:"hooks"`
+	// Harness mirrors Manifest.Harness for the strict top-level decode
+	// (harness-major T3): the closed HarnessStage struct gives unknown-member
+	// rejection at every level for free.
+	Harness      []HarnessStage `yaml:"harness,omitempty"`
+	Setup        *Setup         `yaml:"setup,omitempty"`
+	Verification *Verification  `yaml:"verification,omitempty"`
 	// Budgets mirrors Manifest.Budgets for strict decode: the closed Budgets
 	// struct gives unknown-member rejection (unknown_field) and type
 	// rejection (decode_error) at every member for free.
@@ -456,6 +469,7 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		Prompts:           raw.Prompts,
 		Jobs:              raw.Jobs,
 		Procedures:        raw.Procedures,
+		Harness:           raw.Harness,
 		Setup:             raw.Setup,
 		Verification:      raw.Verification,
 		Budgets:           raw.Budgets,
@@ -611,6 +625,16 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	// form is judged by the ${VAR} whitelist in checkProvisioningVars.
 	if m.Hooks != nil {
 		issues = append(issues, validateHooks(m.Hooks)...)
+	}
+	// harness-major T3: the harness surface fails closed at decode time like
+	// the rest of the document — an unknown stage kind, a missing or
+	// out-of-enum kind-specific reference (gate for a deterministic stage,
+	// stage for a probabilistic one), a member that does not belong to its
+	// kind and an out-of-enum when are reported as Issues, so every manifest
+	// reader (validate, show, guard, …) exits 2 on them. Nothing executes:
+	// the surface is config/knowledge, never an activation surface.
+	if len(m.Harness) > 0 {
+		issues = append(issues, validateHarness(m.Harness)...)
 	}
 	issues = append(issues, checkProvisioningVars(m)...)
 
@@ -1155,9 +1179,9 @@ type manifestOut struct {
 	// Tools and Handoff are emitted after tooling and before context (the
 	// canonical T7 field order), omitempty: a manifest without them encodes
 	// byte-identically to what it encoded before (S3).
-	Tools        *Tools        `yaml:"tools,omitempty"`
-	Handoff      *Handoff      `yaml:"handoff,omitempty"`
-	Context      *Context      `yaml:"context,omitempty"`
+	Tools   *Tools   `yaml:"tools,omitempty"`
+	Handoff *Handoff `yaml:"handoff,omitempty"`
+	Context *Context `yaml:"context,omitempty"`
 	// Prompts and Jobs are emitted after context and before setup — the
 	// canonical v5 field order of SPEC §3.2 (the order W0 fixed and W2
 	// fingerprints the canonical JSON against): the order is part of the
@@ -1165,18 +1189,22 @@ type manifestOut struct {
 	// canonical bytes (struct field order + sorted map keys, pinned by
 	// TestProvisioningCanonicalOrder). omitempty: a manifest without either
 	// section encodes byte-identically to what it encoded before.
-	Prompts      []Prompt      `yaml:"prompts,omitempty"`
-	Jobs         []Job         `yaml:"jobs,omitempty"`
+	Prompts []Prompt `yaml:"prompts,omitempty"`
+	Jobs    []Job    `yaml:"jobs,omitempty"`
 	// Procedures is emitted after jobs (the canonical field order of SPEC
 	// §3.2), omitempty: a manifest without the section encodes
 	// byte-identically to what it encoded before.
-	Procedures   []Procedure   `yaml:"procedures,omitempty"`
+	Procedures []Procedure `yaml:"procedures,omitempty"`
 	// Hooks is emitted after procedures (the canonical field order of SPEC
 	// §3.2), omitempty: a manifest without the surface encodes
 	// byte-identically to what it encoded before.
-	Hooks        *Hooks        `yaml:"hooks,omitempty"`
-	Setup        *Setup        `yaml:"setup,omitempty"`
-	Verification *Verification `yaml:"verification,omitempty"`
+	Hooks *Hooks `yaml:"hooks,omitempty"`
+	// Harness is emitted after hooks (the canonical field order of SPEC
+	// §3.2), omitempty: a manifest without the surface encodes
+	// byte-identically to what it encoded before.
+	Harness      []HarnessStage `yaml:"harness,omitempty"`
+	Setup        *Setup         `yaml:"setup,omitempty"`
+	Verification *Verification  `yaml:"verification,omitempty"`
 	// Budgets is emitted after verification and before registry_signature
 	// (the canonical field order of SPEC §3.2), omitempty: a manifest without
 	// the group encodes byte-identically to what it encoded before.
@@ -1206,6 +1234,7 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Jobs:         m.Jobs,
 		Procedures:   m.Procedures,
 		Hooks:        m.Hooks,
+		Harness:      m.Harness,
 		Setup:        m.Setup,
 		Verification: m.Verification,
 		Budgets:      m.Budgets,

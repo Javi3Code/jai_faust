@@ -119,6 +119,7 @@ silently drop a boundary.
 | `prompts` | []object | no | v5 injection surface: `{id, triggers, match, when, text}` (§10.1, §10.8). |
 | `jobs` | []object | no | v5 on-demand jobs: `{id, cmd, cwd, env, depends_on, when}` (§10.2). |
 | `procedures` | []object | no | auto-injectable procedures: `{id, triggers, match, when, path}` (§10.8). |
+| `harness` | []object | no | declarative harness composition: `{kind, gate?, stage?, when?}` — deterministic + probabilistic stages as config (§10.11). Never executed; a probabilistic stage is DECLARED ONLY. |
 | `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
 | `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
 | `budgets` | object | no | Declarative budget declarations: `max_tokens`, `max_commands`, `max_wall_seconds`, `max_writes_bytes` (§3.3). Absence = unlimited; never enforced by jai_faust. |
@@ -1169,6 +1170,48 @@ never empty) and `steps[]`.
 
 Idempotency: a pure read — two runs against the same manifest are
 byte-identical and the repository tree never changes.
+
+### 10.11 The declarative harness surface (harness-major T3)
+
+The optional top-level `harness` surface (harness-major T3, Spec S3) is the
+first bounded unit of the deterministic+probabilistic harness composition:
+an ordered list of stages, each `{kind, gate?, stage?, when?}` — "faust
+states, harness loads".
+
+- **`kind`** (required): `deterministic` — references an existing
+deterministic gate (`gate`: `guard`, `contract`, `grant`), evaluated
+read-only to a verdict by the harness that loads the document; it does not
+change guard behavior. Or `probabilistic` — declares an LLM stage
+(`stage`: `llm`); DECLARED ONLY in this unit: jai_faust never executes it,
+never calls a connector or an LLM (that is a later unit); the declaration
+renders as a declaration.
+- **`when`** (optional): reuses the existing trigger grammar restricted to
+`task_match` | `always` (absent = unconditional; `check_failed` is not a
+harness-stage condition).
+
+The enums live in code (`manifest.HarnessStageKindOrder`,
+`HarnessGateOrder`, `HarnessStageOrder`, `HarnessWhenOrder`) and the served
+schema derives from them, so the schema cannot drift from the decoder: an
+unknown stage kind, gate, stage or when is `invalid_enum`, exit 2; a missing
+kind-specific reference is `missing_field`, exit 2; the other kind's member
+does not belong to a stage (`decode_error`, exit 2); an unknown member under
+a stage is `unknown_field`, exit 2 (strict decode like the rest of the
+document). No exit-code meaning changes and no error code changes meaning:
+the surface reuses the existing decode/enum codes.
+
+Config/knowledge, never an activation surface: nothing executes (invariant
+9), no capability, no fingerprint, no grant interaction, no exit-code
+change, no spawn behavior. `show` and `session` carry the declared surface
+additively: the `harness` key carries the stages in declaration order —
+each `{kind, gate?, stage?, when?}`, the kind-specific reference and the
+`when` riding only when declared — and is omitted when the manifest declares
+none; `session` carries it from the nearest manifest only, like `budgets`
+and `hooks` (it does not compose across `--parent`; the nearest-manifest
+re-read is fail-closed, the R1-003 rule). In text mode `show` renders a
+`harness:` section — one line per stage, `- <kind>: <ref>` with the `when`
+annotation only when declared — and `session` renders one
+`harness: <kind>:<ref>[ (when:<w>)], …` line. A manifest without `harness`
+renders byte-identically everywhere: the key is absent, not empty.
 
 ---
 

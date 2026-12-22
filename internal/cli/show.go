@@ -56,6 +56,13 @@ type showData struct {
 	// declares no hooks, so an undeclared manifest's envelope is
 	// byte-identical.
 	Hooks *hooksFace `json:"hooks,omitempty"`
+	// Harness is the additive harness-major T3 section: the declarative
+	// harness stages ({kind, gate?, stage?, when?}) as declarative
+	// knowledge — never executed, never an activation surface (a
+	// probabilistic stage is DECLARED ONLY) — omitted when the manifest
+	// declares no stages, so an undeclared manifest's envelope is
+	// byte-identical.
+	Harness []harnessStageFace `json:"harness,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): the declared
 	// members only — an absent member rides as unlimited (the key is
 	// omitted), and the whole key is omitted when the manifest declares no
@@ -250,10 +257,10 @@ type showJob struct {
 // the declared members ride; an absent member means unlimited for that
 // dimension and its key is omitted (the additive-field convention).
 type showBudgets struct {
-	MaxTokens       *int `json:"max_tokens,omitempty"`
-	MaxCommands     *int `json:"max_commands,omitempty"`
-	MaxWallSeconds  *int `json:"max_wall_seconds,omitempty"`
-	MaxWritesBytes  *int `json:"max_writes_bytes,omitempty"`
+	MaxTokens      *int `json:"max_tokens,omitempty"`
+	MaxCommands    *int `json:"max_commands,omitempty"`
+	MaxWallSeconds *int `json:"max_wall_seconds,omitempty"`
+	MaxWritesBytes *int `json:"max_writes_bytes,omitempty"`
 }
 
 func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
@@ -609,15 +616,19 @@ func buildShowData(res *validate.Result) showData {
 	// pointer stays nil when the manifest declares no hooks, so the key is
 	// omitted and an undeclared manifest's bytes do not move.
 	d.Hooks = hooksFaceFrom(m)
+	// harness-major T3: the declarative harness surface rides additively; the
+	// slice stays nil when the manifest declares no stages, so the key is
+	// omitted and an undeclared manifest's bytes do not move.
+	d.Harness = harnessFaceFrom(m)
 	// U7: the declarative budgets group rides additively; the pointer stays
 	// nil when the manifest declares no group, so the key is omitted and an
 	// undeclared manifest's bytes do not move.
 	if b := m.Budgets; b != nil {
 		d.Budgets = &showBudgets{
-			MaxTokens:       b.MaxTokens,
-			MaxCommands:     b.MaxCommands,
-			MaxWallSeconds:  b.MaxWallSeconds,
-			MaxWritesBytes:  b.MaxWritesBytes,
+			MaxTokens:      b.MaxTokens,
+			MaxCommands:    b.MaxCommands,
+			MaxWallSeconds: b.MaxWallSeconds,
+			MaxWritesBytes: b.MaxWritesBytes,
 		}
 	}
 	return d
@@ -908,6 +919,16 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 		hookLine("pre_commit", h.PreCommit)
 		hookLine("pre_push", h.PrePush)
 		hookLine("ci", h.Ci)
+	}
+	// harness-major T3: the declarative harness surface renders as
+	// declarative knowledge — one line per stage in declaration order, the
+	// when annotation only when declared — after hooks, the manifest's own
+	// encode order. A manifest without the surface is byte-identical.
+	if stages := harnessFaceFrom(m); len(stages) > 0 {
+		fmt.Fprintln(w, "\nharness:")
+		for _, s := range stages {
+			fmt.Fprintf(w, "  %s\n", harnessStageTextLine(s))
+		}
 	}
 	// U7: the declarative budgets group renders as one compact line when
 	// declared — the declared members in the fixed order, key=value. Absence

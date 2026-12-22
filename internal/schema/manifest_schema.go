@@ -590,19 +590,19 @@ func manifestSchema() map[string]any {
 		"additionalProperties": false,
 		"properties": map[string]any{
 			"max_tokens": map[string]any{
-				"type": "integer",
+				"type":        "integer",
 				"description": "Optional ceiling on the tokens an agent session may spend on this repo. Absent = unlimited. Declarative: jai_faust never enforces it — the host or harness loads and enforces it.",
 			},
 			"max_commands": map[string]any{
-				"type": "integer",
+				"type":        "integer",
 				"description": "Optional ceiling on the commands an agent session may run on this repo. Absent = unlimited. Declarative: jai_faust never enforces it — the host or harness loads and enforces it.",
 			},
 			"max_wall_seconds": map[string]any{
-				"type": "integer",
+				"type":        "integer",
 				"description": "Optional wall-clock ceiling in seconds for a job/launch. Absent = unlimited. The deadline pattern: the host enforces it (container, unprivileged user, harness-side timeout) or the documented pidfile + command-fingerprint kill pattern is used; jai_faust stays non-resident and never spawns a waiter.",
 			},
 			"max_writes_bytes": map[string]any{
-				"type": "integer",
+				"type":        "integer",
 				"description": "Optional ceiling on the bytes an agent session may write on this repo. Absent = unlimited. Declarative: jai_faust never enforces it — the host or harness loads and enforces it.",
 			},
 		},
@@ -649,6 +649,55 @@ func manifestSchema() map[string]any {
 		"description": "Optional declarative hooks surface (harness-major T2): pre_commit, pre_push, ci — each a repo-relative script path (bare string, the preferred deterministic form) or {cmd} inline command. `jai_faust hooks emit` emits the declared hooks as deterministic installable artifacts (POSIX sh pre-commit/pre-push scripts, a CI pre-job fragment) in the canonical order pre_commit, pre_push, ci; jai_faust never executes a hook, never writes into .git/ and never spawns — hooks are knowledge/config, never an activation surface. An unknown key under hooks (or under an entry) is unknown_field (exit 2); a path that is absolute, escapes the repo or does not exist is containment_violation (exit 2); an entry with neither a path nor a cmd is missing_field (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the hooks key is omitted when the manifest declares no hooks; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without hooks behaves byte-identically everywhere.",
 	}
 
+	// harnessSchema (harness-major T3 of odd/tasks/faust-harness-major.md,
+	// Spec S3): the declarative harness surface — an ordered list of stages
+	// composing deterministic and probabilistic stages as configuration.
+	// Each stage is {kind, gate?, stage?, when?}: kind is required
+	// (deterministic | probabilistic); a deterministic stage references an
+	// existing deterministic gate (gate: guard | contract | grant),
+	// evaluated read-only to a verdict by the harness that loads the
+	// document — it does not change guard behavior; a probabilistic stage
+	// declares an LLM stage (stage: llm) — DECLARED ONLY: jai_faust never
+	// executes it, never calls a connector or an LLM. The optional when
+	// reuses the existing trigger grammar restricted to task_match | always
+	// (absent = unconditional). All enums are derived from the code tables
+	// (manifest.HarnessStageKindOrder, manifest.HarnessGateOrder,
+	// manifest.HarnessStageOrder, manifest.HarnessWhenOrder) so the served
+	// schema cannot drift from the strict decoder. Config/knowledge, never
+	// an activation surface: nothing executes, no fingerprint, no grant
+	// interaction, no exit-code change.
+	harnessSchema := map[string]any{
+		"type": "array",
+		"items": map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"kind"},
+			"properties": map[string]any{
+				"kind": map[string]any{
+					"type":        "string",
+					"enum":        manifest.HarnessStageKindOrder,
+					"description": "The stage kind: deterministic (references an existing deterministic gate, evaluated read-only to a verdict by the harness that loads the document — it does not change guard behavior) or probabilistic (declares an LLM stage — DECLARED ONLY: jai_faust never executes it, never calls a connector or an LLM). An outside value is invalid_enum (exit 2, fail-closed at decode).",
+				},
+				"gate": map[string]any{
+					"type":        "string",
+					"enum":        manifest.HarnessGateOrder,
+					"description": "Required when kind is deterministic: the existing deterministic gate the stage references (guard, contract, grant). The gate set lives in code and a manifest can use a gate, never invent one (an outside value is invalid_enum, exit 2). A reference only: jai_faust evaluates nothing here (invariant 9). Does not belong to a probabilistic stage (decode_error, exit 2).",
+				},
+				"stage": map[string]any{
+					"type":        "string",
+					"enum":        manifest.HarnessStageOrder,
+					"description": "Required when kind is probabilistic: the LLM stage the stage declares (llm). DECLARED ONLY — jai_faust never executes it and never calls a connector or an LLM; the declaration renders as a declaration. The set lives in code and a manifest can use a value, never invent one (an outside value is invalid_enum, exit 2). Does not belong to a deterministic stage (decode_error, exit 2).",
+				},
+				"when": map[string]any{
+					"type":        "string",
+					"enum":        manifest.HarnessWhenOrder,
+					"description": "Optional; when declared, one of task_match | always (the subset of the existing trigger grammar a harness stage may carry; check_failed is not a harness-stage condition). Absent means unconditional. An outside value is invalid_enum (exit 2, fail-closed at decode).",
+				},
+			},
+		},
+		"description": "Optional declarative harness surface (harness-major T3): an ordered list of stages composing deterministic and probabilistic stages as configuration — \"faust states, harness loads\". Each stage is {kind, gate?, stage?, when?}: a deterministic stage references an existing deterministic gate (guard, contract, grant), evaluated read-only to a verdict by the harness that loads the document; a probabilistic stage declares an LLM stage (llm) — DECLARED ONLY, never executed (no connector, no LLM call). Config/knowledge, never an activation surface: nothing executes, no capability, no fingerprint, no grant interaction, no exit-code change, no spawn behavior. Strict decode like the rest of the document: an unknown member under a stage is unknown_field (exit 2); an unknown stage kind, gate, stage or when is invalid_enum (exit 2); a missing kind-specific reference is missing_field (exit 2); the other kind's member does not belong to a stage (decode_error, exit 2). Rendered by `jai_faust show` and `jai_faust session` (the harness key carries the stages in declaration order and is omitted when the manifest declares none; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without harness behaves byte-identically everywhere.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "jai_faust.yml",
@@ -675,6 +724,7 @@ func manifestSchema() map[string]any {
 			"jobs":         jobsSchema,
 			"procedures":   proceduresSchema,
 			"hooks":        hooksSchema,
+			"harness":      harnessSchema,
 			"setup":        setupSchema,
 			"verification": verificationSchema,
 			"budgets":      budgetsSchema,
