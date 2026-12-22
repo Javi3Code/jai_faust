@@ -1,0 +1,160 @@
+package suite_test
+
+// The fingerprint-equality pins closing the advisory from the independent
+// verification of b064543: the display-gap tests in
+// execution_capability_test.go pin the presence/absence of the execution
+// capabilities in suite.Resolve, but the exact fingerprint equality between
+// the Resolve-emitted capability and the gate's capability (the one
+// internal/memory.Capability and internal/acp.Capability build) deserves its
+// own dedicated pins, so a future refactor of either side that diverges the
+// two identities fails here and nowhere else silently.
+//
+// For a manifest declaring BOTH surfaces (memory backend file, acp enabled
+// with an http endpoint):
+//
+//  1. the memory/<backend> capability Resolve emits carries the same
+//     fingerprint and document as memory.Capability builds (the gate identity);
+//  2. the same for acp/<endpoint-hash> vs acp.Capability;
+//  3. drift: changing the declared endpoint changes the acp fingerprint (and
+//     the id), so the gate and the display cannot disagree silently.
+//
+// External test package (suite_test) on purpose: internal/memory and
+// internal/acp import internal/suite, so an in-package test could not import
+// them without a cycle. Helpers (parseExecManifest, findCap, acpEndpointHash,
+// capIDs, docEqual) are the ones execution_capability_test.go defines in this
+// same package.
+
+import (
+	"testing"
+
+	"github.com/Javi3Code/jai_faust/internal/acp"
+	"github.com/Javi3Code/jai_faust/internal/memory"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+)
+
+// fpEndpoint is the declared acp endpoint of the fingerprint-pin manifests.
+const fpEndpoint = "http://127.0.0.1:9000/acp"
+
+// fpManifestBody renders a manifest declaring BOTH execution surfaces — the
+// memory surface on the file backend and the acp surface enabled with the
+// given http endpoint — so the two pins below run against one declaration.
+func fpManifestBody(endpoint string) string {
+	return `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+memory:
+  backend: file
+  endpoint: /tmp/store
+  scope: project
+  ttl_seconds: 3600
+acp:
+  enabled: true
+  endpoint: "` + endpoint + `"
+  protocol: "1"
+  capabilities:
+    - prompt
+`
+}
+
+// TestResolveMemoryFingerprintEqualsGateCapability: the memory/<backend>
+// capability suite.Resolve emits for the declared memory surface carries
+// exactly the fingerprint and document the gate identity builds —
+// memory.Capability(m.Memory) — so the display faces and the grant gate can
+// never disagree about what memory/file is.
+func TestResolveMemoryFingerprintEqualsGateCapability(t *testing.T) {
+	m := parseExecManifest(t, fpManifestBody(fpEndpoint))
+	caps := suite.Resolve(m, t.TempDir())
+
+	mem := findCap(t, caps, "memory/file")
+	if mem == nil {
+		t.Fatalf("memory/file missing from the resolved capabilities: %v", capIDs(caps))
+	}
+	gate := memory.Capability(m.Memory)
+	if mem.Fingerprint != gate.Fingerprint {
+		t.Fatalf("memory/file fingerprint %q != the gate capability fingerprint %q",
+			mem.Fingerprint, gate.Fingerprint)
+	}
+	if !docEqual(mem.Doc, gate.Doc) {
+		t.Fatalf("memory/file doc %v != the gate capability doc %v", mem.Doc, gate.Doc)
+	}
+	// The emitted fingerprint is the one suite.Fingerprint computes over the
+	// gate document: the two sides share the one fingerprint machinery.
+	if want := suite.Fingerprint(gate.Doc); mem.Fingerprint != want {
+		t.Fatalf("memory/file fingerprint %q != suite.Fingerprint(gate doc) %q",
+			mem.Fingerprint, want)
+	}
+}
+
+// TestResolveACPFingerprintEqualsGateCapability: the acp/<endpoint-hash>
+// capability suite.Resolve emits for the declared acp surface carries exactly
+// the fingerprint and document the gate identity builds —
+// acp.Capability(m.ACP) — so the display faces and the grant gate can never
+// disagree about what the acp surface is.
+func TestResolveACPFingerprintEqualsGateCapability(t *testing.T) {
+	m := parseExecManifest(t, fpManifestBody(fpEndpoint))
+	caps := suite.Resolve(m, t.TempDir())
+
+	acpID := "acp/" + acpEndpointHash(fpEndpoint)
+	a := findCap(t, caps, acpID)
+	if a == nil {
+		t.Fatalf("%s missing from the resolved capabilities: %v", acpID, capIDs(caps))
+	}
+	gate := acp.Capability(m.ACP)
+	if a.Fingerprint != gate.Fingerprint {
+		t.Fatalf("acp fingerprint %q != the gate capability fingerprint %q",
+			a.Fingerprint, gate.Fingerprint)
+	}
+	if !docEqual(a.Doc, gate.Doc) {
+		t.Fatalf("acp doc %v != the gate capability doc %v", a.Doc, gate.Doc)
+	}
+	if want := suite.Fingerprint(gate.Doc); a.Fingerprint != want {
+		t.Fatalf("acp fingerprint %q != suite.Fingerprint(gate doc) %q",
+			a.Fingerprint, want)
+	}
+}
+
+// TestResolveACPFingerprintDriftsOnEndpointChange: changing the declared acp
+// endpoint changes the resolved acp fingerprint and id (the endpoint hash is
+// part of both), and the gate capability of the changed manifest drifts in
+// lockstep with the resolved one — the gate and the display cannot disagree
+// silently about which acp surface is granted.
+func TestResolveACPFingerprintDriftsOnEndpointChange(t *testing.T) {
+	const drifted = "http://127.0.0.1:9100/acp"
+
+	mBase := parseExecManifest(t, fpManifestBody(fpEndpoint))
+	mDrift := parseExecManifest(t, fpManifestBody(drifted))
+
+	baseID := "acp/" + acpEndpointHash(fpEndpoint)
+	driftID := "acp/" + acpEndpointHash(drifted)
+
+	baseCaps := suite.Resolve(mBase, t.TempDir())
+	driftCaps := suite.Resolve(mDrift, t.TempDir())
+	base := findCap(t, baseCaps, baseID)
+	driftedCap := findCap(t, driftCaps, driftID)
+	if base == nil {
+		t.Fatalf("%s missing from the base resolution: %v", baseID, capIDs(baseCaps))
+	}
+	if driftedCap == nil {
+		t.Fatalf("%s missing from the drifted resolution: %v", driftID, capIDs(driftCaps))
+	}
+
+	if base.Fingerprint == driftedCap.Fingerprint {
+		t.Fatalf("an endpoint change must change the acp fingerprint, both are %q", base.Fingerprint)
+	}
+	if base.ID == driftedCap.ID {
+		t.Fatalf("an endpoint change must change the acp id, both are %q", base.ID)
+	}
+
+	// The gate identity drifts in lockstep: the gate capability of the changed
+	// manifest equals the newly resolved one, and differs from the base one.
+	gateDrift := acp.Capability(mDrift.ACP)
+	if driftedCap.Fingerprint != gateDrift.Fingerprint {
+		t.Fatalf("drifted acp fingerprint %q != the drifted gate capability %q",
+			driftedCap.Fingerprint, gateDrift.Fingerprint)
+	}
+	if gateDrift.Fingerprint == acp.Capability(mBase.ACP).Fingerprint {
+		t.Fatal("the gate capability must drift with the endpoint too")
+	}
+}
