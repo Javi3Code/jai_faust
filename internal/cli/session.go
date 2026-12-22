@@ -129,6 +129,17 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 	if acpCode != 0 {
 		return acpCode
 	}
+	// harness-major T6: the additive memory protocol surface rides the same
+	// way — from the NEAREST manifest only, a per-manifest declaration that
+	// does not compose across --parent, omitted when the manifest declares no
+	// surface. Fail-closed (R1-003): an unreadable or invalid manifest on the
+	// re-read is config_invalid (2), never a silent nil that omits the key
+	// with no warning; the absence floor for a genuinely surface-free manifest
+	// is kept.
+	memory, memoryCode := nearestManifestMemory(f, manifestPath, stdout)
+	if memoryCode != 0 {
+		return memoryCode
+	}
 
 	// faust-audit-backlog T2 (S2): the additive --task flag embeds the
 	// task_slice object next to the session document. The route comes from
@@ -146,7 +157,7 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 				Schema:   "faust/v1",
 				Command:  "session",
 				OK:       true,
-				Data:     sessionTaskData{Session: s, TaskSlice: slice, Budgets: budgets, Hooks: hooks, Harness: harness, ACP: acp},
+				Data:     sessionTaskData{Session: s, TaskSlice: slice, Budgets: budgets, Hooks: hooks, Harness: harness, ACP: acp, Memory: memory},
 				Warnings: []string{},
 				Error:    nil,
 				Meta:     Meta{ExitCode: 0},
@@ -175,7 +186,7 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 			Schema:   "faust/v1",
 			Command:  "session",
 			OK:       true,
-			Data:     sessionNearestData{Session: s, Budgets: budgets, Hooks: hooks, Harness: harness, ACP: acp},
+			Data:     sessionNearestData{Session: s, Budgets: budgets, Hooks: hooks, Harness: harness, ACP: acp, Memory: memory},
 			Warnings: []string{},
 			Error:    nil,
 			Meta:     Meta{ExitCode: 0},
@@ -183,7 +194,7 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 		})
 		return 0
 	}
-	fmt.Fprint(stdout, renderSessionText(s, budgets, hooks, harness, acp))
+	fmt.Fprint(stdout, renderSessionText(s, budgets, hooks, harness, acp, memory))
 	return 0
 }
 
@@ -212,6 +223,7 @@ type sessionNearestData struct {
 	Hooks   *hooksFace         `json:"hooks,omitempty"`
 	Harness []harnessStageFace `json:"harness,omitempty"`
 	ACP     *acpFace           `json:"acp,omitempty"`
+	Memory  *memoryFace        `json:"memory,omitempty"`
 }
 
 // nearestManifestBudgets reads the nearest manifest the session was composed
@@ -357,6 +369,39 @@ func nearestManifestACP(f flags, manifestPath string, stdout io.Writer) (*acpFac
 	return acpFaceFrom(m), 0
 }
 
+// nearestManifestMemory reads the nearest manifest the session was composed
+// from and returns its declared memory protocol surface, or nil when the
+// manifest declares none. Fail-closed (R1-003): session.Resolve has already
+// decoded the file successfully, so a re-read failure or a decode issue is
+// unreachable in practice — but it is never a silent nil either: an I/O
+// failure is config_invalid (2) classified as an unreadable manifest, and a
+// re-read that decodes with issues is config_invalid (2) carrying the
+// violation text — the same classification the acp re-read
+// (nearestManifestACP) uses. The additive absence floor is kept: a genuinely
+// surface-free manifest yields nil (the key is omitted), exit 0. memory is a
+// per-manifest declaration: it comes from the nearest manifest only and never
+// composes across --parent (the same rule budgets, hooks, harness and acp
+// follow).
+func nearestManifestMemory(f flags, manifestPath string, stdout io.Writer) (*memoryFace, int) {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		// An I/O failure reading the manifest: config_invalid (2), but an
+		// unreadable file — never reported as a manifest violation.
+		return nil, sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestUnreadableNext(), stdout)
+	}
+	m, issues := manifest.Parse(data)
+	if len(issues) > 0 {
+		// A re-read that decodes with issues: a manifest violation,
+		// config_invalid (2), never a silent omission of the additive key.
+		msgs := make([]string, 0, len(issues))
+		for _, iss := range issues {
+			msgs = append(msgs, iss.Code+": "+iss.Message)
+		}
+		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
+	}
+	return memoryFaceFrom(m), 0
+}
+
 // sessionFailure writes the failure envelope (JSON) or the message line
 // (text) and returns the exit code, following the manifestFailure pattern of
 // the core read surfaces.
@@ -420,10 +465,12 @@ func manifestUnreadableNext() []NextEntry {
 // nearest manifest declares the group, the hooks line (harness-major T2)
 // rides after it only when the nearest manifest declares the surface, the
 // harness line (harness-major T3) rides after it only when the nearest
-// manifest declares the surface, and the acp line (harness-major T5) rides
-// after it only when the nearest manifest declares the surface — a manifest
-// without them renders byte-identically to what it rendered before.
-func renderSessionText(s *session.Session, budgets *sessionBudgets, hooks *hooksFace, harness []harnessStageFace, acp *acpFace) string {
+// manifest declares the surface, the acp line (harness-major T5) rides
+// after it only when the nearest manifest declares the surface, and the
+// memory line (harness-major T6) rides after it only when the nearest
+// manifest declares the surface — a manifest without them renders
+// byte-identically to what it rendered before.
+func renderSessionText(s *session.Session, budgets *sessionBudgets, hooks *hooksFace, harness []harnessStageFace, acp *acpFace, memory *memoryFace) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "session: %s\n", s.RepoRoot)
 	if s.ParentRoot != "" {
@@ -447,6 +494,9 @@ func renderSessionText(s *session.Session, budgets *sessionBudgets, hooks *hooks
 	}
 	if acp != nil {
 		fmt.Fprintf(&b, "acp: %s\n", acpLine(acp))
+	}
+	if memory != nil {
+		fmt.Fprintf(&b, "memory: %s\n", memoryLine(memory))
 	}
 
 	renderSharedSections(&b, s.Subagents, s.Prompts, s.Procedures, nil, s.Capabilities, s.ContractGeneration)
@@ -525,8 +575,8 @@ func joinOrDash(entries []string) string {
 // Session document with the additive task_slice member riding after it, so
 // every pre-existing key keeps its position, name, type and meaning
 // (additive-only JSON). Budgets is the additive U7 group from the nearest
-// manifest, omitted when the nearest manifest declares none; Hooks, Harness
-// and ACP ride the same way (harness-major T2/T3/T5).
+// manifest, omitted when the nearest manifest declares none; Hooks, Harness,
+// ACP and Memory ride the same way (harness-major T2/T3/T5/T6).
 type sessionTaskData struct {
 	*session.Session
 	TaskSlice *sessionTaskSlice  `json:"task_slice"`
@@ -534,6 +584,7 @@ type sessionTaskData struct {
 	Hooks     *hooksFace         `json:"hooks,omitempty"`
 	Harness   []harnessStageFace `json:"harness,omitempty"`
 	ACP       *acpFace           `json:"acp,omitempty"`
+	Memory    *memoryFace        `json:"memory,omitempty"`
 }
 
 // sessionTaskSlice is the additive task_slice object: the route the task

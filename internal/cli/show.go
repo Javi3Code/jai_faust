@@ -70,6 +70,13 @@ type showData struct {
 	// manifest declares no surface, so an undeclared manifest's envelope is
 	// byte-identical.
 	ACP *acpFace `json:"acp,omitempty"`
+	// Memory is the additive harness-major T6 section: the declarative memory
+	// protocol surface ({backend, endpoint?, scope?, ttl_seconds?}) as
+	// declarative knowledge — it DECLARES how a memory protocol would be
+	// reached, never reads or writes memory, opens no socket and starts
+	// nothing — omitted when the manifest declares no surface, so an
+	// undeclared manifest's envelope is byte-identical.
+	Memory *memoryFace `json:"memory,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): the declared
 	// members only — an absent member rides as unlimited (the key is
 	// omitted), and the whole key is omitted when the manifest declares no
@@ -632,6 +639,11 @@ func buildShowData(res *validate.Result) showData {
 	// surface, so the key is omitted and an undeclared manifest's bytes do
 	// not move.
 	d.ACP = acpFaceFrom(m)
+	// harness-major T6: the declarative memory protocol surface rides
+	// additively; the pointer stays nil when the manifest declares no
+	// surface, so the key is omitted and an undeclared manifest's bytes do
+	// not move.
+	d.Memory = memoryFaceFrom(m)
 	// U7: the declarative budgets group rides additively; the pointer stays
 	// nil when the manifest declares no group, so the key is omitted and an
 	// undeclared manifest's bytes do not move.
@@ -959,6 +971,25 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 		}
 		if len(a.Capabilities) > 0 {
 			fmt.Fprintf(w, "  capabilities: %s\n", strings.Join(a.Capabilities, ", "))
+		}
+	}
+	// harness-major T6: the declarative memory protocol surface renders as
+	// declarative knowledge — one `key: value` line per declared member —
+	// after acp, the manifest's own encode order. A manifest without the
+	// surface is byte-identical.
+	if mem := memoryFaceFrom(m); mem != nil {
+		fmt.Fprintln(w, "\nmemory:")
+		if mem.Backend != "" {
+			fmt.Fprintf(w, "  backend: %s\n", agentsLineSafe(mem.Backend))
+		}
+		if mem.Endpoint != "" {
+			fmt.Fprintf(w, "  endpoint: %s\n", agentsLineSafe(mem.Endpoint))
+		}
+		if mem.Scope != "" {
+			fmt.Fprintf(w, "  scope: %s\n", agentsLineSafe(mem.Scope))
+		}
+		if mem.TTLSeconds != nil {
+			fmt.Fprintf(w, "  ttl_seconds: %d\n", *mem.TTLSeconds)
 		}
 	}
 	// U7: the declarative budgets group renders as one compact line when

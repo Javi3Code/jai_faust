@@ -733,6 +733,42 @@ func manifestSchema() map[string]any {
 		"description": "Optional declarative ACP connector surface (harness-major T5): {enabled?, endpoint?, protocol?, capabilities?} — it DECLARES how a connector would speak ACP (Agent Client Protocol: the JSON-RPC editor↔agent standard, protocol v1, versioned JSON Schema), provider-agnostic. DECLARED ONLY: jai_faust never connects, never opens a socket, never starts a connector and never calls an LLM (execution is a later unit). Config/knowledge, never an activation surface: nothing executes, no capability, no fingerprint, no grant interaction, no exit-code change, no spawn behavior. Strict decode like the rest of the document: an unknown member under acp is unknown_field (exit 2); a non-boolean enabled or a non-string endpoint/protocol (or a non-string capabilities entry) is decode_error (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the acp key carries the declared members only and is omitted when the manifest declares none; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without acp behaves byte-identically everywhere.",
 	}
 
+	// memorySchema (harness-major T6 of odd/tasks/faust-harness-major.md,
+	// Spec S6): the declarative memory protocol surface — the optional
+	// top-level memory object, a user-configurable memory protocol pointer
+	// ({backend, endpoint?, scope?, ttl_seconds?}) declaring how a memory
+	// protocol would be reached ("especie de hermes" pointed at from the
+	// faust YAML). Provider-agnostic: backend is required, the rest optional.
+	// DECLARED ONLY: jai_faust never reads or writes memory, never opens a
+	// socket and never starts anything (execution is a later unit).
+	// Config/knowledge, never an activation surface: no capability, no
+	// fingerprint, no grant interaction, no exit-code change, no spawn
+	// behavior.
+	memorySchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"backend"},
+		"properties": map[string]any{
+			"backend": map[string]any{
+				"type":        "string",
+				"description": "Required: the memory backend the protocol would use (e.g. \"engram\", \"file\", \"none\" — a free string; the documented examples are not a closed set). A non-string value is decode_error (exit 2, fail-closed at decode). A memory surface without a backend is missing_field (exit 2). DECLARED ONLY: jai_faust never reads or writes memory from this declaration (execution is a later unit).",
+			},
+			"endpoint": map[string]any{
+				"type":        "string",
+				"description": "Optional: where the memory backend would be reached. A non-string value is decode_error (exit 2, fail-closed at decode). DECLARED ONLY: jai_faust never opens a socket or connects here (execution is a later unit).",
+			},
+			"scope": map[string]any{
+				"type":        "string",
+				"description": "Optional: the memory scope the backend would use. A non-string value is decode_error (exit 2, fail-closed at decode).",
+			},
+			"ttl_seconds": map[string]any{
+				"type":        "integer",
+				"description": "Optional: the declared retention hint in seconds. A non-integer value is decode_error (exit 2, fail-closed at decode). DECLARED ONLY: jai_faust never enforces or reads a TTL from this declaration.",
+			},
+		},
+		"description": "Optional declarative memory protocol surface (harness-major T6): {backend, endpoint?, scope?, ttl_seconds?} — a user-configurable memory protocol pointer that DECLARES how a memory protocol would be reached (\"especie de hermes\" pointed at from the faust YAML), provider-agnostic. DECLARED ONLY: jai_faust never reads or writes memory, never opens a socket, never starts a memory backend and never calls a memory provider (execution is a later unit). Config/knowledge, never an activation surface: nothing executes, no capability, no fingerprint, no grant interaction, no exit-code change, no spawn behavior. Strict decode like the rest of the document: an unknown member under memory is unknown_field (exit 2); a memory surface without a backend is missing_field (exit 2); a non-string backend/endpoint/scope or a non-integer ttl_seconds is decode_error (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the memory key carries the declared members only and is omitted when the manifest declares none; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without memory behaves byte-identically everywhere.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "jai_faust.yml",
@@ -761,6 +797,7 @@ func manifestSchema() map[string]any {
 			"hooks":        hooksSchema,
 			"harness":      harnessSchema,
 			"acp":          acpSchema,
+			"memory":       memorySchema,
 			"setup":        setupSchema,
 			"verification": verificationSchema,
 			"budgets":      budgetsSchema,

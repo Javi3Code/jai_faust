@@ -122,6 +122,7 @@ silently drop a boundary.
 | `hooks` | object | no | declarative hooks surface: `pre_commit`, `pre_push`, `ci` — each a repo-relative script path or `{cmd}` inline command (§10.9). Never executed by jai_faust; `hooks emit` renders installable artifacts. |
 | `harness` | []object | no | declarative harness composition: `{kind, gate?, stage?, when?}` — deterministic + probabilistic stages as config (§10.11). Never executed; a probabilistic stage is DECLARED ONLY. |
 | `acp` | object | no | declarative ACP connector surface: `{enabled?, endpoint?, protocol?, capabilities?}` — declares how a connector would speak ACP (Agent Client Protocol, JSON-RPC editor↔agent, protocol v1) (§10.12). DECLARED ONLY: never connects, no socket, no LLM call. |
+| `memory` | object | no | declarative memory protocol surface: `{backend, endpoint?, scope?, ttl_seconds?}` — declares how a memory protocol would be reached ("especie de hermes" pointed at from the faust YAML) (§10.13). DECLARED ONLY: never reads or writes memory, no socket, nothing started. |
 | `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
 | `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
 | `budgets` | object | no | Declarative budget declarations: `max_tokens`, `max_commands`, `max_wall_seconds`, `max_writes_bytes` (§3.3). Absence = unlimited; never enforced by jai_faust. |
@@ -1251,6 +1252,45 @@ text mode `show` renders an `acp:` section — one `key: value` line per
 declared member — and `session` renders one
 `acp: enabled=… endpoint=… protocol=… capabilities=…` line. A manifest without
 `acp` renders byte-identically everywhere: the key is absent, not empty.
+
+### 10.13 The declarative memory protocol surface (harness-major T6)
+
+The optional top-level `memory` surface (harness-major T6, Spec S6) is the
+first bounded unit of the configurable memory protocol: a user-configurable
+memory protocol pointer — "especie de hermes" pointed at from the faust YAML
+(L1). It DECLARES how a memory protocol would be reached; it does not read or
+write memory.
+
+- **Shape**: `{backend, endpoint?, scope?, ttl_seconds?}` — `backend` string
+  required (e.g. `"engram"`, `"file"`, `"none"`; a free string, the
+  documented examples are not a closed set), `endpoint` string, `scope`
+  string, `ttl_seconds` integer. Every member except `backend` is optional;
+  the surface itself is optional.
+- **DECLARED ONLY**: jai_faust never reads or writes memory, never opens a
+  socket, never starts a memory backend and never calls a memory provider
+  (execution is a later unit). The surface is config/knowledge, never an
+  activation surface: no capability, no fingerprint, no grant interaction, no
+  exit-code change, no spawn behavior (invariant 9).
+- **Strict decode** like the rest of the document: an unknown member under
+  `memory` is `unknown_field` (exit 2); a `memory` surface without a `backend`
+  is `missing_field` (exit 2); a non-string `backend`/`endpoint`/`scope` or a
+  non-integer `ttl_seconds` is `decode_error` (exit 2). The section is decoded
+  by hand from the YAML node (like `boundaries`, `hooks` and `acp`):
+  yaml.v3's struct decode is lenient where the contract is strict (scalars
+  coerce into strings), so the node tags are the authority. No exit-code
+  meaning changes and no error code changes meaning: the surface reuses the
+  existing decode codes.
+- **Faces**: `show` and `session` carry the declared surface additively: the
+  `memory` key carries the declared members only — an absent member is
+  omitted, never empty — and is omitted when the manifest declares none;
+  `session` carries it from the nearest manifest only, like `budgets`,
+  `hooks`, `harness` and `acp` (it does not compose across `--parent`; the
+  nearest-manifest re-read is fail-closed, the R1-003 rule). In text mode
+  `show` renders a `memory:` section — one `key: value` line per declared
+  member — and `session` renders one
+  `memory: backend=… endpoint=… scope=… ttl_seconds=…` line. A manifest
+  without `memory` renders byte-identically everywhere: the key is absent,
+  not empty.
 
 ---
 

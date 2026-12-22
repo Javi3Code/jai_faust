@@ -104,7 +104,18 @@ type Manifest struct {
 	// surface: no capability, no fingerprint, no grant interaction, no
 	// exit-code change, no spawn. Optional and omitempty: a manifest without
 	// it decodes and encodes exactly as before.
+	//
+	// Memory is the additive harness-major T6 surface: the declarative memory
+	// protocol pointer ({backend, endpoint?, scope?, ttl_seconds?}) — it
+	// DECLARES how a memory protocol would be reached ("especie de hermes"
+	// pointed at from the faust YAML), provider-agnostic. DECLARED ONLY:
+	// jai_faust never reads or writes memory, never opens a socket and never
+	// starts anything (execution is a later unit). Config/knowledge, never an
+	// activation surface: no capability, no fingerprint, no grant interaction,
+	// no exit-code change, no spawn. Optional and omitempty: a manifest
+	// without it decodes and encodes exactly as before.
 	ACP          *ACP          `yaml:"acp,omitempty"`
+	Memory       *Memory       `yaml:"memory,omitempty"`
 	Setup        *Setup         `yaml:"setup,omitempty"`
 	Verification *Verification  `yaml:"verification,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): optional
@@ -421,6 +432,12 @@ type rawManifest struct {
 	// contract is strict (scalars coerce into strings, "yes" parses as a
 	// bool); decodeACP enforces the member types with the same strict
 	// unknown-field semantics as the rest of the document.
+	//
+	// Memory is kept as a raw node (harness-major T6) for the same reason:
+	// decodeMemory enforces the member types (backend: 5 must not coerce to
+	// "5") with the same strict unknown-field semantics as the rest of the
+	// document.
+	Memory       yaml.Node `yaml:"memory"`
 	ACP          yaml.Node `yaml:"acp"`
 	Setup        *Setup         `yaml:"setup,omitempty"`
 	Verification *Verification  `yaml:"verification,omitempty"`
@@ -518,6 +535,15 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		a, iss := decodeACP(&raw.ACP)
 		issues = append(issues, iss...)
 		m.ACP = a
+	}
+
+	// memory is decoded by hand (harness-major T6): strict member typing the
+	// lenient struct decode cannot express, strict unknown-field checking at
+	// every level, every problem reported as an Issue like the rest of Parse.
+	if raw.Memory.Kind != 0 {
+		mem, iss := decodeMemory(&raw.Memory)
+		issues = append(issues, iss...)
+		m.Memory = mem
 	}
 
 	keys := make([]string, 0, len(raw.Commands))
@@ -1231,6 +1257,11 @@ type manifestOut struct {
 	// ACP is emitted after harness (the canonical field order of SPEC
 	// §3.2), omitempty: a manifest without the surface encodes
 	// byte-identically to what it encoded before.
+	//
+	// Memory is emitted after acp (the canonical field order of SPEC
+	// §3.2), omitempty: a manifest without the surface encodes
+	// byte-identically to what it encoded before.
+	Memory       *Memory       `yaml:"memory,omitempty"`
 	ACP          *ACP          `yaml:"acp,omitempty"`
 	Setup        *Setup         `yaml:"setup,omitempty"`
 	Verification *Verification  `yaml:"verification,omitempty"`
@@ -1265,6 +1296,7 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Hooks:        m.Hooks,
 		Harness:      m.Harness,
 		ACP:          m.ACP,
+		Memory:       m.Memory,
 		Setup:        m.Setup,
 		Verification: m.Verification,
 		Budgets:      m.Budgets,
