@@ -187,6 +187,7 @@ var contractCommands = map[string]bool{
 	"detect": true,
 	"session": true,
 	"hooks":   true,
+	"agent":   true,
 }
 
 const helpText = `jai_faust — the pact between a repo and your agent
@@ -214,6 +215,7 @@ Commands:
   session [path]               resolve the session document for the repo at [path] (default cwd) over the session/ integration layer: rules, tools, subagents and prompts composed with the optional --parent <dir> manifest (per section the nearest wins, absent sections fall back to the parent, every section carrying its provenance), capabilities with the store-computed grant status, the additive budgets group and hooks surface from the nearest manifest when declared (per-manifest declarations, never composed across --parent), and contract_generation; --json serves the resolved document as one faust/v1 envelope (the additive budgets and hooks keys ride when the nearest manifest declares them); text mode prints a compact deterministic summary (session/parent/rules/tools/budgets/hooks/subagents/prompts/capabilities/contract_generation lines, "-" for an empty section, the budgets and hooks lines only when the nearest manifest declares them); --task <s> embeds the additive data.task_slice: the session sections the context.tasks route maps (boundaries→rules, tools→tools, tooling→subagents, context→prompts), capabilities and contract_generation always retained because they are authorization facts, unmatched sections empty arrays, selected through the same route rule, budget and truncation show --task uses; without the flag the output is byte-identical; read-only: no writes, no spawns, no network, byte-identical on repeat; exit 0 ok, 1 usage, 2 config_invalid (invalid manifest, unusable grants file, or a --parent whose manifest is missing or invalid), 3 not_found (no jai_faust.yml at [path])
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
   hooks emit                   emit the declared hooks surface (hooks.pre_commit/pre_push/ci) as installable scripts/fragments (read-only; never executes a hook, never writes into .git/; exit 0/1/2/3)
+  agent [path]                 companion guidance for faust install/config (read-only, non-resident): prints and exits — the services it would set up, the hooks/procedures/budgets the manifest declares, the short companion config it would use, and the next steps; never starts a daemon, never spawns, never writes into .git/, no grant/fingerprint interaction (exit 0/1/2/3)
   diff check [path]            judge the working-tree diff (tracked modifications + untracked paths) against
                                deny_paths, deny_classes, protected_paths and lifecycle script keys (read-only)
   receipt verify [path]        validate a committed work-unit receipt (read-only; exit 0/2/3)
@@ -570,6 +572,11 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runSession(f, prog, positional[1:], stdout, stderr)
 	case "hooks":
 		return runHooks(f, prog, positional, stdout, stderr)
+	case "agent":
+		if len(positional) > 2 {
+			return usageError(prog, f, "too many arguments: "+strings.Join(positional[1:], " "), cmdName, stdout, stderr)
+		}
+		return runAgent(f, prog, positional[1:], stdout, stderr)
 	case "baseline":
 		return runBaseline(f, prog, stdout, stderr, positional)
 	case "check":

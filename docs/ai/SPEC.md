@@ -400,6 +400,7 @@ produce; the idempotency statement is what the second run does.
 | `plan` | read | `--json`, `--task <s>` | 0, 2 | Resolved landing plan: capabilities with grant status and one-line summaries, commands, checks, boundaries, context, the additive `session` object (§10.5) and `contract_generation`. Read-only, deterministic. |
 | `session [path]` | read | `--json`, `--parent <dir>`, `--task <s>` | 0, 1, 2, 3 | Resolved session document over the `session/` layer (§10.6-10.7). Read-only: no writes, no spawns, no network; two runs byte-identical. `--parent` belongs to `session` alone. The additive `--task <s>` embeds `data.task_slice` — the session sections the `context.tasks` route maps (`boundaries`→rules, `tools`→tools, `tooling`→subagents, `context`→prompts), `capabilities` and `contract_generation` always retained because they are authorization facts, unmatched sections empty arrays — selected through the same route rule, budget and truncation `show --task` uses; without the flag the output is byte-identical. No new exit or error code. |
 | `hooks emit` | read | `--json` | 0, 1, 2, 3 | Emits the declared `hooks` surface (§10.9) as deterministic installable artifacts (POSIX sh pre-commit/pre-push scripts, CI fragment) through the `internal/hook/` generator. Read-only: never executes a hook, never writes into `.git/`, no spawn (invariant 9). Exit 0 with an empty list when none declared; byte-identical on repeat. |
+| `agent [path]` | read | `--json` | 0, 1, 2, 3 | The minimal companion guidance surface (harness-major T4, §10.10): derives install/config guidance from the current manifest — the services it would set up, the declared `hooks`/`procedures`/`budgets`, the short companion config it would use, and the next steps — and prints and exits. Non-resident (invariant 11): never starts a daemon, never spawns, never writes into `.git/`; no grant/capability/fingerprint interaction, no network. A manifest without any companion config still works (minimal guidance, exit 0); every list is an empty array (never null) and the `budgets` key is omitted when undeclared. Exit 0 ok, 1 usage, 2 config_invalid, 3 not_found; byte-identical on repeat. |
 | `baseline` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Records the declared check set under identity `(sha, tree_hash, diff_hash, dirty)` (or a content identity where no git commit resolves), at most 8 entries. Same identity replays; exit 0 whenever a record exists and every declared check in it was measured. |
 | `delta` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Attributes head against the recorded base in the fixed vocabulary (§4.3.2). No base: registers one, exits 3. A replay is not a green: exit 4. |
 | `check` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Measures the declared set now and attributes against the recorded base in one invocation. Exit 0 only when every declared check was measured now, passed, and compared against a real base. |
@@ -1126,6 +1127,39 @@ additive — the exit-code meanings 0–5 are unchanged:
   the fault text in the envelope — the CLI only feeds the generator entries
   decoded from a validated manifest, so a fault there is an internal
   condition, never a caller mistake (exit 1).
+
+### 10.10 The companion agent surface (harness-major T4)
+
+`jai_faust agent [path]` is the first bounded unit of the AGENT-MINI (Spec S4,
+odd/tasks/faust-harness-major.md T4): a minimal, ISOLATED, NON-RESIDENT
+companion surface that helps with faust install/config. It is a pure read of
+the current manifest, served by `internal/agent/` (a pure function: the same
+manifest always yields the same guidance, byte for byte):
+
+- **Non-resident** (invariant 11): it prints and exits. It never starts a
+daemon, never spawns a long-lived process, never writes into `.git/`, writes
+no pidfile and no state-dir document. The visual design (eyes/gadgets) is
+deferred to later units; this surface carries no visual identity.
+- **Derived, read-only** (invariant 9): the guidance is a function of the
+validated manifest — the declared `services` it would set up (name, readiness,
+cmd), the declared `hooks` surface (§10.9), the declared `procedures[]`
+(§10.8), the declared `budgets` group, the short companion manifest/config it
+would use (a deterministic YAML text naming the manifest and the declared
+surfaces — never written anywhere), and the next steps (`validate`, `plan`,
+plus `hooks emit` when hooks are declared and `up <name>` per service).
+- **Additive**: a manifest without any companion config still works — minimal
+guidance, exit 0. Every list in the `--json` face is an empty array (never
+null); the `budgets` key is omitted when the manifest declares none. No
+existing command's output changes, no exit-code meaning changes (only the
+existing six: 0 ok, 1 usage, 2 config_invalid, 3 not_found), and there is no
+grant, capability or fingerprint interaction and no network call.
+- **Two faces**: text prints the guidance blocks; `--json` serves one
+`faust/v1` envelope whose `data` carries `manifest`, `services[]`, `hooks[]`,
+`procedures[]`, `budgets` (omitted when undeclared), `companion` (the
+companion config, `config` included) and `steps[]`.
+
+Idempotency: a pure read — two runs against the same manifest are
+byte-identical and the repository tree never changes.
 
 ---
 
