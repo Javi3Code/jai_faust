@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [1.6.1](#161---2026-12-22) | 2026-12-22 | Treat the whole docs/ tree as local-only scaffolding; untrack docs/ai and docs/promo. |
 | [1.6.0](#160---2026-12-22) | 2026-12-22 | Add the guard observe mode, the read-only MCP guard_verdict tool, the harness invocation plan, stdio containment, Faust→Faust composition, audit show/policy, benchmarks and the standard-positioning docs. |
 | [1.5.0](#150---2026-12-22) | 2026-12-22 | Add the memory and acp execution halves, the U6 run-receipt audit events and the acp capability/grant fix. |
 | [1.4.0](#140---2026-12-22) | 2026-12-22 | Add the guard batch JSONL mode, the append-only audit log and the restrict-only agent_profile surface. |
@@ -28,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | [1.0.0](#100---2026-12-20) | 2026-12-20 | First public release of the machine-checkable contract layer. |
 
 ## [Unreleased]
+
+## [1.6.1] - 2026-12-22
+
+### Changed
+
+- **docs:** treat the whole `docs/` tree (including `docs/ai` and `docs/promo`) as local-only scaffolding; it is now gitignored and untracked. The published spec and the good promo cut live in the design repo. Code, tests, fixtures, bench, testdata, packaging and install.sh remain tracked, so the suite and release keep working (2140de9).
 
 ## [1.6.0] - 2026-12-22
 
