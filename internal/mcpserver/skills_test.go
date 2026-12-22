@@ -139,7 +139,7 @@ func TestSkillsExtensionDeclaredOnlyWhenAGrantExists(t *testing.T) {
 	repo, caps := skillsRepo(t)
 
 	// At least one granted skill: the extension is declared.
-	srv, err := NewMCPServer("test", skillsStore(t, repo, caps), repo, caps)
+	srv, err := NewMCPServer("test", skillsStore(t, repo, caps), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestSkillsExtensionDeclaredOnlyWhenAGrantExists(t *testing.T) {
 	}
 
 	// No skill granted: no extension.
-	srv, err = NewMCPServer("test", grant.NewStore("grants.yml"), repo, caps)
+	srv, err = NewMCPServer("test", grant.NewStore("grants.yml"), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer with no grants: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestSkillsExtensionDeclaredOnlyWhenAGrantExists(t *testing.T) {
 	}
 	st := grant.NewStore("grants.yml")
 	st.Add("sha256:active", repo, "mcp", "demo", map[string]any{"transport": "stdio"}, "demo", mcpFutureAt, "")
-	srv, err = NewMCPServer("test", st, repo, mcpOnly)
+	srv, err = NewMCPServer("test", st, repo, mcpOnly, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer mcp-only: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestSkillsExtensionDeclaredOnlyWhenAGrantExists(t *testing.T) {
 // Ungranted and expired skills never appear.
 func TestSkillsListReturnsGrantedOnly(t *testing.T) {
 	repo, caps := skillsRepo(t)
-	srv, err := NewMCPServer("test", skillsStore(t, repo, caps), repo, caps)
+	srv, err := NewMCPServer("test", skillsStore(t, repo, caps), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestSkillsListReturnsGrantedOnly(t *testing.T) {
 // content for a granted skill.
 func TestSkillsGetReturnsGrantedContent(t *testing.T) {
 	repo, caps := skillsRepo(t)
-	srv, err := NewMCPServer("test", skillsStore(t, repo, caps), repo, caps)
+	srv, err := NewMCPServer("test", skillsStore(t, repo, caps), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestSkillsGetReturnsGrantedContent(t *testing.T) {
 // is withheld.
 func TestSkillsGetRefusesDrift(t *testing.T) {
 	repo, caps := skillsRepo(t)
-	srv, err := NewMCPServer("test", skillsStore(t, repo, caps), repo, caps)
+	srv, err := NewMCPServer("test", skillsStore(t, repo, caps), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -298,7 +298,7 @@ func TestSkillsGetRefusesDrift(t *testing.T) {
 // but is not declared, and its content must never come back.
 func TestSkillsGetRefusesUngrantedExpiredUnknown(t *testing.T) {
 	repo, caps := skillsRepo(t)
-	srv, err := NewMCPServer("test", skillsStore(t, repo, caps), repo, caps)
+	srv, err := NewMCPServer("test", skillsStore(t, repo, caps), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -361,7 +361,7 @@ func TestSkillsGetRefusesUngrantedExpiredUnknown(t *testing.T) {
 // registered — calling them is an MCP error.
 func TestSkillsMethodsAbsentWithoutGrantedSkill(t *testing.T) {
 	repo, caps := skillsRepo(t)
-	srv, err := NewMCPServer("test", grant.NewStore("grants.yml"), repo, caps)
+	srv, err := NewMCPServer("test", grant.NewStore("grants.yml"), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestGrantedMCPToolsStillServed(t *testing.T) {
 		}
 	}
 
-	srv, err := NewMCPServer("test", st, repo, all)
+	srv, err := NewMCPServer("test", st, repo, all, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}

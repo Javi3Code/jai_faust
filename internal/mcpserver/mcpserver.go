@@ -6,7 +6,11 @@
 // For each declared MCP capability, checks grants first: any ungranted capability
 // causes exit code 5, serve nothing (fail-closed, v4 criterion 3/1). An expired
 // grant is refused as its own cause, never as a missing one (SPEC §4.4, §5.1).
-// Only granted capabilities are exposed as tools.
+// Only granted capabilities are exposed as tools. The read-only guard
+// verdict tool (N3/S5, odd/tasks/faust-open-loops.md) is the one additive
+// exception: declarative knowledge of the server, never a capability —
+// never granted, never fingerprinted — registered on every server built
+// here, including the capability-less one.
 //
 // The client side is out of scope (SPEC §6.2); serve tools return the
 // capability document as JSON text content (the harness loads).
@@ -289,9 +293,14 @@ type Server struct {
 	mcpServer *mcp.Server
 }
 
-// NewEmptyServer creates a server with no tools (no declared capabilities).
-func NewEmptyServer() (*Server, error) {
+// NewEmptyServer creates a server with no capability tools (no declared
+// capabilities). The read-only guard verdict tool is still registered
+// (N3/S5): it is declarative knowledge of the server, never a capability —
+// never granted, never fingerprinted — so every served surface exposes it.
+// manifestPath is the manifest the guard verdict tool judges against.
+func NewEmptyServer(manifestPath string) (*Server, error) {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "jai_faust", Version: "dev"}, nil)
+	registerGuardVerdictTool(srv, manifestPath)
 	return &Server{mcpServer: srv}, nil
 }
 
@@ -315,7 +324,15 @@ func (s *Server) Run(ctx context.Context) error {
 // registration stats only (S3). If any declared MCP
 // capability is not granted, returns NotGrantedError — or ExpiredError when
 // the refusal is an expiry — and registers nothing (exit 5).
-func NewMCPServer(version string, store *grant.Store, repoRoot string, caps []suite.Capability) (*Server, error) {
+//
+// The read-only guard verdict tool (N3/S5, odd/tasks/faust-open-loops.md) is
+// registered on every server this constructor builds, after the capability
+// tools: it is declarative knowledge of the server, never a capability —
+// never granted, never fingerprinted, no grant surface, no fingerprint
+// change (manifest.go:57-60 pattern). manifestPath is the manifest it judges
+// against — the same discovered manifest the server was started with; it is
+// re-read at call time and fails closed per call when unusable.
+func NewMCPServer(version string, store *grant.Store, repoRoot string, caps []suite.Capability, manifestPath string) (*Server, error) {
 	// Check all MCP capabilities are granted. Fail-closed, and expired first
 	// (S7): `up` and `suite check` collect expired grants before missing ones,
 	// so the refusal names the more specific cause instead of whatever sorts
@@ -393,6 +410,11 @@ func NewMCPServer(version string, store *grant.Store, repoRoot string, caps []su
 			}, struct{}{}, nil
 		})
 	}
+
+	// The read-only guard verdict tool (N3/S5): registered after the
+	// capability tools so their registration order is unchanged, and before
+	// the skills extension. Declarative knowledge: no grant, no fingerprint.
+	registerGuardVerdictTool(srv, manifestPath)
 
 	if len(grantedSkillCaps) > 0 {
 		if err := registerSkills(srv, store, repoRoot, allSkillCaps, grantedSkillCaps); err != nil {

@@ -115,7 +115,7 @@ func fmCap(t *testing.T, caps []suite.Capability, id string) suite.Capability {
 // and `description`; uri, size and sha256 keep their first-increment meaning.
 func TestSkillsListParsesFrontmatterNameAndDescription(t *testing.T) {
 	repo, caps := fmRepo(t)
-	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/rich-domain/SKILL.md"), repo, caps)
+	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/rich-domain/SKILL.md"), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestSkillsListFrontmatterFallbackAndOmittedDescription(t *testing.T) {
 			"skills/rich-domain/SKILL.md",
 			"skills/nameless-domain/SKILL.md",
 			"skills/plain-domain/SKILL.md"),
-		repo, caps)
+		repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestSkillsListRefusesMalformedFrontmatter(t *testing.T) {
 	repo, caps := fmRepo(t)
 	srv, err := NewMCPServer("test",
 		fmStore(t, repo, caps, "skills/rich-domain/SKILL.md", "skills/broken-domain/SKILL.md"),
-		repo, caps)
+		repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestSkillResourceRegisteredForGrantedOnly(t *testing.T) {
 	repo, caps := fmRepo(t)
 	srv, err := NewMCPServer("test",
 		fmStore(t, repo, caps, "skills/rich-domain/SKILL.md", "skills/plain-domain/SKILL.md"),
-		repo, caps)
+		repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -325,7 +325,7 @@ func TestSkillRegistrationIsStatOnly(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(doc, 0o644) })
 
-	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/rich-domain/SKILL.md"), repo, caps)
+	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/rich-domain/SKILL.md"), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer with an unreadable document must succeed (stat only): %v", err)
 	}
@@ -348,7 +348,7 @@ func TestSkillRegistrationIsStatOnly(t *testing.T) {
 // type.
 func TestSkillResourceReadReturnsContent(t *testing.T) {
 	repo, caps := fmRepo(t)
-	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/plain-domain/SKILL.md"), repo, caps)
+	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/plain-domain/SKILL.md"), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -378,7 +378,7 @@ func TestSkillResourceReadReturnsContent(t *testing.T) {
 // withheld — the same verification skills/get applies.
 func TestSkillResourceReadRefusesDrift(t *testing.T) {
 	repo, caps := fmRepo(t)
-	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/plain-domain/SKILL.md"), repo, caps)
+	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/plain-domain/SKILL.md"), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -414,7 +414,7 @@ func TestSkillResourceReadRefusesDrift(t *testing.T) {
 func TestSkillResourceReadRefusesRevokedUnknown(t *testing.T) {
 	repo, caps := fmRepo(t)
 	st := fmStore(t, repo, caps, "skills/rich-domain/SKILL.md")
-	srv, err := NewMCPServer("test", st, repo, caps)
+	srv, err := NewMCPServer("test", st, repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -469,7 +469,7 @@ func TestSkillResourceReadRefusesRevokedUnknown(t *testing.T) {
 // dropped, and the absent description never appears as an empty key.
 func TestSkillsListNameOnlyFrontmatterOmitsDescription(t *testing.T) {
 	repo, caps := fmRepo(t)
-	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/named-domain/SKILL.md"), repo, caps)
+	srv, err := NewMCPServer("test", fmStore(t, repo, caps, "skills/named-domain/SKILL.md"), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -552,7 +552,7 @@ func TestSkillsStoreSeesGrantsFileRewriteAtNextCall(t *testing.T) {
 	if err := started.Load(); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := NewMCPServer("test", started, repo, caps)
+	srv, err := NewMCPServer("test", started, repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -624,7 +624,7 @@ func TestSkillsStoreSeesGrantsFileRewriteAtNextCall(t *testing.T) {
 	if err := restarted.Load(); err != nil {
 		t.Fatal(err)
 	}
-	srv2, err := NewMCPServer("test", restarted, repo, caps)
+	srv2, err := NewMCPServer("test", restarted, repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer after restart: %v", err)
 	}

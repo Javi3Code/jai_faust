@@ -150,9 +150,9 @@ func runMcpServe(f flags, prog string, stdout, stderr io.Writer, positional []st
 	var srv *mcpserver.Server
 	var err error
 	if len(caps) == 0 {
-		srv, err = mcpserver.NewEmptyServer()
+		srv, err = mcpserver.NewEmptyServer(res.ManifestPath)
 	} else {
-		srv, err = mcpserver.NewMCPServer("dev", store, repoRoot, caps)
+		srv, err = mcpserver.NewMCPServer("dev", store, repoRoot, caps, res.ManifestPath)
 	}
 	if err != nil {
 		if ng, ok := err.(*mcpserver.NotGrantedError); ok {

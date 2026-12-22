@@ -50,7 +50,7 @@ func TestNewMCPServerDistinguishesExpiredFromMissingGrant(t *testing.T) {
 	caps := []suite.Capability{mcpCap("mcp/demo", "sha256:expired")}
 
 	st := mcpStore(map[string]string{"sha256:expired": mcpExpiredAt})
-	srv, err := NewMCPServer("test", st, ".", caps)
+	srv, err := NewMCPServer("test", st, ".", caps, "jai_faust.yml")
 	if srv != nil {
 		t.Fatal("an expired grant must not produce a server")
 	}
@@ -67,7 +67,7 @@ func TestNewMCPServerDistinguishesExpiredFromMissingGrant(t *testing.T) {
 	}
 
 	// Missing grant: unchanged refusal.
-	srv, err = NewMCPServer("test", mcpStore(nil), ".", caps)
+	srv, err = NewMCPServer("test", mcpStore(nil), ".", caps, "jai_faust.yml")
 	if srv != nil {
 		t.Fatal("a missing grant must not produce a server")
 	}
@@ -80,7 +80,7 @@ func TestNewMCPServerDistinguishesExpiredFromMissingGrant(t *testing.T) {
 
 	// Valid grant: the server is created (PRESERVE).
 	st = mcpStore(map[string]string{"sha256:active": mcpFutureAt})
-	srv, err = NewMCPServer("test", st, ".", []suite.Capability{mcpCap("mcp/demo", "sha256:active")})
+	srv, err = NewMCPServer("test", st, ".", []suite.Capability{mcpCap("mcp/demo", "sha256:active")}, "jai_faust.yml")
 	if err != nil || srv == nil {
 		t.Fatalf("a valid grant must create the server: srv=%v err=%v", srv, err)
 	}
@@ -97,7 +97,7 @@ func TestNewMCPServerExpiredOutranksMissing(t *testing.T) {
 	}
 	st := mcpStore(map[string]string{"sha256:expired": mcpExpiredAt})
 
-	srv, err := NewMCPServer("test", st, ".", caps)
+	srv, err := NewMCPServer("test", st, ".", caps, "jai_faust.yml")
 	if srv != nil {
 		t.Fatal("a mixed refusal must not produce a server")
 	}
@@ -178,7 +178,7 @@ func TestNotGrantedRefusalNamesChangedTool(t *testing.T) {
 	st.Add(oldFP, ".", "mcp", "demo", oldDoc, "demo", "", "")
 	cap := suite.Capability{ID: "mcp/demo", Type: "mcp", Name: "demo", Fingerprint: newFP, Doc: newDoc}
 
-	srv, err := NewMCPServer("test", st, ".", []suite.Capability{cap})
+	srv, err := NewMCPServer("test", st, ".", []suite.Capability{cap}, "jai_faust.yml")
 	if srv != nil {
 		t.Fatal("a changed tool identity must not produce a server")
 	}
@@ -271,7 +271,7 @@ func TestMcpToolRefusesRevokedGrantOnNextCall(t *testing.T) {
 	kept := mcpCap("mcp/kept", "sha256:kept")
 	caps := []suite.Capability{demo, kept}
 
-	srv, err := NewMCPServer("test", grantsFixture(t, path, repo, demo, kept), repo, caps)
+	srv, err := NewMCPServer("test", grantsFixture(t, path, repo, demo, kept), repo, caps, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestMcpToolRefusesGrantExpiredByAnotherProcessOnNextCall(t *testing.T) {
 	path := filepath.Join(repo, "grants.yml")
 	demo := mcpCap("mcp/demo", "sha256:demo")
 
-	srv, err := NewMCPServer("test", grantsFixture(t, path, repo, demo), repo, []suite.Capability{demo})
+	srv, err := NewMCPServer("test", grantsFixture(t, path, repo, demo), repo, []suite.Capability{demo}, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestMcpToolRefusesWhenGrantsFileDisappearsMidSession(t *testing.T) {
 	path := filepath.Join(repo, "grants.yml")
 	demo := mcpCap("mcp/demo", "sha256:demo")
 
-	srv, err := NewMCPServer("test", grantsFixture(t, path, repo, demo), repo, []suite.Capability{demo})
+	srv, err := NewMCPServer("test", grantsFixture(t, path, repo, demo), repo, []suite.Capability{demo}, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -443,7 +443,7 @@ func TestMcpToolFailsClosedWhenGrantsFileBecomesUnusable(t *testing.T) {
 			demo := mcpCap("mcp/demo", "sha256:demo")
 
 			st := grantsFixture(t, path, repo, demo)
-			srv, err := NewMCPServer("test", st, repo, []suite.Capability{demo})
+			srv, err := NewMCPServer("test", st, repo, []suite.Capability{demo}, filepath.Join(repo, "jai_faust.yml"))
 			if err != nil {
 				t.Fatalf("NewMCPServer: %v", err)
 			}
@@ -515,7 +515,7 @@ func TestMcpToolUnchangedGrantsFileKeepsBytesAndBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := NewMCPServer("test", st, repo, []suite.Capability{demo})
+	srv, err := NewMCPServer("test", st, repo, []suite.Capability{demo}, filepath.Join(repo, "jai_faust.yml"))
 	if err != nil {
 		t.Fatalf("NewMCPServer: %v", err)
 	}
@@ -536,7 +536,10 @@ func TestMcpToolUnchangedGrantsFileKeepsBytesAndBehavior(t *testing.T) {
 
 	names1 := listedToolNames(t, cs)
 	names2 := listedToolNames(t, cs)
-	if strings.Join(names1, ",") != "mcp_demo" || strings.Join(names2, ",") != "mcp_demo" {
+	// The SDK serves tools/list sorted by name: the additive guard verdict
+	// tool (N3/S5) sorts before the capability tool, and the list is stable
+	// across calls — the capability tool keeps being served, byte-identical.
+	if strings.Join(names1, ",") != "guard_verdict,mcp_demo" || strings.Join(names2, ",") != "guard_verdict,mcp_demo" {
 		t.Fatalf("tools/list moved across calls: %v then %v", names1, names2)
 	}
 
