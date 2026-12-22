@@ -59,6 +59,7 @@ expander      suite plan | apply | check | lock      (v3)
 grants        grant  mcp                             (v4)
 attribution   baseline  check  delta
 toolbox       receipt verify  diff check
+execution     memory put | get | list   acp connect  (v1.5)
 ```
 
 - **Contract** — `validate`, `schema --json` (command tree, exit- and
@@ -110,6 +111,17 @@ toolbox       receipt verify  diff check
   the working-tree diff against `deny_paths`, `deny_classes`,
   `protected_paths` and lifecycle script keys, statically, shelling out to git
   only.
+- **Execution (v1.5)** — `memory put|get|list` reads and writes records under
+  the `memory/<backend>` machine grant: v1 ships the `file` backend (one
+  record per key, atomic writes, idempotent put; `ttl_seconds` is advisory,
+  never a reaper) and the `none` no-op. `acp connect` performs one bounded
+  JSON-RPC 2.0 exchange against the declared `acp` endpoint under the
+  `acp/<endpoint-hash>` machine grant: the HTTP transport is one POST with no
+  child process; the stdio transport (on `main` after v1.5.0, not in the
+  v1.5.0 release) spawns the declared connector child — absolute command path
+  only — and reaps it before returning. Both are grant-gated: without a
+  matching grant the command exits 5 and nothing is read, written, sent or
+  spawned.
 
 ## Invariants that make it trustworthy
 
@@ -183,16 +195,18 @@ repository's own `jai_faust.yml` is a valid instance: `validate` exits 0 on it.
 ## Declarative config surfaces
 
 Beyond commands and boundaries, the manifest declares these optional surfaces.
-All are config and knowledge: jai_faust validates, renders and serves them; it
-never executes them.
+Most are config and knowledge: jai_faust validates, renders and serves them and
+never executes them. Two surfaces — `acp` and `memory` — also ship an execution
+half (v1.5) that runs only under a matching machine grant (the Execution row
+of the capability map above).
 
 - `budgets` — declared limits (`max_tokens`, `max_commands`, `max_wall_seconds`, `max_writes_bytes`); absence means unlimited, enforcement is host-side: `budgets: {max_tokens: 8000}`.
 - `procedures[]` — auto-injectable procedure documents with intelligent triggers (`match: substring|regex|glob`); `show --task` and `session --task` inject them on a match: `{id: release, triggers: [release], match: substring, when: task_match, path: docs/release.md}`.
 - `hooks` — `pre_commit`, `pre_push` and `ci` declarations as a script path or `{cmd}`; `jai_faust hooks emit` renders installable artifacts and never executes a hook: `hooks: {pre_commit: scripts/pre-commit.sh}`.
 - `agent` — `jai_faust agent` prints install/config guidance for the manifest under the companion banner, with a read-only suggested-config fragment; non-resident, prints and exits.
 - `harness` — ordered stages `{kind, gate?, stage?, when?}` composing deterministic (`guard`, `contract`, `grant`) and probabilistic (`llm`) stages; declared only, never executed: `harness: [{kind: deterministic, gate: guard}]`.
-- `acp` — Agent Client Protocol connector declaration (`enabled`, `endpoint`, `protocol`, `capabilities`); declared only, never connects: `acp: {enabled: true, endpoint: "http://localhost:1234"}`.
-- `memory` — memory protocol pointer (`backend`, `endpoint`, `scope`, `ttl_seconds`); declared only, never reads or writes memory: `memory: {backend: engram}`.
+- `acp` — Agent Client Protocol connector declaration (`enabled`, `endpoint`, `protocol`, `capabilities`, `env_policy`); the declaration is inert knowledge, but `jai_faust acp connect` (v1.5) performs one bounded JSON-RPC 2.0 exchange through the declared endpoint under the `acp/<endpoint-hash>` machine grant: `acp: {enabled: true, endpoint: "http://localhost:1234"}`. The stdio transport — absolute command path only, `env_policy` `inherit` (default) | `minimal` — is on `main` after v1.5.0 and is not in the v1.5.0 release.
+- `memory` — memory protocol pointer (`backend`, `endpoint`, `scope`, `ttl_seconds`); `jai_faust memory put|get|list` (v1.5) reads and writes records under the `memory/<backend>` machine grant — v1 ships the `file` backend (atomic writes, idempotent put) and the `none` no-op; `ttl_seconds` is advisory, never a reaper: `memory: {backend: file}`.
 
 ## Judging a command: `guard --stage pre-tool`
 

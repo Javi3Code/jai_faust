@@ -104,6 +104,46 @@ This documents the PEP half of the PDP/PEP split; it changes nothing in
 guard's evaluator or exit codes. A harness that ignores the verdict, or that
 treats a failure to reach it as permission, gets no protection.
 
+## ACP stdio connector risk model
+
+`jai_faust acp connect` performs one bounded JSON-RPC 2.0 exchange. Over the
+HTTP transport it is one POST with no child process of any kind. Over the
+stdio transport (on `main` after the v1.5.0 release) it spawns the declared
+connector child for the single exchange. The risk model of that spawn:
+
+- **Absolute-path-only command.** The stdio endpoint must declare an absolute
+  command path (`stdio:///<command>`); the bare-name authority form
+  (`stdio://<command>`) is refused fail-closed with exit 2 — no PATH
+  resolution at exec, ever. The command is spawned as argv directly: no
+  shell, no `sh -c`. The endpoint string rides verbatim in the canonical
+  capability document, so the grant fingerprint covers the command and every
+  argument (changing either needs a new grant).
+- **Environment exposure (`env_policy`).** `minimal` gives the child ONLY
+  `PATH` and `HOME` — nothing else from the parent environment; `inherit`
+  (the default) passes the parent environment through. `minimal` reduces
+  environment exposure; it is not a sandbox.
+- **Process-group kill and bounded reap.** The child runs in its own process
+  group. On every outcome — success, timeout, protocol error or spawn death —
+  the invocation kills the group (SIGKILL) and reaps the child, with a
+  bounded wait (a few seconds) so the invocation never blocks indefinitely.
+  Nothing started inside the child's own group stays resident.
+- **The `setsid()` limit.** A child that calls `setsid()` escapes the process
+  group and CAN survive the invocation: the group kill reaches only the
+  child's own group, and the bounded reap prevents the invocation from
+  hanging on an escaped descendant — it does not kill it. An escaped
+  descendant is the connector's own doing. OS-level isolation (namespace,
+  container) is the stronger guarantee; it is deferred, and no runtime
+  isolation exists today (see *What guard is NOT*).
+- **The audit log is observability, never a gate.** Every grant-gated
+  execution invocation (`launch`, `memory put|get|list`, `acp connect`)
+  appends one event to the append-only JSONL audit log in the machine state
+  dir. The write is fail-open: a failed audit write warns on stderr and never
+  changes the verdict or exit code. The log rotates (1 MiB per generation, 5
+  generations kept). It is NOT tamper-resistant: it is a plain file with no
+  signature and no hash chain — anyone who can write the state dir can
+  rewrite or delete it. It records capability ids and fingerprints, never
+  raw values, request bodies or memory contents.
+
 ## Threat model
 
 Defends against:
@@ -122,6 +162,8 @@ Does NOT defend against:
 
 - a harness that bypasses the gate entirely;
 - malicious binaries executed outside the gate;
+- a stdio connector child that escapes its process group with `setsid()` and
+  survives the invocation (see the ACP stdio connector risk model);
 - OS/kernel-level attacks;
 - side channels.
 

@@ -1673,7 +1673,12 @@ under the machine-grant trust model — the repo requests, the machine grants
   is bounded: it kills the group, then waits for the child's `Wait` with a
   short deadline (a few seconds) and proceeds regardless, so a descendant that
   escaped the process group (`setsid`) and keeps the stderr pipe open cannot
-  hang the invocation. The child's stderr
+  hang the invocation. The bound is a block-prevention guarantee, not a kill
+  guarantee: an escaped `setsid()` child CAN survive the invocation — the
+  group kill reaches only the child's own process group, and an escaped
+  descendant is the connector's own doing. OS-level isolation is the stronger
+  guarantee and is deferred (pursuing it would require a SPEC revision).
+  The child's stderr
   never rides the JSON-RPC stream: it is discarded, so the protocol stream
   is stdout only. The timeout rule: the `--timeout` context deadline bounds
   the whole exchange — a child that never answers is killed with its
