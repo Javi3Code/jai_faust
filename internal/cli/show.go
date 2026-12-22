@@ -63,6 +63,13 @@ type showData struct {
 	// declares no stages, so an undeclared manifest's envelope is
 	// byte-identical.
 	Harness []harnessStageFace `json:"harness,omitempty"`
+	// ACP is the additive harness-major T5 section: the declarative ACP
+	// connector surface ({enabled?, endpoint?, protocol?, capabilities?}) as
+	// declarative knowledge — it DECLARES how a connector would speak ACP,
+	// never connects, opens no socket and calls no LLM — omitted when the
+	// manifest declares no surface, so an undeclared manifest's envelope is
+	// byte-identical.
+	ACP *acpFace `json:"acp,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): the declared
 	// members only — an absent member rides as unlimited (the key is
 	// omitted), and the whole key is omitted when the manifest declares no
@@ -620,6 +627,11 @@ func buildShowData(res *validate.Result) showData {
 	// slice stays nil when the manifest declares no stages, so the key is
 	// omitted and an undeclared manifest's bytes do not move.
 	d.Harness = harnessFaceFrom(m)
+	// harness-major T5: the declarative ACP connector surface rides
+	// additively; the pointer stays nil when the manifest declares no
+	// surface, so the key is omitted and an undeclared manifest's bytes do
+	// not move.
+	d.ACP = acpFaceFrom(m)
 	// U7: the declarative budgets group rides additively; the pointer stays
 	// nil when the manifest declares no group, so the key is omitted and an
 	// undeclared manifest's bytes do not move.
@@ -928,6 +940,25 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 		fmt.Fprintln(w, "\nharness:")
 		for _, s := range stages {
 			fmt.Fprintf(w, "  %s\n", harnessStageTextLine(s))
+		}
+	}
+	// harness-major T5: the declarative ACP connector surface renders as
+	// declarative knowledge — one `key: value` line per declared member —
+	// after harness, the manifest's own encode order. A manifest without the
+	// surface is byte-identical.
+	if a := acpFaceFrom(m); a != nil {
+		fmt.Fprintln(w, "\nacp:")
+		if a.Enabled != nil {
+			fmt.Fprintf(w, "  enabled: %t\n", *a.Enabled)
+		}
+		if a.Endpoint != "" {
+			fmt.Fprintf(w, "  endpoint: %s\n", agentsLineSafe(a.Endpoint))
+		}
+		if a.Protocol != "" {
+			fmt.Fprintf(w, "  protocol: %s\n", agentsLineSafe(a.Protocol))
+		}
+		if len(a.Capabilities) > 0 {
+			fmt.Fprintf(w, "  capabilities: %s\n", strings.Join(a.Capabilities, ", "))
 		}
 	}
 	// U7: the declarative budgets group renders as one compact line when

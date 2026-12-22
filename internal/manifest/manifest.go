@@ -94,7 +94,17 @@ type Manifest struct {
 	// (no connector, no LLM call). No capability, no fingerprint, no grant
 	// interaction, no exit-code change, no spawn. Optional and omitempty: a
 	// manifest without it decodes and encodes exactly as before.
-	Harness      []HarnessStage `yaml:"harness,omitempty"`
+	Harness []HarnessStage `yaml:"harness,omitempty"`
+	// ACP is the additive harness-major T5 surface: the declarative ACP
+	// connector surface ({enabled?, endpoint?, protocol?, capabilities?}) —
+	// it DECLARES how a connector would speak ACP (the JSON-RPC
+	// editor↔agent standard, protocol v1), provider-agnostic. DECLARED ONLY:
+	// jai_faust never connects, never opens a socket and never calls an LLM
+	// (execution is a later unit). Config/knowledge, never an activation
+	// surface: no capability, no fingerprint, no grant interaction, no
+	// exit-code change, no spawn. Optional and omitempty: a manifest without
+	// it decodes and encodes exactly as before.
+	ACP          *ACP          `yaml:"acp,omitempty"`
 	Setup        *Setup         `yaml:"setup,omitempty"`
 	Verification *Verification  `yaml:"verification,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): optional
@@ -405,7 +415,13 @@ type rawManifest struct {
 	// Harness mirrors Manifest.Harness for the strict top-level decode
 	// (harness-major T3): the closed HarnessStage struct gives unknown-member
 	// rejection at every level for free.
-	Harness      []HarnessStage `yaml:"harness,omitempty"`
+	Harness []HarnessStage `yaml:"harness,omitempty"`
+	// ACP is kept as a raw node (harness-major T5): the section is decoded by
+	// hand (decodeACP) because yaml.v3's struct decode is lenient where the
+	// contract is strict (scalars coerce into strings, "yes" parses as a
+	// bool); decodeACP enforces the member types with the same strict
+	// unknown-field semantics as the rest of the document.
+	ACP          yaml.Node `yaml:"acp"`
 	Setup        *Setup         `yaml:"setup,omitempty"`
 	Verification *Verification  `yaml:"verification,omitempty"`
 	// Budgets mirrors Manifest.Budgets for strict decode: the closed Budgets
@@ -493,6 +509,15 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		h, iss := decodeHooks(&raw.Hooks)
 		issues = append(issues, iss...)
 		m.Hooks = h
+	}
+
+	// acp is decoded by hand (harness-major T5): strict member typing the
+	// lenient struct decode cannot express, strict unknown-field checking at
+	// every level, every problem reported as an Issue like the rest of Parse.
+	if raw.ACP.Kind != 0 {
+		a, iss := decodeACP(&raw.ACP)
+		issues = append(issues, iss...)
+		m.ACP = a
 	}
 
 	keys := make([]string, 0, len(raw.Commands))
@@ -1202,7 +1227,11 @@ type manifestOut struct {
 	// Harness is emitted after hooks (the canonical field order of SPEC
 	// §3.2), omitempty: a manifest without the surface encodes
 	// byte-identically to what it encoded before.
-	Harness      []HarnessStage `yaml:"harness,omitempty"`
+	Harness []HarnessStage `yaml:"harness,omitempty"`
+	// ACP is emitted after harness (the canonical field order of SPEC
+	// §3.2), omitempty: a manifest without the surface encodes
+	// byte-identically to what it encoded before.
+	ACP          *ACP          `yaml:"acp,omitempty"`
 	Setup        *Setup         `yaml:"setup,omitempty"`
 	Verification *Verification  `yaml:"verification,omitempty"`
 	// Budgets is emitted after verification and before registry_signature
@@ -1235,6 +1264,7 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Procedures:   m.Procedures,
 		Hooks:        m.Hooks,
 		Harness:      m.Harness,
+		ACP:          m.ACP,
 		Setup:        m.Setup,
 		Verification: m.Verification,
 		Budgets:      m.Budgets,

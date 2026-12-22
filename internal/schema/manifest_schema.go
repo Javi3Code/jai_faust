@@ -698,6 +698,41 @@ func manifestSchema() map[string]any {
 		"description": "Optional declarative harness surface (harness-major T3): an ordered list of stages composing deterministic and probabilistic stages as configuration — \"faust states, harness loads\". Each stage is {kind, gate?, stage?, when?}: a deterministic stage references an existing deterministic gate (guard, contract, grant), evaluated read-only to a verdict by the harness that loads the document; a probabilistic stage declares an LLM stage (llm) — DECLARED ONLY, never executed (no connector, no LLM call). Config/knowledge, never an activation surface: nothing executes, no capability, no fingerprint, no grant interaction, no exit-code change, no spawn behavior. Strict decode like the rest of the document: an unknown member under a stage is unknown_field (exit 2); an unknown stage kind, gate, stage or when is invalid_enum (exit 2); a missing kind-specific reference is missing_field (exit 2); the other kind's member does not belong to a stage (decode_error, exit 2). Rendered by `jai_faust show` and `jai_faust session` (the harness key carries the stages in declaration order and is omitted when the manifest declares none; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without harness behaves byte-identically everywhere.",
 	}
 
+	// acpSchema (harness-major T5 of odd/tasks/faust-harness-major.md, Spec
+	// S5): the declarative ACP connector surface — the optional top-level
+	// acp object declaring how a connector would speak ACP (Agent Client
+	// Protocol: the JSON-RPC editor↔agent standard, protocol v1, versioned
+	// JSON Schema). Provider-agnostic: {enabled?, endpoint?, protocol?,
+	// capabilities?} — every member optional. DECLARED ONLY: jai_faust never
+	// connects, never opens a socket and never calls an LLM (execution is a
+	// later unit). Config/knowledge, never an activation surface: no
+	// capability, no fingerprint, no grant interaction, no exit-code change,
+	// no spawn behavior.
+	acpSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"enabled": map[string]any{
+				"type":        "boolean",
+				"description": "Optional: whether the connector surface is enabled. A declared false rides as false (the face distinguishes declared-false from absent); an absent member is omitted. A non-boolean value is decode_error (exit 2, fail-closed at decode). DECLARED ONLY: jai_faust never activates anything from this flag.",
+			},
+			"endpoint": map[string]any{
+				"type":        "string",
+				"description": "Optional: where a connector would connect (the ACP endpoint). A non-string value is decode_error (exit 2, fail-closed at decode). DECLARED ONLY: jai_faust never opens a socket or connects here (execution is a later unit).",
+			},
+			"protocol": map[string]any{
+				"type":        "string",
+				"description": "Optional: the ACP protocol version the connector would speak; the documented default is \"1\" (manifest.ACPDefaultProtocol) when absent — the default is documented, never materialized in the declaration faces. A non-string value is decode_error (exit 2, fail-closed at decode).",
+			},
+			"capabilities": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Optional: the ACP capabilities the connector would use, as strings. A non-string entry is decode_error (exit 2, fail-closed at decode). DECLARED ONLY: a capability here is not a jai_faust capability — no fingerprint, no grant interaction.",
+			},
+		},
+		"description": "Optional declarative ACP connector surface (harness-major T5): {enabled?, endpoint?, protocol?, capabilities?} — it DECLARES how a connector would speak ACP (Agent Client Protocol: the JSON-RPC editor↔agent standard, protocol v1, versioned JSON Schema), provider-agnostic. DECLARED ONLY: jai_faust never connects, never opens a socket, never starts a connector and never calls an LLM (execution is a later unit). Config/knowledge, never an activation surface: nothing executes, no capability, no fingerprint, no grant interaction, no exit-code change, no spawn behavior. Strict decode like the rest of the document: an unknown member under acp is unknown_field (exit 2); a non-boolean enabled or a non-string endpoint/protocol (or a non-string capabilities entry) is decode_error (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the acp key carries the declared members only and is omitted when the manifest declares none; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without acp behaves byte-identically everywhere.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "jai_faust.yml",
@@ -725,6 +760,7 @@ func manifestSchema() map[string]any {
 			"procedures":   proceduresSchema,
 			"hooks":        hooksSchema,
 			"harness":      harnessSchema,
+			"acp":          acpSchema,
 			"setup":        setupSchema,
 			"verification": verificationSchema,
 			"budgets":      budgetsSchema,

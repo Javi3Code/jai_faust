@@ -119,7 +119,9 @@ silently drop a boundary.
 | `prompts` | []object | no | v5 injection surface: `{id, triggers, match, when, text}` (§10.1, §10.8). |
 | `jobs` | []object | no | v5 on-demand jobs: `{id, cmd, cwd, env, depends_on, when}` (§10.2). |
 | `procedures` | []object | no | auto-injectable procedures: `{id, triggers, match, when, path}` (§10.8). |
+| `hooks` | object | no | declarative hooks surface: `pre_commit`, `pre_push`, `ci` — each a repo-relative script path or `{cmd}` inline command (§10.9). Never executed by jai_faust; `hooks emit` renders installable artifacts. |
 | `harness` | []object | no | declarative harness composition: `{kind, gate?, stage?, when?}` — deterministic + probabilistic stages as config (§10.11). Never executed; a probabilistic stage is DECLARED ONLY. |
+| `acp` | object | no | declarative ACP connector surface: `{enabled?, endpoint?, protocol?, capabilities?}` — declares how a connector would speak ACP (Agent Client Protocol, JSON-RPC editor↔agent, protocol v1) (§10.12). DECLARED ONLY: never connects, no socket, no LLM call. |
 | `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
 | `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
 | `budgets` | object | no | Declarative budget declarations: `max_tokens`, `max_commands`, `max_wall_seconds`, `max_writes_bytes` (§3.3). Absence = unlimited; never enforced by jai_faust. |
@@ -1212,6 +1214,43 @@ re-read is fail-closed, the R1-003 rule). In text mode `show` renders a
 annotation only when declared — and `session` renders one
 `harness: <kind>:<ref>[ (when:<w>)], …` line. A manifest without `harness`
 renders byte-identically everywhere: the key is absent, not empty.
+
+### 10.12 The declarative ACP connector surface (harness-major T5)
+
+The optional top-level `acp` surface (harness-major T5, Spec S5) is the first
+bounded unit of the ACP (Agent Client Protocol) connector: a provider-agnostic
+declaration of how a connector would speak ACP — the JSON-RPC editor↔agent
+standard, protocol v1, versioned JSON Schema (L2). It DECLARES; it does not
+connect.
+
+- **Shape**: `{enabled?, endpoint?, protocol?, capabilities?}` — `enabled`
+boolean, `endpoint` string, `protocol` string (documented default `"1"`,
+`manifest.ACPDefaultProtocol`, when absent — the default is documented, never
+materialized in the declaration faces), `capabilities` list of strings. Every
+member is optional; the surface itself is optional.
+- **DECLARED ONLY**: jai_faust never connects, never opens a socket, never
+starts a connector and never calls an LLM (execution is a later unit). The
+surface is config/knowledge, never an activation surface: no capability, no
+fingerprint, no grant interaction, no exit-code change, no spawn behavior
+(invariant 9).
+- **Strict decode** like the rest of the document: an unknown member under
+`acp` is `unknown_field` (exit 2); a non-boolean `enabled`, a non-string
+`endpoint`/`protocol` or a non-string `capabilities` entry is `decode_error`
+(exit 2). The section is decoded by hand from the YAML node (like `boundaries`
+and `hooks`): yaml.v3's struct decode is lenient where the contract is strict
+(scalars coerce into strings, `"yes"` parses as a bool), so the node tags are
+the authority. No exit-code meaning changes and no error code changes meaning:
+the surface reuses the existing decode codes.
+- **Faces**: `show` and `session` carry the declared surface additively: the
+`acp` key carries the declared members only — an absent member is omitted,
+never empty, and a declared `enabled: false` rides as `false` — and is omitted
+when the manifest declares none; `session` carries it from the nearest manifest
+only, like `budgets`, `hooks` and `harness` (it does not compose across
+`--parent`; the nearest-manifest re-read is fail-closed, the R1-003 rule). In
+text mode `show` renders an `acp:` section — one `key: value` line per
+declared member — and `session` renders one
+`acp: enabled=… endpoint=… protocol=… capabilities=…` line. A manifest without
+`acp` renders byte-identically everywhere: the key is absent, not empty.
 
 ---
 
