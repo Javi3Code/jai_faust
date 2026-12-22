@@ -178,6 +178,20 @@ do instead. Beyond commands and boundaries the manifest declares
 `jobs[]` declarations. Unknown fields are errors: the schema is strict. This
 repository's own `jai_faust.yml` is a valid instance: `validate` exits 0 on it.
 
+## Declarative config surfaces
+
+Beyond commands and boundaries, the manifest declares these optional surfaces.
+All are config and knowledge: jai_faust validates, renders and serves them; it
+never executes them.
+
+- `budgets` — declared limits (`max_tokens`, `max_commands`, `max_wall_seconds`, `max_writes_bytes`); absence means unlimited, enforcement is host-side: `budgets: {max_tokens: 8000}`.
+- `procedures[]` — auto-injectable procedure documents with intelligent triggers (`match: substring|regex|glob`); `show --task` and `session --task` inject them on a match: `{id: release, triggers: [release], match: substring, when: task_match, path: docs/release.md}`.
+- `hooks` — `pre_commit`, `pre_push` and `ci` declarations as a script path or `{cmd}`; `jai_faust hooks emit` renders installable artifacts and never executes a hook: `hooks: {pre_commit: scripts/pre-commit.sh}`.
+- `agent` — `jai_faust agent` prints install/config guidance for the manifest under the companion banner, with a read-only suggested-config fragment; non-resident, prints and exits.
+- `harness` — ordered stages `{kind, gate?, stage?, when?}` composing deterministic (`guard`, `contract`, `grant`) and probabilistic (`llm`) stages; declared only, never executed: `harness: [{kind: deterministic, gate: guard}]`.
+- `acp` — Agent Client Protocol connector declaration (`enabled`, `endpoint`, `protocol`, `capabilities`); declared only, never connects: `acp: {enabled: true, endpoint: "http://localhost:1234"}`.
+- `memory` — memory protocol pointer (`backend`, `endpoint`, `scope`, `ttl_seconds`); declared only, never reads or writes memory: `memory: {backend: engram}`.
+
 ## Judging a command: `guard --stage pre-tool`
 
 One command line from stdin, judged against both boundary sides in one

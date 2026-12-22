@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-> Note on dates: every tag in this repository currently carries the same
+> Note on dates: every tag from v1.0.0 through v1.2.3 carries the same
 > release date (2026-12-20) in git history. The dates below are reported as
 > recorded, not reconstructed.
 
@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 | Release | Date | One-liner |
 | --- | --- | --- |
-| [Unreleased](#unreleased) | — | Deny force-push via `+refspec` and branch deletion via push in the guard's always-blocked tier. |
+| [Unreleased](#unreleased) | — | — |
+| [1.3.0](#130---2026-12-22) | 2026-12-22 | Add declarative budgets, triggers/procedures, hooks, agent, harness, acp and memory surfaces; fix guard force-push and branch deletion. |
 | [1.2.3](#123---2026-12-20) | 2026-12-20 | Publish the audit and spec documentation. |
 | [1.2.2](#122---2026-12-20) | 2026-12-20 | Harden doc-refs validation and artifact handling in CI. |
 | [1.2.1](#121---2026-12-20) | 2026-12-20 | Refresh official doc refs with a hash cache and publish the internal audit summary. |
@@ -25,9 +26,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-22
+
+### Added
+
+- **manifest:** add the declarative `budgets` group — `max_tokens`, `max_commands`, `max_wall_seconds`, `max_writes_bytes`; declared knowledge, never enforced by jai_faust (5e436c6, e265e68).
+- **manifest:** add intelligent trigger `match` (`substring|regex|glob`) on `prompts[]` and the auto-injectable `procedures[]` surface, carried by `show`, `session`, `plan` and the delivery blocks (a08afb4, 2d5b923).
+- **manifest:** add the declarative `hooks` surface (`pre_commit`, `pre_push`, `ci`) and the read-only `hooks emit` generator; jai_faust never executes a hook (55a2dfa, 4068686).
+- **cli:** add the read-only non-resident companion `agent` command — install/config guidance, the companion banner and a suggested-config fragment derived from the manifest (9001721, bbe5c24, 3335b21).
+- **manifest:** add the declarative `harness` stage surface — deterministic and probabilistic stages as config; declared only, never executed (e7280fa).
+- **manifest:** add the declarative `acp` connector surface — an Agent Client Protocol v1 declaration; declared only, never connects (2f42ab3).
+- **manifest:** add the declarative `memory` protocol surface — a configurable memory pointer; declared only, never reads or writes memory (7a5cb9c).
+
 ### Fixed
 
-- **guard:** deny force-push via `+refspec` and branch deletion via push — the always-blocked tier now also denies forced updates via `+refspec` (entry `git-push-force-refspec`) and push-based branch deletion via `--delete` or empty-source `:dst` refspec (entry `git-push-branch-delete`); `--force-with-lease` and plain refspec/tag pushes stay allowed.
+- **guard:** deny force-push via `+refspec` and branch deletion via push — the always-blocked tier now also denies forced updates via `+refspec` (entry `git-push-force-refspec`) and push-based branch deletion via `--delete` or empty-source `:dst` refspec (entry `git-push-branch-delete`); `--force-with-lease` and plain refspec/tag pushes stay allowed (a3a1b30).
+
+### Changed
+
+- **docs:** refresh the bench records (n=12, provision and judge-leg flows), simplify the README and correct the red-team corpus count.
 
 ## [1.2.3] - 2026-12-20
 
