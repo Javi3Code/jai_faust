@@ -464,19 +464,21 @@ func TestPlanMissingGrantsAllNotGranted(t *testing.T) {
 // ---- the acp display equals the gate's resolvability (b064543 advisory) -----
 
 // TestPlanAcpDisplayMatchesGateResolvability pins the display half of the
-// advisory from the independent verification of b064543: `acp connect`
-// refuses a non-http(s) endpoint with exit 2, so the plan must show NO acp
-// capability for such a surface, while the http happy path still shows it.
-// Both faces read their identities from suite.Resolve, so this is the
-// end-to-end pin of the rule the suite-level tests pin directly.
+// advisory from the independent verification of b064543, extended for the
+// stdio transport: `acp connect` refuses an endpoint that is neither a valid
+// http(s) URL nor a stdio endpoint with a runnable command (exit 2), so the
+// plan must show NO acp capability for such a surface, while the http and
+// the stdio happy paths still show it. Both faces read their identities from
+// suite.Resolve, so this is the end-to-end pin of the rule the suite-level
+// tests pin directly.
 func TestPlanAcpDisplayMatchesGateResolvability(t *testing.T) {
 	bin := faustBin(t)
 	grants := filepath.Join(t.TempDir(), "grants.yml") // never written
 	state := filepath.Join(t.TempDir(), "state")
 
-	// Non-http(s) endpoint: refused by the gate (exit 2 on connect), so the
-	// plan shows no acp capability at all.
-	stdioRepo := fixtureRepo(t, `version: 1
+	refused := func(t *testing.T, endpoint string) {
+		t.Helper()
+		repo := fixtureRepo(t, `version: 1
 name: demo
 short: demo
 purpose: Fixture for the acp display pin.
@@ -487,17 +489,23 @@ tooling:
     reason: "cheapest path"
 acp:
   enabled: true
-  endpoint: "stdio://x"
+  endpoint: "`+endpoint+`"
 `)
-	r := runPlanCLI(t, bin, stdioRepo, grants, state, "plan", "--json")
-	if r.exit != 0 {
-		t.Fatalf("plan exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
-	}
-	for id := range planCapabilityByID(t, oneEnvelope(t, r)) {
-		if strings.HasPrefix(id, "acp/") {
-			t.Fatalf("a non-http(s) acp endpoint must show no acp capability in the plan, got %q", id)
+		r := runPlanCLI(t, bin, repo, grants, state, "plan", "--json")
+		if r.exit != 0 {
+			t.Fatalf("plan exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+		}
+		for id := range planCapabilityByID(t, oneEnvelope(t, r)) {
+			if strings.HasPrefix(id, "acp/") {
+				t.Fatalf("acp endpoint %q is refused by the gate, so the plan must show no acp capability, got %q", endpoint, id)
+			}
 		}
 	}
+	// Refused endpoints: an unknown scheme and a stdio endpoint without a
+	// runnable command — both exit 2 on connect, so the plan shows no acp
+	// capability at all.
+	refused(t, "ws://x")
+	refused(t, "stdio://")
 
 	// http happy path: the acp/<endpoint-hash> capability is displayed, with
 	// the same id rule the gate uses.
@@ -514,7 +522,7 @@ acp:
   enabled: true
   endpoint: "http://127.0.0.1:9000/acp"
 `)
-	r = runPlanCLI(t, bin, httpRepo, grants, state, "plan", "--json")
+	r := runPlanCLI(t, bin, httpRepo, grants, state, "plan", "--json")
 	if r.exit != 0 {
 		t.Fatalf("plan exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
@@ -522,6 +530,33 @@ acp:
 	acpID := "acp/" + acpEndpointHash("http://127.0.0.1:9000/acp")
 	if byID[acpID] == nil {
 		t.Fatalf("the http acp surface must show its capability in the plan: %v", byID)
+	}
+
+	// stdio happy path: a stdio endpoint that declares a runnable command is
+	// resolvable, so the plan displays its acp/<endpoint-hash> capability with
+	// the same id rule the gate uses.
+	stdioEndpoint := "stdio://connector?arg=--stdio"
+	stdioRepo := fixtureRepo(t, `version: 1
+name: demo
+short: demo
+purpose: Fixture for the acp display pin.
+path: "."
+tooling:
+  model:
+    hint: "local"
+    reason: "cheapest path"
+acp:
+  enabled: true
+  endpoint: "`+stdioEndpoint+`"
+`)
+	r = runPlanCLI(t, bin, stdioRepo, grants, state, "plan", "--json")
+	if r.exit != 0 {
+		t.Fatalf("plan exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	byID = planCapabilityByID(t, oneEnvelope(t, r))
+	stdioID := "acp/" + acpEndpointHash(stdioEndpoint)
+	if byID[stdioID] == nil {
+		t.Fatalf("the stdio acp surface must show its capability in the plan: %v", byID)
 	}
 }
 

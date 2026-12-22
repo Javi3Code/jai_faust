@@ -192,9 +192,10 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 	// identity from here, so they can never disagree (the display-gap closure
 	// of E1). An unusable surface emits nothing: no memory surface, an empty
 	// or `none` no-op backend, a disabled acp surface, an acp surface without
-	// an endpoint, an acp surface with a non-http(s) endpoint — the display
-	// equals the gate's resolvability exactly: every state `acp connect`
-	// refuses with exit 2 emits no capability.
+	// an endpoint, an acp surface with an endpoint neither transport can serve
+	// (a non-http(s) URL, or a stdio endpoint without a runnable command) —
+	// the display equals the gate's resolvability exactly: every state
+	// `acp connect` refuses with exit 2 emits no capability.
 	if c := MemorySet(m); c != nil {
 		caps = append(caps, *c)
 	}
@@ -367,10 +368,11 @@ func ACPDocument(a *manifest.ACP) map[string]any {
 
 // ACPCapability resolves the declared acp surface as a capability (SPEC
 // §10.16), or nil when the surface is absent, disabled (enabled: false),
-// declares no endpoint, or declares a non-http(s) endpoint — the four states
-// `jai_faust acp connect` refuses with exit 2 before the grant gate, so no
-// capability exists for them and the display faces never show a surface the
-// gate would refuse.
+// declares no endpoint, or declares an endpoint the v1 transports cannot
+// serve — neither a valid http(s) URL nor a stdio endpoint with a runnable
+// command. Those are the states `jai_faust acp connect` refuses with exit 2
+// before the grant gate, so no capability exists for them and the display
+// faces never show a surface the gate would refuse.
 func ACPCapability(m *manifest.Manifest) *Capability {
 	if m == nil || m.ACP == nil {
 		return nil
@@ -378,7 +380,7 @@ func ACPCapability(m *manifest.Manifest) *Capability {
 	if m.ACP.Enabled != nil && !*m.ACP.Enabled {
 		return nil
 	}
-	if !acpEndpointHTTP(m.ACP.Endpoint) {
+	if !acpEndpointHTTP(m.ACP.Endpoint) && !acpEndpointStdio(m.ACP.Endpoint) {
 		return nil
 	}
 	doc := ACPDocument(m.ACP)
@@ -391,18 +393,77 @@ func ACPCapability(m *manifest.Manifest) *Capability {
 	}
 }
 
-// acpEndpointHTTP reports whether the declared acp endpoint is one the v1
+// acpEndpointHTTP reports whether the declared acp endpoint is one the HTTP
 // transport can serve: an http:// or https:// URL with a host (an empty
 // endpoint fails the same check). It restates the rule the gate enforces in
-// internal/cli/acp_cmd.go — the v1 transport is HTTP only — because suite
-// cannot import internal/acp (it imports suite); the two checks must never
-// diverge, so the display equals the gate's resolvability exactly.
+// internal/cli/acp_cmd.go — the v1 transports are HTTP and stdio — because
+// suite cannot import internal/acp (it imports suite); the two checks must
+// never diverge, so the display equals the gate's resolvability exactly.
 func acpEndpointHTTP(endpoint string) bool {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return false
 	}
 	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// ACPStdioTarget parses the canonical stdio endpoint form (SPEC §10.16): the
+// `stdio` scheme whose authority is the command — a bare name, e.g.
+// `stdio://sh?arg=-c` — or whose path is the command, an absolute path, e.g.
+// `stdio:///usr/bin/connector`, with the arguments carried as repeated
+// percent-encoded `arg` query members in declaration order. It is the one
+// parser the gate (internal/cli), the transport (internal/acp) and this
+// resolver share, so a stdio endpoint is resolvable iff it declares a
+// runnable command, and the same endpoint always yields the same argv.
+//
+// It reports ok=false — the refused state, fail-closed, never guessed — for
+// any endpoint that is not a `stdio://` URL, for a stdio URL that declares no
+// command (the bare `stdio://` form), and for a malformed stdio URL: both an
+// authority and a path (ambiguous), userinfo, a fragment, an unknown query
+// member (a typo in `arg` must never silently drop arguments) or an
+// undecodable query. The command is spawned as argv directly — no shell — and
+// the endpoint string rides verbatim in the capability document, so the
+// fingerprint covers the command and every argument.
+func ACPStdioTarget(endpoint string) (name string, args []string, ok bool) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "stdio" {
+		return "", nil, false
+	}
+	if u.User != nil || u.Fragment != "" {
+		return "", nil, false
+	}
+	switch {
+	case u.Host != "" && u.Path != "":
+		return "", nil, false // ambiguous: authority AND path
+	case u.Host != "":
+		name = u.Host
+	case u.Path != "":
+		name = u.Path
+	default:
+		return "", nil, false // no command declared
+	}
+	if u.RawQuery == "" {
+		return name, nil, true
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", nil, false
+	}
+	for k := range q {
+		if k != "arg" {
+			return "", nil, false // unknown query member: fail closed
+		}
+	}
+	return name, q["arg"], true
+}
+
+// acpEndpointStdio reports whether the declared acp endpoint is one the stdio
+// transport can serve: a canonical stdio:// endpoint that declares a runnable
+// command (ACPStdioTarget ok). The stdio half of the resolvability rule the
+// gate enforces in internal/cli/acp_cmd.go; the two must never diverge.
+func acpEndpointStdio(endpoint string) bool {
+	_, _, ok := ACPStdioTarget(endpoint)
+	return ok
 }
 
 func readinessDoc(r manifest.Readiness) map[string]any {

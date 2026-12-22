@@ -8,9 +8,11 @@ package suite_test
 // are the same: this test pins that the resolved identity equals the one
 // internal/memory.Capability and internal/acp.Capability build (the same
 // canonical document, the same suite.Fingerprint), and that an unusable
-// surface emits nothing: undeclared, disabled, no-op, or a non-http(s) acp
-// endpoint (the display must equal the gate's resolvability exactly — the
-// advisory closed by the stdio:// pin below).
+// surface emits nothing: undeclared, disabled, no-op, or an acp endpoint
+// that is neither a valid http(s) URL nor a stdio endpoint with a runnable
+// command (the display must equal the gate's resolvability exactly — the
+// advisory closed by the stdio pins below: a stdio endpoint with a command
+// emits the capability, a stdio endpoint without one emits nothing).
 //
 // External test package (suite_test) on purpose: internal/memory and
 // internal/acp import internal/suite, so an in-package test could not import
@@ -171,7 +173,25 @@ purpose: A demo repository.
 path: "."
 acp:
   enabled: true
-  endpoint: "stdio://x"
+  endpoint: "ws://x"
+`},
+		{"acp stdio without command", `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+acp:
+  enabled: true
+  endpoint: "stdio://"
+`},
+		{"acp stdio with authority and path", `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+acp:
+  enabled: true
+  endpoint: "stdio://sh/some/path"
 `},
 	}
 	for _, tc := range cases {
@@ -183,6 +203,47 @@ acp:
 				}
 			}
 		})
+	}
+}
+
+// TestResolveStdioACPCapability: a stdio endpoint that declares a runnable
+// command (the canonical stdio:// form: the command in the authority or the
+// path, the arguments as repeated percent-encoded `arg` query members) emits
+// the acp/<endpoint-hash> capability with exactly the identity the gate
+// builds — acp.Capability — so the display, the gate and the grant paths
+// agree on the stdio surface too (S4 lockstep).
+func TestResolveStdioACPCapability(t *testing.T) {
+	endpoint := "stdio://connector?arg=--stdio&arg=%2D%2Dverbose"
+	m := parseExecManifest(t, `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+acp:
+  enabled: true
+  endpoint: "`+endpoint+`"
+  protocol: "1"
+`)
+	caps := suite.Resolve(m, t.TempDir())
+
+	acpID := "acp/" + acpEndpointHash(endpoint)
+	a := findCap(t, caps, acpID)
+	if a == nil {
+		t.Fatalf("%s missing from the resolved capabilities: %v", acpID, capIDs(caps))
+	}
+	wantAcp := acp.Capability(m.ACP)
+	if a.Fingerprint != wantAcp.Fingerprint {
+		t.Fatalf("stdio acp fingerprint %q != the gate capability %q", a.Fingerprint, wantAcp.Fingerprint)
+	}
+	if a.Type != "acp" || a.Name != acpEndpointHash(endpoint) {
+		t.Fatalf("stdio acp identity wrong: %+v", a)
+	}
+	wantAcpDoc := map[string]any{
+		"type": "acp", "name": acpEndpointHash(endpoint),
+		"endpoint": endpoint, "protocol": "1",
+	}
+	if !docEqual(a.Doc, wantAcpDoc) {
+		t.Fatalf("stdio acp doc = %v, want %v", a.Doc, wantAcpDoc)
 	}
 }
 

@@ -115,6 +115,65 @@ func TestResolveACPFingerprintEqualsGateCapability(t *testing.T) {
 	}
 }
 
+// TestResolveStdioACPFingerprintEqualsGateCapability: the stdio half of the
+// fingerprint pin — a stdio endpoint that declares a runnable command emits
+// the acp/<endpoint-hash> capability with exactly the fingerprint and
+// document the gate identity builds (acp.Capability), through the one
+// suite.Fingerprint builder: the display faces and the grant gate can never
+// disagree about what a stdio acp surface is (S4 lockstep).
+func TestResolveStdioACPFingerprintEqualsGateCapability(t *testing.T) {
+	const stdioEndpoint = "stdio://connector?arg=--stdio"
+
+	m := parseExecManifest(t, fpManifestBody(stdioEndpoint))
+	caps := suite.Resolve(m, t.TempDir())
+
+	acpID := "acp/" + acpEndpointHash(stdioEndpoint)
+	a := findCap(t, caps, acpID)
+	if a == nil {
+		t.Fatalf("%s missing from the resolved capabilities: %v", acpID, capIDs(caps))
+	}
+	gate := acp.Capability(m.ACP)
+	if a.Fingerprint != gate.Fingerprint {
+		t.Fatalf("stdio acp fingerprint %q != the gate capability fingerprint %q",
+			a.Fingerprint, gate.Fingerprint)
+	}
+	if !docEqual(a.Doc, gate.Doc) {
+		t.Fatalf("stdio acp doc %v != the gate capability doc %v", a.Doc, gate.Doc)
+	}
+	if want := suite.Fingerprint(gate.Doc); a.Fingerprint != want {
+		t.Fatalf("stdio acp fingerprint %q != suite.Fingerprint(gate doc) %q",
+			a.Fingerprint, want)
+	}
+}
+
+// TestResolveACPFingerprintDriftsOnStdioArgs: changing the declared stdio
+// arguments changes the resolved acp fingerprint and id (the endpoint string
+// carries the arguments, and the endpoint hash is part of both), and the
+// gate identity drifts in lockstep — a stdio surface cannot be re-targeted
+// silently (fail-closed drift, the agents/<name> rule).
+func TestResolveACPFingerprintDriftsOnStdioArgs(t *testing.T) {
+	const baseEndpoint = "stdio://connector?arg=--stdio"
+	const driftedEndpoint = "stdio://connector?arg=--stdio&arg=--verbose"
+
+	mBase := parseExecManifest(t, fpManifestBody(baseEndpoint))
+	mDrift := parseExecManifest(t, fpManifestBody(driftedEndpoint))
+
+	baseCaps := suite.Resolve(mBase, t.TempDir())
+	driftCaps := suite.Resolve(mDrift, t.TempDir())
+	base := findCap(t, baseCaps, "acp/"+acpEndpointHash(baseEndpoint))
+	driftedCap := findCap(t, driftCaps, "acp/"+acpEndpointHash(driftedEndpoint))
+	if base == nil || driftedCap == nil {
+		t.Fatalf("stdio acp capability missing: base=%v drift=%v", capIDs(baseCaps), capIDs(driftCaps))
+	}
+	if base.Fingerprint == driftedCap.Fingerprint {
+		t.Fatalf("a stdio argument change must change the acp fingerprint, both are %q", base.Fingerprint)
+	}
+	if gateDrift := acp.Capability(mDrift.ACP); driftedCap.Fingerprint != gateDrift.Fingerprint {
+		t.Fatalf("drifted stdio acp fingerprint %q != the drifted gate capability %q",
+			driftedCap.Fingerprint, gateDrift.Fingerprint)
+	}
+}
+
 // TestResolveACPFingerprintDriftsOnEndpointChange: changing the declared acp
 // endpoint changes the resolved acp fingerprint and id (the endpoint hash is
 // part of both), and the gate capability of the changed manifest drifts in

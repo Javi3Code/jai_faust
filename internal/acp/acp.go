@@ -12,12 +12,15 @@
 //     the one suite.ACPDocument function suite.Resolve also uses, so the
 //     grant gate, the grant command paths and the display faces can never
 //     disagree;
-//   - the transport v1: HTTP only. A hand-rolled JSON-RPC 2.0 client over
-//     net/http (no new dependency): ONE POST with a single JSON-RPC request,
-//     ONE response read back, bounded by a context timeout. No child process
-//     of any kind — no SIGKILL waiter, no detached child, no resident
-//     process (invariant 11: v1 has no child at all). Spawning a stdio
-//     connector is an explicit open loop for a later unit (SPEC §10.16).
+//   - the transport v1: HTTP and stdio, both hand-rolled JSON-RPC 2.0
+//     clients (no new dependency), both a single bounded exchange: ONE
+//     request, ONE response, bounded by a context timeout. The HTTP
+//     transport is ONE POST over net/http with no child process of any kind.
+//     The stdio transport spawns the declared connector child, writes the
+//     request to its stdin, reads the response from its stdout and reaps the
+//     child before returning — nothing is resident after the invocation ends
+//     (invariant 11: no daemon, no resident child, no SIGKILL waiter; the
+//     invocation itself reaps the child it spawned) (SPEC §10.16).
 //
 // The single-exchange bound (S3): one invocation performs one request and
 // reads one response; there is no multi-turn session and no state carried
@@ -25,6 +28,7 @@
 package acp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -33,6 +37,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os/exec"
+	"syscall"
 
 	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/internal/suite"
@@ -100,14 +106,17 @@ func EndpointHash(endpoint string) string {
 }
 
 // Resolvable reports whether the declared acp surface is declared, not
-// disabled (enabled: false), and declares an endpoint the v1 transport can
-// serve: an http:// or https:// URL with a non-empty host (a parse error, an
-// empty endpoint, or any other scheme is not resolvable). The refused states
-// of the surface are exactly four: absent, disabled, empty endpoint,
-// non-http(s) endpoint. Both the gate in `jai_faust acp connect` — which
-// refuses each of them with exit 2 before any network call — and the grant
-// paths (--allow/--all/--add/--propose, which resolve the capability through
-// this rule and therefore find none for a refused state: `grant --allow
+// disabled (enabled: false), and declares an endpoint one of the v1
+// transports can serve: an http:// or https:// URL with a non-empty host, or
+// a canonical stdio:// endpoint that declares a runnable command (the one
+// suite.ACPStdioTarget parser the gate and the transport share). A parse
+// error, an empty endpoint, any other scheme, or a stdio endpoint without a
+// command is not resolvable. The refused states of the surface are exactly:
+// absent, disabled, empty endpoint, an endpoint neither transport can serve.
+// Both the gate in `jai_faust acp connect` — which refuses each of them with
+// exit 2 before any network call and before any spawn — and the grant paths
+// (--allow/--all/--add/--propose, which resolve the capability through this
+// rule and therefore find none for a refused state: `grant --allow
 // acp/<hash>` fails as capability-not-declared) share it, and suite.Resolve
 // emits the acp capability for exactly the complement — the resolvable
 // states — so the display, the gate and the grant paths can never disagree
@@ -120,7 +129,11 @@ func Resolvable(a *manifest.ACP) bool {
 	if err != nil {
 		return false
 	}
-	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	if (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		return true
+	}
+	_, _, ok := suite.ACPStdioTarget(a.Endpoint)
+	return ok
 }
 
 // Capability resolves the acp/<endpoint-hash> capability of the declared acp
@@ -160,12 +173,13 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Msg }
 
-// Exchange performs the single bounded exchange: ONE POST of the JSON-RPC
-// request to the endpoint, ONE response read back, bounded by ctx. It never
-// spawns anything (invariant 11: v1 has no child at all) and never retries —
-// a failure is returned as a named *Error, never silently retried. The
-// response is validated as JSON-RPC 2.0: a non-JSON body, a wrong jsonrpc
-// version, or a response carrying neither result nor error is
+// Exchange performs the single bounded exchange over the HTTP transport:
+// ONE POST of the JSON-RPC request to the endpoint, ONE response read back,
+// bounded by ctx. It never spawns anything (the stdio transport is
+// ExchangeStdio) and never retries — a failure is returned as a named
+// *Error, never silently retried. The response is validated as JSON-RPC 2.0
+// (parseRPCResponse, shared with the stdio transport): a non-JSON body, a
+// wrong jsonrpc version, or a response carrying neither result nor error is
 // ErrProtocolError; a response carrying an error object is ErrRPCError; a
 // deadline is ErrTimeout; any other transport failure is ErrUnreachable.
 func Exchange(ctx context.Context, endpoint string, request Request) (json.RawMessage, error) {
@@ -193,6 +207,15 @@ func Exchange(ctx context.Context, endpoint string, request Request) (json.RawMe
 	if len(raw) > maxResponseBytes {
 		return nil, &Error{Code: ErrProtocolError, Msg: fmt.Sprintf("the response from %s exceeds the %d-byte bound", endpoint, maxResponseBytes)}
 	}
+	return parseRPCResponse(raw, endpoint)
+}
+
+// parseRPCResponse validates one response body as a JSON-RPC 2.0 response:
+// a non-JSON body, a wrong jsonrpc version, or a response carrying neither
+// result nor error is ErrProtocolError; a response carrying an error object
+// is ErrRPCError. Shared by the HTTP and the stdio transports so both speak
+// exactly the same protocol contract.
+func parseRPCResponse(raw []byte, endpoint string) (json.RawMessage, error) {
 	var rpc struct {
 		JSONRPC string          `json:"jsonrpc"`
 		Result  json.RawMessage `json:"result"`
@@ -215,4 +238,141 @@ func Exchange(ctx context.Context, endpoint string, request Request) (json.RawMe
 		return nil, &Error{Code: ErrProtocolError, Msg: fmt.Sprintf("the response from %s carries neither result nor error", endpoint)}
 	}
 	return raw, nil
+}
+
+// ExchangeStdio performs the single bounded exchange over a stdio connector
+// (SPEC §10.16): spawn the declared child (the canonical stdio endpoint form,
+// parsed by the one suite.ACPStdioTarget function the gate and suite.Resolve
+// share — the command is spawned as argv directly, no shell), write ONE
+// newline-delimited JSON-RPC 2.0 request to its stdin, read ONE response line
+// from its stdout, and reap the child before returning — nothing is resident
+// after the invocation ends (invariant 11). The child runs in its own process
+// group, so a timeout kills the child and everything it started; the
+// invocation itself does the reaping, there is no SIGKILL waiter and no
+// detached child. The child's stderr never rides the JSON-RPC stream: it is
+// discarded, so the protocol stream is stdout only (documented choice). The
+// response is validated exactly like the HTTP transport's response
+// (parseRPCResponse): a deadline is ErrTimeout, a spawn or read failure is
+// ErrUnreachable, a non-JSON-RPC line is ErrProtocolError, an error object is
+// ErrRPCError. It never retries — a failure is returned as a named *Error.
+func ExchangeStdio(ctx context.Context, endpoint string, request Request) (json.RawMessage, error) {
+	name, args, ok := suite.ACPStdioTarget(endpoint)
+	if !ok {
+		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("the acp endpoint %s declares no runnable stdio command", endpoint)}
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return nil, &Error{Code: ErrProtocolError, Msg: fmt.Sprintf("cannot encode the request: %v", err)}
+	}
+	cmd := exec.Command(name, args...)
+	// The child's stderr is discarded: it must never corrupt the JSON-RPC
+	// stream, and the single-exchange contract has no use for it.
+	cmd.Stderr = io.Discard
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("cannot spawn the acp stdio connector %q: %v", name, err)}
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("cannot spawn the acp stdio connector %q: %v", name, err)}
+	}
+	// Its own process group, so a timeout kills the child and everything it
+	// started instead of leaking grandchildren (the baseline check precedent).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("cannot spawn the acp stdio connector %q: %v", name, err)}
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	// Write the ONE request line, then close stdin: EOF tells a well-behaved
+	// connector the exchange is over. The request is small enough for the
+	// pipe buffer, so the write cannot block against a child that never
+	// reads; a failed write (the child died) is irrelevant — the read side
+	// decides the verdict.
+	go func() {
+		stdin.Write(append(body, '\n'))
+		stdin.Close()
+	}()
+
+	raw, perr := readStdioResponse(ctx, stdout, endpoint)
+	// The exchange is decided: reap the child now so nothing is resident
+	// after the invocation (invariant 11), on every outcome — success,
+	// timeout, protocol error or spawn death.
+	reapStdioChild(cmd, done)
+	if perr != nil {
+		return nil, perr
+	}
+	return parseRPCResponse(raw, endpoint)
+}
+
+// reapStdioChild reaps the child: if it already exited, the Wait goroutine
+// has reaped it; if it is still running, its process group is killed
+// (SIGKILL — the invocation itself does the reaping, there is no resident
+// SIGKILL waiter) and waited for. The non-blocking check first avoids
+// signalling a recycled pid.
+func reapStdioChild(cmd *exec.Cmd, done <-chan error) {
+	select {
+	case <-done:
+		// Already exited and reaped.
+	default:
+		if cmd.Process != nil {
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		<-done
+	}
+}
+
+// errResponseBound is the sentinel for a response line over the read bound.
+var errResponseBound = errors.New("response bound exceeded")
+
+// readStdioResponse reads ONE response line from the child's stdout: the
+// first non-empty line, bounded at maxResponseBytes. It never blocks past
+// ctx: the read runs in a goroutine and the deadline is observed here, so a
+// child that never answers cannot hang the invocation (the caller kills the
+// child's group, which closes the pipe and releases the reader). A child
+// that exits without answering — or any other read failure — is
+// ErrUnreachable; a line over the bound is ErrProtocolError; a deadline is
+// ErrTimeout.
+func readStdioResponse(ctx context.Context, stdout io.Reader, endpoint string) ([]byte, *Error) {
+	type outcome struct {
+		line []byte
+		err  error
+	}
+	ch := make(chan outcome, 1)
+	go func() {
+		r := bufio.NewReader(io.LimitReader(stdout, maxResponseBytes+1))
+		var total int
+		for {
+			line, err := r.ReadBytes('\n')
+			total += len(line)
+			if total > maxResponseBytes {
+				ch <- outcome{nil, errResponseBound}
+				return
+			}
+			trimmed := bytes.Trim(line, " \t\r\n")
+			if len(trimmed) > 0 {
+				ch <- outcome{trimmed, nil}
+				return
+			}
+			if err != nil {
+				ch <- outcome{nil, err}
+				return
+			}
+		}
+	}()
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			if errors.Is(res.err, errResponseBound) {
+				return nil, &Error{Code: ErrProtocolError, Msg: fmt.Sprintf("the response from %s exceeds the %d-byte bound", endpoint, maxResponseBytes)}
+			}
+			return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("the acp stdio connector %s exited without answering: %v", endpoint, res.err)}
+		}
+		return res.line, nil
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, &Error{Code: ErrTimeout, Msg: fmt.Sprintf("the exchange with %s timed out", endpoint)}
+		}
+		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("cannot reach the acp endpoint %s: %v", endpoint, ctx.Err())}
+	}
 }

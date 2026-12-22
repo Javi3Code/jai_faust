@@ -7,14 +7,18 @@ package main
 // The rules pinned here:
 //   - the declared `acp` surface is read from the validated manifest; no
 //     surface → exit 2 (config: not declared); `enabled: false` → exit 2
-//     (config: disabled); no endpoint → exit 2; a non-http(s) endpoint →
-//     exit 2 (the v1 transport is HTTP only);
+//     (config: disabled); no endpoint → exit 2; an endpoint neither
+//     transport can serve — a non-http(s) URL, or a stdio endpoint without a
+//     runnable command — → exit 2;
 //   - grant gate: the capability `acp/<endpoint-hash>` is checked through the
-//     existing grant machinery BEFORE any network call; no matching grant →
-//     exit 5 and the test server never received a call;
-//   - transport v1: one POST with a single JSON-RPC 2.0 request, one response
-//     read back, bounded by a context timeout — no child process, no detached
-//     process, no resident process (invariant 11: v1 has no child at all);
+//     existing grant machinery BEFORE any network call and any spawn; no
+//     matching grant → exit 5 and the test server never received a call and
+//     the connector child was never started;
+//   - transport v1: HTTP and stdio, both a single bounded exchange — one
+//     request, one response, bounded by a context timeout. The HTTP transport
+//     is one POST with no child process; the stdio transport spawns the
+//     connector child for the exchange and reaps it before returning — no
+//     detached process, no resident process (invariant 11);
 //   - the default request (no --request) is a minimal ACP v1 initialize
 //     announcing protocolVersion 1; --request <file> supplies the
 //     method/params/id payload and is forwarded verbatim;
@@ -27,7 +31,9 @@ package main
 //   - exit codes only 0/1/2/3/4/5; non-interactive; no spawn.
 //
 // Hermetic: every test gets its own HOME, config dir and state dir. The only
-// network is the httptest server the test itself runs on loopback.
+// network is the httptest server the test itself runs on loopback; the stdio
+// tests spawn a tiny test connector script (sh) as the child and pin that it
+// is reaped when the invocation ends.
 
 import (
 	"crypto/sha256"
@@ -37,6 +43,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -215,7 +222,7 @@ func TestAcpNoEndpointExit2(t *testing.T) {
 	}
 }
 
-// ---- non-http(s) endpoint: exit 2 (the v1 transport is HTTP only) -------------
+// ---- non-http(s), non-stdio endpoint: exit 2 --------------------------------
 
 func TestAcpNonHTTPSchemeExit2(t *testing.T) {
 	bin := faustBin(t)
@@ -236,14 +243,16 @@ func TestAcpNonHTTPSchemeExit2(t *testing.T) {
 	}
 }
 
-// ---- stdio:// endpoint (the b064543 advisory example): exit 2, gate unchanged --
+// ---- stdio endpoint without a runnable command: exit 2 -----------------------
 //
-// PRESERVE pin: the display fix (suite.Resolve emits no acp capability for a
-// non-http(s) endpoint) must not touch the gate — `acp connect` still refuses
-// stdio://x with exit 2 before the grant gate, exactly as before.
-func TestAcpStdioEndpointExit2(t *testing.T) {
+// The stdio transport (SPEC §10.16) accepts a stdio:// endpoint that declares
+// a runnable command; one that declares none (the bare `stdio://` form) is a
+// config error, refused with exit 2 before the grant gate and before any
+// spawn of any kind. A stdio endpoint WITH a command is resolvable and is
+// covered by the stdio golden tests below.
+func TestAcpStdioWithoutCommandExit2(t *testing.T) {
 	bin := faustBin(t)
-	repo := fixtureRepo(t, acpManifest(t, "acp:\n  enabled: true\n  endpoint: \"stdio://x\"\n"))
+	repo := fixtureRepo(t, acpManifest(t, "acp:\n  enabled: true\n  endpoint: \"stdio://\"\n"))
 	env := runtimeEnv(t)
 
 	r := runIn(t, bin, repo, env, "acp", "connect", "--json")
@@ -255,41 +264,45 @@ func TestAcpStdioEndpointExit2(t *testing.T) {
 		t.Fatalf("error.code wrong: %v", errObj)
 	}
 	msg, _ := errObj["message"].(string)
-	if !strings.Contains(msg, "http(s)") {
-		t.Fatalf("message must name the HTTP-only transport: %q", msg)
+	if !strings.Contains(msg, "no runnable command") {
+		t.Fatalf("message must name the missing stdio command: %q", msg)
 	}
 }
 
-// ---- grant paths: a non-http(s) endpoint has no capability to grant ----------
+// ---- grant paths: a refused endpoint has no capability to grant ---------------
 //
 // The grant paths (--allow/--all/--add/--propose) resolve the acp capability
-// through acp.Resolvable, so a stdio://x manifest — the fourth refused state,
-// a capability that can never connect — has no acp capability at all:
-// `grant --allow acp/<hash>` fails as capability-not-declared (exit 3,
-// not_found), the same shape every unknown capability gets. The http happy
-// path still grants and connects (TestAcpHappyPathDefaultRequest).
-func TestAcpGrantNonHTTPEndpointNotDeclaredExit3(t *testing.T) {
+// through acp.Resolvable, so a refused endpoint — an unknown scheme or a
+// stdio endpoint without a runnable command, states `acp connect` refuses
+// with exit 2 — has no acp capability at all: `grant --allow acp/<hash>`
+// fails as capability-not-declared (exit 3, not_found), the same shape every
+// unknown capability gets. The http and stdio happy paths still grant and
+// connect (TestAcpHappyPathDefaultRequest and the stdio golden tests).
+func TestAcpGrantRefusedEndpointNotDeclaredExit3(t *testing.T) {
 	bin := faustBin(t)
-	endpoint := "stdio://x"
-	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
-	env := runtimeEnv(t)
+	for _, endpoint := range []string{"ws://x", "stdio://"} {
+		t.Run(endpoint, func(t *testing.T) {
+			repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+			env := runtimeEnv(t)
 
-	r := runIn(t, bin, repo, env, "grant", "--allow", "acp/"+acpEndpointHash(endpoint), "--json")
-	if r.exit != 3 {
-		t.Fatalf("grant --allow on a non-http(s) endpoint exit = %d, want 3 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
-	}
-	errObj := acpErrorFrom(t, r)
-	if errObj["code"] != "not_found" {
-		t.Fatalf("error.code wrong: %v", errObj)
-	}
-	msg, _ := errObj["message"].(string)
-	if !strings.Contains(msg, "is not declared in jai_faust.yml") {
-		t.Fatalf("message must name the not-declared capability: %q", msg)
-	}
-	var envDoc map[string]any
-	json.Unmarshal([]byte(r.stdout), &envDoc)
-	if meta, _ := envDoc["meta"].(map[string]any); meta["exit_code"].(float64) != 3 {
-		t.Fatalf("meta.exit_code must mirror 3: %v", envDoc["meta"])
+			r := runIn(t, bin, repo, env, "grant", "--allow", "acp/"+acpEndpointHash(endpoint), "--json")
+			if r.exit != 3 {
+				t.Fatalf("grant --allow on a refused endpoint exit = %d, want 3 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+			}
+			errObj := acpErrorFrom(t, r)
+			if errObj["code"] != "not_found" {
+				t.Fatalf("error.code wrong: %v", errObj)
+			}
+			msg, _ := errObj["message"].(string)
+			if !strings.Contains(msg, "is not declared in jai_faust.yml") {
+				t.Fatalf("message must name the not-declared capability: %q", msg)
+			}
+			var envDoc map[string]any
+			json.Unmarshal([]byte(r.stdout), &envDoc)
+			if meta, _ := envDoc["meta"].(map[string]any); meta["exit_code"].(float64) != 3 {
+				t.Fatalf("meta.exit_code must mirror 3: %v", envDoc["meta"])
+			}
+		})
 	}
 }
 
@@ -738,6 +751,355 @@ func TestAcpExecutionCapabilitiesDisplayed(t *testing.T) {
 		if strings.HasPrefix(id, "memory/") || strings.HasPrefix(id, "acp/") {
 			t.Fatalf("an undeclared execution surface must not display a capability: %v", plainIDs)
 		}
+	}
+}
+
+// ---- the stdio transport (SPEC §10.16): golden tests -------------------------
+//
+// The stdio half of `acp connect`: a declared stdio:// endpoint spawns the
+// connector child for ONE bounded JSON-RPC 2.0 exchange over the child's
+// stdio — one request line written to the child's stdin, one response line
+// read from its stdout — under the same acp/<endpoint-hash> machine grant as
+// the HTTP transport. The child is reaped when the invocation ends: nothing
+// is resident after exit (invariant 11). The grant gate runs before any
+// spawn: no matching grant → exit 5 and the child is NEVER started.
+
+// stdioConnectorFixture writes a test connector script into dir. The script
+// records its own pid (the spawn marker and the residency pin), reads one
+// request line from stdin, logs it, then per mode:
+//
+//   - "answer": prints the response line (from the response argument);
+//   - "sleep":  sleeps past any bounded timeout (the timeout case);
+//   - "silent": exits without answering (the dead-connector case).
+//
+// The script also writes noise to stderr before answering, pinning that the
+// child's stderr never corrupts the JSON-RPC stream (the transport discards
+// it). It returns the script path; the pid and request-log files are
+// child.pid and request.log beside it.
+func stdioConnectorFixture(t *testing.T, dir, mode, response string) string {
+	t.Helper()
+	pidFile := filepath.Join(dir, "child.pid")
+	logFile := filepath.Join(dir, "request.log")
+	respFile := filepath.Join(dir, "response.txt")
+	if mode == "answer" {
+		if err := os.WriteFile(respFile, []byte(response+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var tail string
+	switch mode {
+	case "answer":
+		tail = fmt.Sprintf("cat %s\n", respFile)
+	case "sleep":
+		tail = "sleep 30\n"
+	case "silent":
+	default:
+		t.Fatalf("unknown connector mode %q", mode)
+	}
+	body := fmt.Sprintf(`#!/bin/sh
+echo $$ > %s
+echo "connector stderr noise" >&2
+read -r req || true
+printf '%%s\n' "$req" > %s
+%s`, pidFile, logFile, tail)
+	script := filepath.Join(dir, "connector.sh")
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// stdioChildPid reads the pid the connector script recorded, waiting briefly
+// for the child to have started.
+func stdioChildPid(t *testing.T, dir string) int {
+	t.Helper()
+	var pid int
+	waitFor(t, func() bool {
+		data, err := os.ReadFile(filepath.Join(dir, "child.pid"))
+		if err != nil {
+			return false
+		}
+		_, err = fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid)
+		return err == nil && pid > 0
+	}, "the connector child never started (no child.pid)")
+	return pid
+}
+
+// TestAcpStdioHappyPathDefaultRequest: the stdio exchange end to end — the
+// default initialize request is written to the child's stdin as ONE
+// newline-delimited JSON-RPC 2.0 line, the child's response line is wrapped
+// into the faust/v1 envelope, and the child is reaped: nothing is resident
+// after the invocation ends (invariant 11).
+func TestAcpStdioHappyPathDefaultRequest(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	script := stdioConnectorFixture(t, dir, "answer",
+		`{"jsonrpc":"2.0","id":1,"result":{"ok":true,"connector":"stdio"}}`)
+	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n  protocol: \"1\"\n", endpoint)))
+	env := runtimeEnv(t)
+	acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+	if r.exit != 0 {
+		t.Fatalf("acp connect (stdio) exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	var envDoc map[string]any
+	if err := json.Unmarshal([]byte(r.stdout), &envDoc); err != nil {
+		t.Fatalf("stdout not JSON: %v (stdout: %q)", err, r.stdout)
+	}
+	if envDoc["ok"] != true || envDoc["schema"] != "faust/v1" || envDoc["command"] != "acp connect" {
+		t.Fatalf("envelope shape wrong: %v", envDoc)
+	}
+	data, _ := envDoc["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data missing: %v", envDoc)
+	}
+	if data["endpoint"] != endpoint {
+		t.Fatalf("data.endpoint = %v, want %q", data["endpoint"], endpoint)
+	}
+	if data["method"] != "initialize" || data["action"] != "exchanged" || data["protocol"] != "1" {
+		t.Fatalf("data wrong: %v", data)
+	}
+	req, _ := data["request"].(map[string]any)
+	if req == nil || req["jsonrpc"] != "2.0" || req["method"] != "initialize" {
+		t.Fatalf("data.request wrong: %v", data["request"])
+	}
+	resp, _ := data["response"].(map[string]any)
+	result, _ := resp["result"].(map[string]any)
+	if result == nil || result["ok"] != true || result["connector"] != "stdio" {
+		t.Fatalf("data.response.result wrong: %v", resp)
+	}
+
+	// The request was forwarded: ONE line, the exact default request, written
+	// to the child's stdin.
+	logData, err := os.ReadFile(filepath.Join(dir, "request.log"))
+	if err != nil {
+		t.Fatalf("the connector never received the request: %v", err)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(logData, &sent); err != nil {
+		t.Fatalf("the forwarded request line is not JSON: %q", logData)
+	}
+	if sent["jsonrpc"] != "2.0" || sent["method"] != "initialize" || sent["id"].(float64) != 1 {
+		t.Fatalf("forwarded request wrong: %v", sent)
+	}
+	params, _ := sent["params"].(map[string]any)
+	if params == nil || params["protocolVersion"].(float64) != 1 {
+		t.Fatalf("the default request must announce protocolVersion 1: %v", sent)
+	}
+
+	// Nothing resident: the child is reaped when the invocation ended.
+	waitFor(t, func() bool { return !pidAlive(stdioChildPid(t, dir)) },
+		"the stdio connector child is still resident after the invocation ended")
+}
+
+// TestAcpStdioRequestFileForwarded: --request <file> is forwarded to the
+// stdio child exactly as to the HTTP endpoint.
+func TestAcpStdioRequestFileForwarded(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	script := stdioConnectorFixture(t, dir, "answer",
+		`{"jsonrpc":"2.0","id":7,"result":{"answered":true}}`)
+	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+	env := runtimeEnv(t)
+	acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+	reqFile := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(reqFile, []byte(`{"method":"prompt","params":{"text":"hi"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--request", reqFile, "--json")
+	if r.exit != 0 {
+		t.Fatalf("acp connect --request (stdio) exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	data := envelopeData(t, r)
+	if data["method"] != "prompt" {
+		t.Fatalf("data.method = %v, want prompt", data["method"])
+	}
+	logData, err := os.ReadFile(filepath.Join(dir, "request.log"))
+	if err != nil {
+		t.Fatalf("the connector never received the request: %v", err)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(logData, &sent); err != nil {
+		t.Fatalf("the forwarded request line is not JSON: %q", logData)
+	}
+	if sent["method"] != "prompt" {
+		t.Fatalf("forwarded method wrong: %v", sent)
+	}
+	params, _ := sent["params"].(map[string]any)
+	if params == nil || params["text"] != "hi" {
+		t.Fatalf("forwarded params wrong: %v", sent)
+	}
+}
+
+// TestAcpStdioNoGrantNoSpawn: the trust pin — no matching grant → exit 5 and
+// the child is NEVER started (no pidfile, no request log): the grant gate
+// runs before any spawn of any kind (invariant 7).
+func TestAcpStdioNoGrantNoSpawn(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	script := stdioConnectorFixture(t, dir, "answer",
+		`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
+	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+	env := runtimeEnv(t)
+	// No grant: the acp/<endpoint-hash> capability is not granted.
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+	if r.exit != 5 {
+		t.Fatalf("acp connect (stdio, no grant) exit = %d, want 5 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if errObj := acpErrorFrom(t, r); errObj["code"] != "capability_not_granted" {
+		t.Fatalf("error.code wrong: %v", errObj)
+	}
+	// NO spawn of any kind: the child never started.
+	if _, err := os.Stat(filepath.Join(dir, "child.pid")); !os.IsNotExist(err) {
+		t.Fatalf("an ungranted run started the stdio connector child (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "request.log")); !os.IsNotExist(err) {
+		t.Fatalf("an ungranted run sent a request to the stdio connector (%v)", err)
+	}
+}
+
+// TestAcpStdioTimeoutExit4NothingResident: the exchange is bounded by the
+// --timeout context deadline: a child that never answers is killed and
+// reaped, the invocation exits 4 acp_timeout, and nothing is resident after
+// exit (invariant 11: no SIGKILL waiter, no resident child).
+func TestAcpStdioTimeoutExit4NothingResident(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	// The path form of the stdio endpoint: the absolute script path is the
+	// command, no arguments.
+	script := stdioConnectorFixture(t, dir, "sleep", "")
+	endpoint := "stdio://" + script
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+	env := runtimeEnv(t)
+	acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--timeout", "1", "--json")
+	if r.exit != 4 {
+		t.Fatalf("timed-out stdio exchange exit = %d, want 4 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if errObj := acpErrorFrom(t, r); errObj["code"] != "acp_timeout" {
+		t.Fatalf("error.code = %v, want acp_timeout", errObj["code"])
+	}
+	// The child started (it was granted and spawned) and is gone after the
+	// invocation: killed and reaped, nothing resident.
+	pid := stdioChildPid(t, dir)
+	waitFor(t, func() bool { return !pidAlive(pid) },
+		"the timed-out stdio connector child is still resident")
+}
+
+// TestAcpStdioProtocolErrorExit4: a child whose stdout line is not a
+// JSON-RPC 2.0 response → exit 4 acp_protocol_error; a well-formed JSON-RPC
+// error object → exit 4 acp_rpc_error.
+func TestAcpStdioProtocolErrorExit4(t *testing.T) {
+	bin := faustBin(t)
+	cases := []struct {
+		name     string
+		response string
+		code     string
+	}{
+		{"non-JSON line", "this is not json", "acp_protocol_error"},
+		{"JSON but not JSON-RPC", `{"hello":"world"}`, "acp_protocol_error"},
+		{"JSON-RPC without result or error", `{"jsonrpc":"2.0","id":1}`, "acp_protocol_error"},
+		{"JSON-RPC error response", `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`, "acp_rpc_error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := stdioConnectorFixture(t, dir, "answer", tc.response)
+			endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+
+			repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+			env := runtimeEnv(t)
+			acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+			r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+			if r.exit != 4 {
+				t.Fatalf("%s: exit = %d, want 4 (stdout: %q stderr: %q)", tc.name, r.exit, r.stdout, r.stderr)
+			}
+			if errObj := acpErrorFrom(t, r); errObj["code"] != tc.code {
+				t.Fatalf("%s: error.code = %v, want %s", tc.name, errObj["code"], tc.code)
+			}
+		})
+	}
+}
+
+// TestAcpStdioSpawnFailureExit4: a stdio endpoint whose command cannot be
+// spawned is a transport failure: exit 4 acp_unreachable.
+func TestAcpStdioSpawnFailureExit4(t *testing.T) {
+	bin := faustBin(t)
+	endpoint := "stdio://jai-faust-no-such-connector-binary"
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+	env := runtimeEnv(t)
+	acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+	if r.exit != 4 {
+		t.Fatalf("unspawnable stdio endpoint exit = %d, want 4 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if errObj := acpErrorFrom(t, r); errObj["code"] != "acp_unreachable" {
+		t.Fatalf("error.code = %v, want acp_unreachable", errObj["code"])
+	}
+}
+
+// TestAcpStdioSilentChildExit4: a child that exits without answering is a
+// transport failure: exit 4 acp_unreachable.
+func TestAcpStdioSilentChildExit4(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	script := stdioConnectorFixture(t, dir, "silent", "")
+	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+	env := runtimeEnv(t)
+	acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+	if r.exit != 4 {
+		t.Fatalf("silent stdio child exit = %d, want 4 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if errObj := acpErrorFrom(t, r); errObj["code"] != "acp_unreachable" {
+		t.Fatalf("error.code = %v, want acp_unreachable", errObj["code"])
+	}
+}
+
+// TestAcpStdioDryRunNoSpawn: --dry-run needs no grant and spawns nothing —
+// the stdio child is never started under it.
+func TestAcpStdioDryRunNoSpawn(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	script := stdioConnectorFixture(t, dir, "answer",
+		`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
+	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+	env := runtimeEnv(t)
+	// No grant: --dry-run needs no grant (the launch/up/memory precedent).
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--dry-run", "--json")
+	if r.exit != 0 {
+		t.Fatalf("dry-run (stdio) exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	data := envelopeData(t, r)
+	if data["action"] != "would_connect" || data["dry_run"] != true {
+		t.Fatalf("dry-run data wrong: %v", data)
+	}
+	if data["method"] != "initialize" || data["endpoint"] != endpoint {
+		t.Fatalf("dry-run must report the exchange it would perform: %v", data)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "child.pid")); !os.IsNotExist(err) {
+		t.Fatalf("dry-run started the stdio connector child (%v)", err)
 	}
 }
 

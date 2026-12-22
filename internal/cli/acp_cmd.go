@@ -9,19 +9,25 @@ package cli
 //   - the declared `acp` surface ({enabled?, endpoint?, protocol?,
 //     capabilities?}) is read from the validated manifest. No surface → exit 2
 //     (config: not declared). `enabled: false` → exit 2 (config: disabled).
-//     No endpoint → exit 2. A non-http(s) endpoint → exit 2: the v1 transport
-//     is HTTP only.
+//     No endpoint → exit 2. An endpoint neither transport can serve — a
+//     non-http(s) URL, or a stdio endpoint without a runnable command — →
+//     exit 2.
 //   - grant gate: the capability `acp/<endpoint-hash>` is checked through the
 //     existing grant machinery (the launch/memory precedent: the same
-//     fingerprint function and the same store) BEFORE any network call. No
-//     matching grant → exit 5 and NO request sent. --dry-run needs no grant
-//     (the launch/up/memory precedent).
-//   - transport v1: HTTP only. A hand-rolled JSON-RPC 2.0 client over
-//     net/http (no new dependency): ONE POST with a single JSON-RPC request,
-//     ONE response read back, bounded by a context timeout (--timeout <s>,
-//     default 10). No child process of any kind — no SIGKILL waiter, no
-//     detached child, no resident process (invariant 11: v1 has no child at
-//     all); stdio connector spawning is an explicit open loop (SPEC §10.16).
+//     fingerprint function and the same store) BEFORE any network call and
+//     before any spawn. No matching grant → exit 5 and NO request sent and NO
+//     child started. --dry-run needs no grant (the launch/up/memory
+//     precedent).
+//   - transport v1: HTTP and stdio, both hand-rolled JSON-RPC 2.0 clients (no
+//     new dependency), both a single bounded exchange bounded by a context
+//     timeout (--timeout <s>, default 10). The HTTP transport is ONE POST
+//     with a single JSON-RPC request, ONE response read back, no child
+//     process of any kind. The stdio transport (canonical stdio:// endpoint
+//     form, SPEC §10.16) spawns the declared connector child as argv, writes
+//     the request to its stdin, reads the response from its stdout and reaps
+//     the child before returning — nothing is resident after the invocation
+//     ends (invariant 11: no daemon, no resident child, no SIGKILL waiter;
+//     the invocation itself reaps the child it spawned).
 //   - request body: --request <file> supplies the JSON-RPC payload
 //     ({method, params?, id?}); without it the documented default — a minimal
 //     ACP v1 initialize announcing protocolVersion 1 — is sent.
@@ -32,10 +38,11 @@ package cli
 //     acp_rpc_error).
 //
 // Exit codes (SPEC §4.4): 0 ok, 1 usage, 2 config_invalid (no surface,
-// disabled, no endpoint, non-http endpoint, invalid manifest, unusable grants
-// file, malformed --request document), 3 not_found (missing manifest, missing
-// --request file), 4 external_failure (the named acp transport failures),
-// 5 capability_not_granted / grant_expired. No new codes.
+// disabled, no endpoint, an endpoint neither transport can serve, invalid
+// manifest, unusable grants file, malformed --request document), 3 not_found
+// (missing manifest, missing --request file), 4 external_failure (the named
+// acp transport failures), 5 capability_not_granted / grant_expired. No new
+// codes.
 
 import (
 	"context"
@@ -118,8 +125,10 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 	}
 	m := res.Manifest
 	// Surface resolution: the refused states — no surface, disabled, no
-	// endpoint, non-http(s) endpoint — are config errors, served before the
-	// grant gate and before any network call of any kind.
+	// endpoint, an endpoint neither transport can serve (a non-http(s) URL,
+	// or a stdio endpoint without a runnable command) — are config errors,
+	// served before the grant gate and before any network call or spawn of
+	// any kind.
 	if m.ACP == nil {
 		return acpConfigInvalid(f, cmd,
 			"no acp surface declared: the manifest declares no acp connector surface; add an `acp` section to declare one (SPEC §10.12)", stdout)
@@ -132,9 +141,22 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 		return acpConfigInvalid(f, cmd,
 			"acp surface declares no endpoint: the v1 transport is HTTP and needs an endpoint; declare acp.endpoint (SPEC §10.12)", stdout)
 	}
-	if u, err := url.Parse(m.ACP.Endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	// The endpoint must be one the v1 transports can serve: an http(s) URL,
+	// or a canonical stdio:// endpoint that declares a runnable command (the
+	// one suite.ACPStdioTarget parser the gate, the transport and
+	// suite.Resolve share). Anything else — including a stdio endpoint
+	// without a command — is a config error, refused before the grant gate
+	// and before any network call or spawn of any kind.
+	stdioEndpoint := false
+	if u, err := url.Parse(m.ACP.Endpoint); err == nil && u.Scheme == "stdio" {
+		if _, _, ok := suite.ACPStdioTarget(m.ACP.Endpoint); !ok {
+			return acpConfigInvalid(f, cmd,
+				fmt.Sprintf("acp endpoint %q is a stdio endpoint that declares no runnable command: a stdio endpoint carries its command in the endpoint itself (stdio://<command>?arg=<a>&arg=<b>) (SPEC §10.16)", m.ACP.Endpoint), stdout)
+		}
+		stdioEndpoint = true
+	} else if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return acpConfigInvalid(f, cmd,
-			fmt.Sprintf("acp endpoint %q is not an http(s) URL: the v1 transport is HTTP only (SPEC §10.16)", m.ACP.Endpoint), stdout)
+			fmt.Sprintf("acp endpoint %q is not an http(s) URL or a stdio endpoint with a runnable command: the v1 transports are HTTP and stdio (SPEC §10.16)", m.ACP.Endpoint), stdout)
 	}
 	// Request payload: --request <file> or the documented default.
 	req, code := loadAcpRequest(f, cmd, f.AcpRequest, stdout)
@@ -171,11 +193,18 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 		appendExecutionAudit(f, stderr, cmd, c, code, gs)
 		return code
 	}
-	// The single bounded exchange (S3): one POST, one response, bounded by a
-	// context timeout. No child process of any kind (invariant 11).
+	// The single bounded exchange (S3): one request, one response, bounded by
+	// a context timeout. The stdio transport spawns the connector child for
+	// the exchange and reaps it before returning — nothing is resident after
+	// the invocation ends (invariant 11).
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	respRaw, err := acp.Exchange(ctx, m.ACP.Endpoint, req)
+	var respRaw json.RawMessage
+	if stdioEndpoint {
+		respRaw, err = acp.ExchangeStdio(ctx, m.ACP.Endpoint, req)
+	} else {
+		respRaw, err = acp.Exchange(ctx, m.ACP.Endpoint, req)
+	}
 	if err != nil {
 		var acpErr *acp.Error
 		if errors.As(err, &acpErr) {
@@ -249,10 +278,11 @@ func loadAcpRequest(f flags, cmdName, path string, stdout io.Writer) (acp.Reques
 
 // resolveAcpCapability resolves the acp/<endpoint-hash> capability for the
 // manifest's declared acp surface, or nil when the surface is absent,
-// disabled, declares no endpoint, or declares a non-http(s) endpoint — the
-// four refused states, checked by the one acp.Resolvable rule. `acp connect`
-// refuses each of them with exit 2 before the gate (the v1 transport is
-// HTTP only); the grant paths (--allow/--all/--add/--propose) resolve the
+// disabled, declares no endpoint, or declares an endpoint neither transport
+// can serve (a non-http(s) URL, or a stdio endpoint without a runnable
+// command) — the refused states, checked by the one acp.Resolvable rule.
+// `acp connect` refuses each of them with exit 2 before the gate; the grant
+// paths (--allow/--all/--add/--propose) resolve the
 // capability through the same rule, so a refused state has no capability to
 // grant — `grant --allow acp/<hash>` fails as capability-not-declared (exit
 // 3) — and suite.Resolve emits no acp capability for it either, so the
