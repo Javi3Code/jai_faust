@@ -1,6 +1,6 @@
 # jai_faust
 
-**the pact between a repo and your agent**
+**a declarative, dependency-minimal standard and control plane for defining, configuring, governing and composing AI agents, exposing public interfaces so any runtime or harness can consume it — not a harness and not an adapter ecosystem**
 
 A repository, when cloned, is untrusted input: it may *declare* that it needs
 an MCP server, a skill, a service, a boundary — and it may never cause any of

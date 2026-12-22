@@ -1929,3 +1929,86 @@ be compared against the tree the agent was handed). A flow that moves the
 published numbers of another flow is not a new flow: add a fixture pair rather
 than editing a measured one. When the instrument changes, re-score what you
 already collected.
+
+---
+
+## 13. Architecture principles
+
+The six principles below are irrenunciable: they are the positioning of the
+standard, not preferences, and a change to any of them is a SPEC revision,
+never an implementation detail.
+
+1. **Runtime agnostic** — Faust belongs to no harness.
+2. **Provider agnostic** — no model provider is mandatory.
+3. **Dependency minimalism** — the core is self-contained and light (zero
+   architectural dependency on external products; carefully chosen technical
+   libraries are allowed; §6.2 records the exact dependency count and the rule
+   for adding one).
+4. **Protocol first** — integrations happen through public interfaces, not
+   mandatory adapters maintained by Faust.
+5. **Declarative composition** — any Faust agent/config can join another Faust
+   composition via explicit verifiable references.
+6. **No integration treadmill** — Faust assumes no obligation to track every
+   external product.
+
+### 13.1 The three layers
+
+The architecture has three layers, and each one has exactly one job:
+
+- **SPEC** — the standard: this document, the manifest schema (§3), the
+  exit-code and error-code registries (§4.4, §4.5) and the public interfaces.
+  The standard is what consumers program against.
+- **CORE** — the reference implementation: the `jai_faust` binary that
+  implements the standard. One implementation, not the definition of the
+  standard.
+- **INTERFACES** — the public protocols: the CLI, the `faust/v1` JSON
+  envelope (§4.2), the MCP server, the ACP connector surface (§10.12, §10.16)
+  and the served schema (`jai_faust schema --json`). The interfaces are the
+  integration surface.
+
+The direction of integration is fixed: **consumers integrate with Faust, not
+the reverse.** Faust serves public interfaces and never bends them into a
+consumer's private format, never maintains a mandatory adapter for a specific
+harness or provider, and never tracks an external product's release cadence.
+A consumer that wants to use Faust meets Faust at a public interface; Faust
+never reaches into a consumer.
+
+---
+
+## 14. Capability semantics
+
+A capability is not a single boolean: it passes through six states, and each
+state is a distinct claim. The rule that governs every surface in this SPEC:
+**faust must never claim a state it does not provide.** A surface that renders
+a capability states exactly which state it serves; a consumer that acts on a
+capability knows which states faust guarantees and which states it owns.
+
+The six states, in the order a capability passes through them:
+
+| State | Meaning |
+|---|---|
+| `declared` | present in a manifest. |
+| `resolved` | composition+inheritance resolved to an effective config. |
+| `authorized` | a grant permits it. |
+| `exposed` | surfaced on a public interface: CLI, JSON, MCP, ACP, schema. |
+| `applied` | actually enforced or executed by a consumer. |
+| `verified` | observed evidence: audit, receipt. |
+
+### 14.1 What faust provides today
+
+- **declared / resolved / authorized / exposed** — faust provides all four
+  for everything it serves: the manifest declares, the resolver composes and
+  inherits, the grant store authorizes, and the public interfaces expose.
+- **applied** — faust provides `applied` ONLY for the guard when faust is the
+  PDP (the verdict it serves, exit 5 on deny) and for the audit append. Every
+  other `applied` claim belongs to a consumer: the harness enforces the
+  verdict, the host enforces the limits.
+- **budgets and other declared limits** — `budgets` (§3.3) and the other
+  declared limits are declared+exposed but NOT applied by faust: a consumer
+  applies them. The manifest contract already states this ("faust states,
+  harness loads").
+
+This distinction is a property of the standard, not a gap: faust is the PDP
+and the reference implementation of the standard, not the enforcement point
+(§8.1). A capability faust does not apply is not a capability faust fails to
+deliver — applying it is the consumer's state by construction.
