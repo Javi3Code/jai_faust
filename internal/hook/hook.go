@@ -306,7 +306,7 @@ func declaredLine(form, value string) string {
 
 // shSingleQuote escapes s for a POSIX single-quoted shell string: every
 // character stays literal, the single quotes themselves are closed, escaped
-// and reopened ('\'').
+// and reopened (the close, backslash-escape, reopen idiom).
 func shSingleQuote(s string) string {
 	return strings.ReplaceAll(s, "'", `'\''`)
 }
