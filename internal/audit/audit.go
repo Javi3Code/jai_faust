@@ -31,10 +31,22 @@
 //     the caller (internal/cli) warns on stderr and keeps the verdict. The
 //     audit log is observability, never a gate — a failed audit write never
 //     changes a guard verdict or its exit code (invariant 2: no new exit
-//     codes).
+//     codes). The configurable audit.policy member (audit priority 3) can
+//     flip this per manifest: fail_closed aborts the operation on a failed
+//     audit write and exits 4 (external_failure).
+//   - Hash chain (audit priority 3, additive): every event carries, as a
+//     TAIL field (prev_sha256, omitempty), the sha256 of the previous
+//     event's serialized form — the exact JSON line bytes as written, without
+//     the trailing newline — so an external reader can detect tampering
+//     (VerifyChain). The chain is strictly additive: events without the
+//     field (logs written before the chain existed) remain valid, the first
+//     event of a fresh log carries no prev, and the chain continues across
+//     rotations (the prev is taken from the last line of the live file
+//     BEFORE the rotation).
 package audit
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -66,15 +78,23 @@ const (
 // strings), always arrays, never null. ErrorCode is "" on allow,
 // guard_violations on a boundary deny, guard_unreadable_input on a
 // fail-closed refusal.
+//
+// PrevSHA256 is the additive hash-chain tail field (audit priority 3): the
+// sha256 of the serialized form of the previous event (the exact JSON line
+// bytes as written, without the trailing newline), or "" — omitted on the
+// wire — for the chain head (no predecessor) and for events written before
+// the chain existed. It is the LAST field on the wire: the wire order of
+// every pre-existing field is unchanged.
 type Event struct {
-	Timestamp string   `json:"ts"`
-	Stage     string   `json:"stage"`
-	Decision  string   `json:"decision"`
-	CmdSHA256 string   `json:"cmd_sha256"`
-	Rules     []string `json:"rules"`
-	Reasons   []string `json:"reasons"`
-	ErrorCode string   `json:"error_code"`
-	ExitCode  int      `json:"exit_code"`
+	Timestamp  string   `json:"ts"`
+	Stage      string   `json:"stage"`
+	Decision   string   `json:"decision"`
+	CmdSHA256  string   `json:"cmd_sha256"`
+	Rules      []string `json:"rules"`
+	Reasons    []string `json:"reasons"`
+	ErrorCode  string   `json:"error_code"`
+	ExitCode   int      `json:"exit_code"`
+	PrevSHA256 string   `json:"prev_sha256,omitempty"`
 }
 
 // Fingerprint returns the hex sha256 of the exact command line bytes. It is
@@ -103,6 +123,12 @@ func Fingerprint(cmdline string) string {
 // (resolveAgentCapability failure) resolves no capability document, so that
 // event omits the field instead of writing an empty string; every other
 // event carries its fingerprint.
+//
+// PrevSHA256 is the additive hash-chain tail field (audit priority 3), the
+// same as on Event: the sha256 of the serialized form of the previous event
+// in the SAME stream (the two kinds share the file and the chain), or "" —
+// omitted on the wire — for the chain head. It is the LAST field on the
+// wire.
 type ExecutionEvent struct {
 	Kind        string `json:"kind"`
 	Timestamp   string `json:"ts"`
@@ -111,6 +137,7 @@ type ExecutionEvent struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	Verdict     string `json:"verdict"`
 	GrantState  string `json:"grant_state,omitempty"`
+	PrevSHA256  string `json:"prev_sha256,omitempty"`
 }
 
 // Appender appends events to the audit log in a machine state dir. The zero
@@ -130,9 +157,20 @@ func New(dir string) *Appender {
 
 // Append writes one event as one JSON line, rotating first when the live
 // file is at or over the size threshold. It returns the write error (never
-// panics): the caller treats it as observability failure — warn on stderr,
-// keep the verdict.
+// panics): the caller treats it as observability failure under fail_open —
+// warn on stderr, keep the verdict — and under fail_closed as an aborted
+// operation (exit 4, external_failure). The chain link (prev_sha256) is
+// taken from the last line of the live file BEFORE the rotation, so the
+// chain continues across generations.
 func (a *Appender) Append(ev Event) error {
+	if err := os.MkdirAll(a.Dir, 0o755); err != nil {
+		return err
+	}
+	prev, err := a.prevDigest()
+	if err != nil {
+		return err
+	}
+	ev.PrevSHA256 = prev
 	return a.appendLine(ev)
 }
 
@@ -140,8 +178,18 @@ func (a *Appender) Append(ev Event) error {
 // SAME file with the SAME rotation as the pre-tool events: the two kinds are
 // distinguished by the kind field (execution events carry it; pre-tool
 // events carry stage). Fail-open semantics are identical: the caller warns
-// on stderr and keeps the verdict.
+// on stderr and keeps the verdict (fail_open) or aborts with exit 4
+// (fail_closed). The chain is shared across the two kinds: the execution
+// event links to the last event of the same stream, whatever its kind.
 func (a *Appender) AppendExecution(ev ExecutionEvent) error {
+	if err := os.MkdirAll(a.Dir, 0o755); err != nil {
+		return err
+	}
+	prev, err := a.prevDigest()
+	if err != nil {
+		return err
+	}
+	ev.PrevSHA256 = prev
 	return a.appendLine(ev)
 }
 
@@ -185,6 +233,83 @@ func AppendExecution(dir string, ev ExecutionEvent) error {
 
 func (a *Appender) path(name string) string {
 	return filepath.Join(a.Dir, name)
+}
+
+// ---- the additive hash chain (audit priority 3) -------------------------------
+
+// ChainDigest returns the hex sha256 of one event's serialized form: the
+// exact JSON line bytes as written, without the trailing newline. External
+// readers recompute it per line to verify the chain (VerifyChain); the
+// writer stores it as the prev_sha256 tail field of the NEXT event.
+func ChainDigest(line []byte) string {
+	sum := sha256.Sum256(line)
+	return hex.EncodeToString(sum[:])
+}
+
+// VerifyChain checks the hash chain of an audit log: every event carrying a
+// prev_sha256 must match the digest of the event line immediately before it
+// (the serialized form: the exact JSON line bytes without the trailing
+// newline). Events without the field — logs written before the chain
+// existed — carry no constraint; the chain starts at the first event that
+// carries the field. The first line of the run is the chain head: a prev it
+// carries points outside the run (an earlier generation that may have been
+// rotated away) and cannot be checked here — verify the full sequence
+// (audit-<Keep> … audit-1, then the live file) to check every link. It
+// returns nil when the chain holds, or an error naming the first broken
+// link (1-based event number): a tampered, removed or reordered event.
+func VerifyChain(lines []string) error {
+	for i, line := range lines {
+		if i == 0 {
+			continue // the chain head: nothing before it in the run
+		}
+		var doc struct {
+			PrevSHA256 string `json:"prev_sha256"`
+		}
+		if err := json.Unmarshal([]byte(line), &doc); err != nil {
+			return fmt.Errorf("audit chain: event %d is not valid JSON: %w", i+1, err)
+		}
+		if doc.PrevSHA256 == "" {
+			continue // an event without the field (pre-chain log): no constraint
+		}
+		if want := ChainDigest([]byte(lines[i-1])); doc.PrevSHA256 != want {
+			return fmt.Errorf("audit chain broken at event %d: prev_sha256 %s does not match the digest of the previous event (%s) — the log was tampered with, truncated or reordered", i+1, doc.PrevSHA256, want)
+		}
+	}
+	return nil
+}
+
+// prevDigest returns the chain link of the event about to be appended: the
+// sha256 of the serialized form of the last event in the live file, or ""
+// when the live file is absent or empty (a fresh log: the chain head carries
+// no prev). It is read BEFORE the rotation, so the chain continues across
+// generations: the first event of a new generation links to the last event
+// of the previous one.
+func (a *Appender) prevDigest() (string, error) {
+	data, err := os.ReadFile(a.path(FileName))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	line := lastLine(data)
+	if line == nil {
+		return "", nil
+	}
+	return ChainDigest(line), nil
+}
+
+// lastLine returns the last non-empty line of data without its trailing
+// newline, or nil when the data is empty or newline-only.
+func lastLine(data []byte) []byte {
+	trimmed := bytes.TrimRight(data, "\n")
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if idx := bytes.LastIndexByte(trimmed, '\n'); idx >= 0 {
+		return trimmed[idx+1:]
+	}
+	return trimmed
 }
 
 // rotateIfNeeded rotates the live file when it is at or over the size

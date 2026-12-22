@@ -818,6 +818,27 @@ func manifestSchema() map[string]any {
 		"description": "Optional restrict-only agent profile surface (U4): {deny_paths?, deny_commands?, deny_classes?, why?} — declarative restrictions an agent working in this repository must respect ON TOP of the manifest's own boundaries. The profile has NO allow members: it can only ADD restrictions, never remove, widen or lift one. A profile NEVER grants (invariants 6-7): no capability, no fingerprint, no lockfile entry, no grant interaction, no spawn, no activation — declarative knowledge the harness loads and composes; jai_faust renders it and nothing more, never changes a guard verdict and never exits differently because of one. Strict decode like the rest of the document: an unknown member under agent_profile is unknown_field (exit 2); a non-mapping agent_profile, a non-list deny_paths/deny_commands/deny_classes, a non-string list entry or a non-string why is decode_error (exit 2); an unknown deny_classes id is unknown_class (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the agent_profile key carries the declared members only and is omitted when the manifest declares none or declares an empty surface; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without agent_profile behaves byte-identically everywhere.",
 	}
 
+	// auditSchema (audit priority 3): the additive audit policy member. Closed
+	// object {policy} with the enum derived from the code table
+	// (manifest.AuditPolicyOrder) so the served schema cannot drift from the
+	// strict decoder. fail_open is the default (byte-identical to absent);
+	// fail_closed aborts the operation on a failed audit write with exit 4
+	// (external_failure).
+	auditSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"policy": map[string]any{
+				"type": "string",
+				// The enum is derived from the code table (internal/manifest)
+				// so the served schema cannot drift from the decoder.
+				"enum":        manifest.AuditPolicyOrder,
+				"description": "Optional audit policy: fail_open (the DEFAULT, byte-identical to absent) — an audit-write failure warns on stderr and never changes a verdict or its exit code (the audit log is observability, never a gate); fail_closed — an audit-write failure aborts the operation and exits 4 (external_failure): the six-code contract already assigns 4 to a failed invoked operation, and the audit write is failed I/O on the machine state dir. An outside value is invalid_enum (exit 2, fail-closed at decode). Every audit event additionally carries the prev_sha256 hash-chain tail field (SPEC §8.7): the sha256 of the previous event's serialized form, so an external reader can detect tampering.",
+			},
+		},
+		"description": "Optional audit policy section (audit priority 3): {policy} — fail_open (the default) or fail_closed. The audit log itself (SPEC §8.7) is an append-only JSONL stream in the machine state dir with the prev_sha256 hash chain; this member decides whether a failed audit write is warn-only (fail_open) or aborts the operation with exit 4 (fail_closed). A manifest without the section behaves byte-identically everywhere.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "jai_faust.yml",
@@ -851,6 +872,7 @@ func manifestSchema() map[string]any {
 			"verification":  verificationSchema,
 			"budgets":       budgetsSchema,
 			"agent_profile": agentProfileSchema,
+			"audit":         auditSchema,
 			"registry_signature": map[string]any{
 				"type":        "string",
 				"pattern":     "^sha256:[0-9a-f]{64}$",

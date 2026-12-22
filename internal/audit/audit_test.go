@@ -84,6 +84,10 @@ func TestAppendWritesOneEventPerCallWithStableFieldOrder(t *testing.T) {
 	}
 
 	wantOrder := []string{"ts", "stage", "decision", "cmd_sha256", "rules", "reasons", "error_code", "exit_code"}
+	// The additive hash-chain tail field (prev_sha256) appends at the END
+	// only: the chain head (line 0) carries the pre-chain order unchanged,
+	// every later event carries prev_sha256 as its last key.
+	wantOrderChained := append(append([]string{}, wantOrder...), "prev_sha256")
 	for i, line := range lines {
 		var doc map[string]any
 		if err := json.Unmarshal([]byte(line), &doc); err != nil {
@@ -107,8 +111,12 @@ func TestAppendWritesOneEventPerCallWithStableFieldOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if strings.Join(keys, ",") != strings.Join(wantOrder, ",") {
-			t.Errorf("line %d field order = %v, want %v", i, keys, wantOrder)
+		want := wantOrder
+		if i > 0 {
+			want = wantOrderChained
+		}
+		if strings.Join(keys, ",") != strings.Join(want, ",") {
+			t.Errorf("line %d field order = %v, want %v", i, keys, want)
 		}
 	}
 
@@ -339,7 +347,10 @@ func TestAppendExecutionOmitsEmptyFingerprint(t *testing.T) {
 func TestExecutionAndPreToolEventsShareOneFileAndRotation(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)
-	a.MaxBytes = 500 // each event line is ~200 bytes
+	// Event lines are 201 bytes (the chain head) to 305 bytes (a chained
+	// execution event): 700 bytes forces exactly one rotation after the
+	// third event.
+	a.MaxBytes = 700
 	a.Keep = 2
 
 	// Pre-tool and execution events interleave in the SAME file and count
@@ -352,8 +363,9 @@ func TestExecutionAndPreToolEventsShareOneFileAndRotation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The 4th append sees the live file over the threshold and rotates first:
-	// the rotated generation holds the first 3 events, the live file the 4th.
+	// The 4th append sees the live file over the threshold (785 bytes >= 700)
+	// and rotates first: the rotated generation holds the first 3 events, the
+	// live file the 4th; the 5th append lands in the live file.
 	if err := a.AppendExecution(testExecutionEvent()); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +384,8 @@ func TestExecutionAndPreToolEventsShareOneFileAndRotation(t *testing.T) {
 		t.Errorf("live file holds %d events after rotation, want 2", n)
 	}
 	// Both kinds are present in the rotated generation, distinguished by the
-	// kind field (execution events carry it; pre-tool events carry stage).
+	// kind field (execution events carry it; pre-tool events carry stage):
+	// the two kinds share the file and the rotation.
 	if !strings.Contains(string(rotated), `"kind":"execution"`) {
 		t.Error("rotated generation must carry execution events: " + string(rotated))
 	}

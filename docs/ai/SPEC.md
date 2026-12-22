@@ -920,6 +920,7 @@ and not a new `faust-receipt.json`.
 | `reasons` | array of the jai_faust-generated reason texts; empty array on allow, never null |
 | `error_code` | `""` on allow, `guard_violations` on a boundary deny, `guard_unreadable_input` on a fail-closed refusal |
 | `exit_code` | the exit code the verdict serves: 0 or 5 |
+| `prev_sha256` | the additive hash-chain tail field (§10.17): the sha256 of the previous event's serialized form; omitted on the chain head (no predecessor) and on events written before the chain existed |
 
 **Secrets policy.** Guard command lines can carry secrets (tokens, keys, URLs
 with credentials), so the command text is **never** logged. `cmd_sha256` is
@@ -941,7 +942,18 @@ rotate again.
 write failure (an unwritable state dir, a full disk) emits one warning on
 stderr and changes nothing: the verdict, its exit code and stdout are
 untouched, and no new exit code is introduced (invariant 2). The log file is
-user-inspectable directly; there is no `audit show` command.
+user-inspectable directly; there is no `audit show` command. The
+configurable `audit.policy` member (§10.17) can flip this per manifest:
+`fail_closed` aborts the operation on a failed audit write and exits 4
+(`external_failure`) — no new exit code, no new envelope code.
+
+**Hash chain (additive).** Every event — both kinds, the same stream —
+carries, as a TAIL field (`prev_sha256`, `omitempty`), the sha256 of the
+previous event's serialized form (the exact JSON line bytes as written,
+without the trailing newline), so an external reader can detect tampering: a
+tampered, removed or reordered event breaks the link. Events without the
+field remain valid; the chain head carries no prev; the chain continues
+across rotations (§10.17).
 
 **Execution events (U6, human decision 2026-12-22, "Extender el audit
 log").** The grant-gated execution commands — `launch`,
@@ -973,6 +985,7 @@ events.
 | `fingerprint` | the sha256 fingerprint of the canonical capability document — the same `suite.Fingerprint` the grant gate uses; omitted when no capability document resolved (the launch fail-safe path), never an empty string |
 | `verdict` | `not_granted` or `grant_expired` on an exit-5 refusal; otherwise the exit code the command served, as a decimal string |
 | `grant_state` | `granted`, `expired` or `none` when the grant gate ran; omitted when it did not (a grants-mode refusal, where no state was decided) |
+| `prev_sha256` | the additive hash-chain tail field (§10.17): the sha256 of the previous event's serialized form in the SAME stream (the two kinds share the file and the chain); omitted on the chain head and on events written before the chain existed |
 
 **Secrets policy (the U3 rule, extended).** Execution events NEVER store raw
 values, raw request bodies or memory contents — fingerprint and ids only.
@@ -1743,6 +1756,42 @@ under the machine-grant trust model — the repo requests, the machine grants
   exit-5 refusals included. The request/response bodies are never logged
   (fingerprint and ids only); an audit-write failure warns on stderr and
   never changes the verdict or exit code; `--dry-run` writes no event.
+
+### 10.17 The configurable audit policy and the hash chain (audit priority 3)
+
+Two additive surfaces on the audit log (§8.7), both backward-compatible: a
+manifest without either behaves byte-identically everywhere.
+
+**`audit.policy`** — the optional top-level member `audit: {policy}` with the
+two documented values (`manifest.AuditPolicyOrder`; an outside value is
+`invalid_enum`, exit 2, fail-closed at decode; an unknown member under
+`audit` is `unknown_field`, exit 2):
+
+- `fail_open` — the DEFAULT, byte-identical to an absent section: an
+  audit-write failure warns on stderr and never changes a verdict or its
+  exit code (the current behavior, §8.7).
+- `fail_closed` — an audit-write failure aborts the operation and exits **4**
+  (`external_failure`): the six-code contract (§4.4) already assigns 4 to a
+  failed invoked operation, and the audit write is failed I/O on the machine
+  state dir. No new exit code, no new envelope code (invariant 2). On the
+  pre-tool verdict paths the audit event is written BEFORE the verdict is
+  served, so the abort leaves no verdict on stdout; on the execution
+  surfaces (`launch`, `memory put|get|list`, `acp connect`) the verdict
+  envelope is served first (the event records the real verdict, U6) and the
+  exit code becomes 4.
+
+**The hash chain** — every audit event (both kinds, the same stream) carries,
+as a TAIL field (`prev_sha256`, `omitempty`), the sha256 of the previous
+event's serialized form — the exact JSON line bytes as written, without the
+trailing newline. An external reader recomputes the digest per line and
+detects a tampered, removed or reordered event (`audit.VerifyChain` /
+`audit.ChainDigest`). The chain is strictly additive: events without the
+field (logs written before the chain existed) remain valid; the first event
+of a fresh log carries no prev; the chain continues across rotations (the
+prev is taken from the last line of the live file BEFORE the rotation, so the
+first event of a new generation links to the last event of the previous one).
+The wire order of every pre-existing field is unchanged — the tail field
+appends at the end only.
 
 ---
 

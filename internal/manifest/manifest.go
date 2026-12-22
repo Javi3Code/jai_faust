@@ -133,6 +133,13 @@ type Manifest struct {
 	// ADDITIONAL restrictions. Optional and omitempty: a manifest without it
 	// decodes and encodes exactly as before.
 	AgentProfile *AgentProfile `yaml:"agent_profile,omitempty"`
+	// Audit is the additive audit policy member (audit priority 3): the
+	// optional top-level audit section {policy} — fail_open (the default,
+	// byte-identical to absent: the audit log is observability, never a gate)
+	// or fail_closed (an audit-write failure aborts the operation and exits
+	// 4, external_failure). Optional and omitempty: a manifest without the
+	// section decodes and encodes exactly as before.
+	Audit *Audit `yaml:"audit,omitempty"`
 	// RegistrySignature is the optional T43/S11 integrity attestation: a
 	// top-level string "sha256:<64 lowercase hex>" over the canonical form of
 	// the manifest (RegistrySignatureDigest). Optional and additive: absent
@@ -461,6 +468,10 @@ type rawManifest struct {
 	// enforces the member types with the same strict unknown-field semantics
 	// as the rest of the document.
 	AgentProfile yaml.Node `yaml:"agent_profile"`
+	// Audit mirrors Manifest.Audit for the strict top-level decode: the
+	// closed Audit struct gives unknown-member rejection (unknown_field) at
+	// every level for free.
+	Audit *Audit `yaml:"audit,omitempty"`
 	// RegistrySignature mirrors Manifest.RegistrySignature for strict decode.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
@@ -522,6 +533,7 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		Setup:             raw.Setup,
 		Verification:      raw.Verification,
 		Budgets:           raw.Budgets,
+		Audit:             raw.Audit,
 		RegistrySignature: raw.RegistrySignature,
 		Commands:          map[string]*Command{},
 	}
@@ -715,6 +727,11 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		issues = append(issues, validateHarness(m.Harness)...)
 	}
 	issues = append(issues, checkProvisioningVars(m)...)
+	// audit priority 3: the audit policy member fails closed at decode time
+	// like the rest of the document — a policy outside AuditPolicyOrder is
+	// invalid_enum, reported as an Issue so every manifest reader exits 2 on
+	// it. An absent section is the default (fail_open) and reports nothing.
+	issues = append(issues, validateAudit(m.Audit)...)
 
 	// ── registry_signature verification (T43/S11) ────────────────────────
 	// Optional field, fail-closed when present: verify against the raw
@@ -1300,7 +1317,11 @@ type manifestOut struct {
 	// (the canonical field order of SPEC §3.2), omitempty: a manifest without
 	// the surface encodes byte-identically to what it encoded before.
 	AgentProfile *AgentProfile `yaml:"agent_profile,omitempty"`
-	// RegistrySignature is emitted last (after budgets) so the canonical
+	// Audit is emitted after agent_profile and before registry_signature
+	// (the canonical field order of SPEC §3.2), omitempty: a manifest without
+	// the section encodes byte-identically to what it encoded before.
+	Audit *Audit `yaml:"audit,omitempty"`
+	// RegistrySignature is emitted last (after audit) so the canonical
 	// field order of SPEC §3.2 stays stable and the field is additive.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
@@ -1332,6 +1353,7 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Verification: m.Verification,
 		Budgets:      m.Budgets,
 		AgentProfile: m.AgentProfile,
+		Audit:        m.Audit,
 
 		RegistrySignature: m.RegistrySignature,
 	}, nil

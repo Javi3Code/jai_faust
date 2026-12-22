@@ -136,7 +136,9 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 		// the fingerprint (omitempty). Dry-run performs no write of any kind,
 		// so it stays silent.
 		if !f.DryRun {
-			appendExecutionAudit(f, stderr, "launch", suite.Capability{ID: "agents/" + name}, code, gateStateNone)
+			if err := appendExecutionAudit(f, stderr, "launch", suite.Capability{ID: "agents/" + name}, code, gateStateNone, auditPolicyOf(m)); err != nil {
+				return auditAbortExit
+			}
 		}
 		return code
 	}
@@ -148,8 +150,11 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 		code, gs := checkAgentGrant(f, cap, stdout)
 		if code != 0 {
 			// The exit-5 refusal is a decision too: one execution audit event
-			// with the real verdict (U6, SPEC §8.7).
-			appendExecutionAudit(f, stderr, "launch", cap, code, gs)
+			// with the real verdict (U6, SPEC §8.7). Under fail_closed a
+			// failed audit write aborts with exit 4.
+			if err := appendExecutionAudit(f, stderr, "launch", cap, code, gs, auditPolicyOf(m)); err != nil {
+				return auditAbortExit
+			}
 			return code
 		}
 	}
@@ -167,7 +172,9 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	if perr != nil {
 		code := runtimeExternal(f, "launch", fmt.Sprintf("agent %s: %v", name, perr), false, stdout)
 		if !f.DryRun {
-			appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted)
+			if err := appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted, auditPolicyOf(m)); err != nil {
+				return auditAbortExit
+			}
 		}
 		return code
 	}
@@ -193,7 +200,9 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 			PID: pf.PID, Fingerprint: cap.Fingerprint, Provisioning: provPath,
 			Changed: false, Document: &doc,
 		}, nil, stdout)
-		appendExecutionAudit(f, stderr, "launch", cap, 0, gateStateGranted)
+		if err := appendExecutionAudit(f, stderr, "launch", cap, 0, gateStateGranted, auditPolicyOf(m)); err != nil {
+			return auditAbortExit
+		}
 		return 0
 	}
 
@@ -219,13 +228,17 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	docBytes, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		code := runtimeExternal(f, "launch", fmt.Sprintf("agent %s: cannot encode provisioning document: %v", name, err), false, stdout)
-		appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted)
+		if err := appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted, auditPolicyOf(m)); err != nil {
+			return auditAbortExit
+		}
 		return code
 	}
 	docBytes = append(docBytes, '\n')
 	if err := service.WriteAgentProvisioning(opts.StateDir, key, docBytes); err != nil {
 		code := runtimeExternal(f, "launch", fmt.Sprintf("agent %s: cannot write provisioning document: %v", name, err), false, stdout)
-		appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted)
+		if err := appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted, auditPolicyOf(m)); err != nil {
+			return auditAbortExit
+		}
 		return code
 	}
 
@@ -236,7 +249,9 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 		service.AgentRemovePidFile(opts.StateDir, key)
 		service.RemoveAgentProvisioning(opts.StateDir, key)
 		code := runtimeExternal(f, "launch", fmt.Sprintf("agent %s: %v", name, serr), false, stdout)
-		appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted)
+		if err := appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted, auditPolicyOf(m)); err != nil {
+			return auditAbortExit
+		}
 		return code
 	}
 
@@ -247,8 +262,11 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	}, warnings, stdout)
 	// One execution audit event per invocation, appended AFTER the verdict is
 	// decided so the recorded verdict is the real one (U6, SPEC §8.7). The
-	// agent cmd and env are never logged — fingerprint and ids only.
-	appendExecutionAudit(f, stderr, "launch", cap, 0, gateStateGranted)
+	// agent cmd and env are never logged — fingerprint and ids only. Under
+	// fail_closed a failed audit write aborts with exit 4.
+	if err := appendExecutionAudit(f, stderr, "launch", cap, 0, gateStateGranted, auditPolicyOf(m)); err != nil {
+		return auditAbortExit
+	}
 	return 0
 }
 

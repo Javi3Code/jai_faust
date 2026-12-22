@@ -109,6 +109,9 @@ type memoryPlan struct {
 	noop bool
 	root string
 	cap  suite.Capability
+	// policy is the audit policy resolved from the manifest (audit priority
+	// 3): fail_open (the default) or fail_closed.
+	policy string
 }
 
 // resolveMemoryPlan loads and validates the manifest, then resolves the
@@ -130,7 +133,7 @@ func resolveMemoryPlan(f flags, verb string, stdout io.Writer) (*memoryPlan, int
 	mem := m.Memory
 	if mem.Backend == memory.BackendNone {
 		// Documented no-op: exit 0, no I/O of any kind, no grant consulted.
-		return &memoryPlan{ctx: ctx, mem: mem, noop: true}, 0
+		return &memoryPlan{ctx: ctx, mem: mem, noop: true, policy: auditPolicyOf(m)}, 0
 	}
 	if mem.Backend != memory.BackendFile {
 		return nil, memoryConfigInvalid(f, "memory "+verb,
@@ -141,10 +144,11 @@ func resolveMemoryPlan(f flags, verb string, stdout io.Writer) (*memoryPlan, int
 		stateDir = index.StateDir()
 	}
 	return &memoryPlan{
-		ctx:  ctx,
-		mem:  mem,
-		root: memory.RootDir(mem, stateDir),
-		cap:  memory.Capability(mem),
+		ctx:    ctx,
+		mem:    mem,
+		root:   memory.RootDir(mem, stateDir),
+		cap:    memory.Capability(mem),
+		policy: auditPolicyOf(m),
 	}, 0
 }
 
@@ -228,8 +232,11 @@ func memoryPut(f flags, prog string, stdout, stderr io.Writer, positional []stri
 		code, gs := checkMemoryGrant(f, cmd, plan.cap, stdout)
 		if code != 0 {
 			// The exit-5 refusal is a decision too: one execution audit event
-			// (U6, SPEC §8.7) with the real verdict.
-			appendExecutionAudit(f, stderr, cmd, plan.cap, code, gs)
+			// (U6, SPEC §8.7) with the real verdict. Under fail_closed a
+			// failed audit write aborts with exit 4.
+			if err := appendExecutionAudit(f, stderr, cmd, plan.cap, code, gs, plan.policy); err != nil {
+				return auditAbortExit
+			}
 			return code
 		}
 	}
@@ -258,8 +265,11 @@ func memoryPut(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	}
 	// One execution audit event per invocation, appended AFTER the verdict is
 	// decided so the recorded verdict is the real one (U6, SPEC §8.7). The
-	// value itself is never logged — fingerprint and ids only.
-	appendExecutionAudit(f, stderr, cmd, plan.cap, putCode, gateStateGranted)
+	// value itself is never logged — fingerprint and ids only. Under
+	// fail_closed a failed audit write aborts with exit 4.
+	if err := appendExecutionAudit(f, stderr, cmd, plan.cap, putCode, gateStateGranted, plan.policy); err != nil {
+		return auditAbortExit
+	}
 	return putCode
 }
 
@@ -288,18 +298,24 @@ func memoryGet(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	}
 	code, gs := checkMemoryGrant(f, cmd, plan.cap, stdout)
 	if code != 0 {
-		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gs)
+		if err := appendExecutionAudit(f, stderr, cmd, plan.cap, code, gs, plan.policy); err != nil {
+			return auditAbortExit
+		}
 		return code
 	}
 	rec, found, err := memory.Get(plan.root, key)
 	if err != nil {
 		code = runtimeExternal(f, cmd, fmt.Sprintf("cannot read memory record %q: %v", key, err), false, stdout)
-		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gateStateGranted)
+		if err := appendExecutionAudit(f, stderr, cmd, plan.cap, code, gateStateGranted, plan.policy); err != nil {
+			return auditAbortExit
+		}
 		return code
 	}
 	if !found {
 		code = notFoundErrorExit(f, cmd, fmt.Sprintf("memory key %q not found", key), stdout)
-		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gateStateGranted)
+		if err := appendExecutionAudit(f, stderr, cmd, plan.cap, code, gateStateGranted, plan.policy); err != nil {
+			return auditAbortExit
+		}
 		return code
 	}
 	if f.JSON {
@@ -314,7 +330,9 @@ func memoryGet(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	} else {
 		fmt.Fprintln(stdout, rec.Value)
 	}
-	appendExecutionAudit(f, stderr, cmd, plan.cap, 0, gateStateGranted)
+	if err := appendExecutionAudit(f, stderr, cmd, plan.cap, 0, gateStateGranted, plan.policy); err != nil {
+		return auditAbortExit
+	}
 	return 0
 }
 
@@ -342,13 +360,17 @@ func memoryList(f flags, prog string, stdout, stderr io.Writer, positional []str
 	}
 	code, gs := checkMemoryGrant(f, cmd, plan.cap, stdout)
 	if code != 0 {
-		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gs)
+		if err := appendExecutionAudit(f, stderr, cmd, plan.cap, code, gs, plan.policy); err != nil {
+			return auditAbortExit
+		}
 		return code
 	}
 	recs, err := memory.List(plan.root)
 	if err != nil {
 		code = runtimeExternal(f, cmd, fmt.Sprintf("cannot read the memory store: %v", err), false, stdout)
-		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gateStateGranted)
+		if err := appendExecutionAudit(f, stderr, cmd, plan.cap, code, gateStateGranted, plan.policy); err != nil {
+			return auditAbortExit
+		}
 		return code
 	}
 	keys := make([]string, 0, len(recs))
@@ -366,7 +388,9 @@ func memoryList(f flags, prog string, stdout, stderr io.Writer, positional []str
 			fmt.Fprintln(stdout, k)
 		}
 	}
-	appendExecutionAudit(f, stderr, cmd, plan.cap, 0, gateStateGranted)
+	if err := appendExecutionAudit(f, stderr, cmd, plan.cap, 0, gateStateGranted, plan.policy); err != nil {
+		return auditAbortExit
+	}
 	return 0
 }
 

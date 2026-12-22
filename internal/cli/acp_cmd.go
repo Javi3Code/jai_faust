@@ -225,8 +225,11 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 	if code != 0 {
 		// The exit-5 refusal is a decision too: one execution audit event
 		// (U6, SPEC §8.7) with the real verdict — capability id + fingerprint
-		// + verdict not_granted, and NO request sent.
-		appendExecutionAudit(f, stderr, cmd, c, code, gs)
+		// + verdict not_granted, and NO request sent. Under fail_closed a
+		// failed audit write aborts with exit 4.
+		if err := appendExecutionAudit(f, stderr, cmd, c, code, gs, auditPolicyOf(m)); err != nil {
+			return auditAbortExit
+		}
 		return code
 	}
 	// The single bounded exchange (S3): one request, one response, bounded by
@@ -245,11 +248,15 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 		var acpErr *acp.Error
 		if errors.As(err, &acpErr) {
 			code = acpFailureExit(f, cmd, acpErr, stdout)
-			appendExecutionAudit(f, stderr, cmd, c, code, gateStateGranted)
+			if err := appendExecutionAudit(f, stderr, cmd, c, code, gateStateGranted, auditPolicyOf(m)); err != nil {
+				return auditAbortExit
+			}
 			return code
 		}
 		code = acpFailureExit(f, cmd, &acp.Error{Code: acp.ErrUnreachable, Msg: err.Error()}, stdout)
-		appendExecutionAudit(f, stderr, cmd, c, code, gateStateGranted)
+		if err := appendExecutionAudit(f, stderr, cmd, c, code, gateStateGranted, auditPolicyOf(m)); err != nil {
+			return auditAbortExit
+		}
 		return code
 	}
 	writeAcpConnect(f, cmd, acpConnectData{
@@ -259,7 +266,10 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 	// One execution audit event per invocation, appended AFTER the verdict is
 	// decided so the recorded verdict is the real one (U6, SPEC §8.7). The
 	// request/response bodies are never logged — fingerprint and ids only.
-	appendExecutionAudit(f, stderr, cmd, c, 0, gateStateGranted)
+	// Under fail_closed a failed audit write aborts with exit 4.
+	if err := appendExecutionAudit(f, stderr, cmd, c, 0, gateStateGranted, auditPolicyOf(m)); err != nil {
+		return auditAbortExit
+	}
 	return 0
 }
 

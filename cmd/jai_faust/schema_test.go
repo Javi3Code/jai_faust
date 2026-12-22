@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -989,6 +990,56 @@ func TestSchemaServesAgentSpawnFields(t *testing.T) {
 // TestSchemaServesV5ViolationCodes: the stable codes the v5 sections report
 // are registered in the served error registry the same way agent_name_dup
 // is: a code the decoder emits but the registry omits is a lying contract.
+// TestSchemaServesAuditPolicySection: the served JSON Schema describes the
+// additive audit.policy member the strict decoder implements: a closed
+// object {policy} whose enum is derived from the code table
+// (manifest.AuditPolicyOrder) so the served schema cannot drift from the
+// decoder. The root required list is unchanged: the section is optional.
+func TestSchemaServesAuditPolicySection(t *testing.T) {
+	_, env := schemaEnvelope(t)
+	data, _ := env["data"].(map[string]any)
+	ms, _ := data["manifest_schema"].(map[string]any)
+	props, _ := ms["properties"].(map[string]any)
+
+	auditSec, ok := props["audit"].(map[string]any)
+	if !ok {
+		t.Fatalf("manifest_schema must describe audit: %v", props["audit"])
+	}
+	if auditSec["type"] != "object" {
+		t.Fatalf("audit must be an object: %v", auditSec)
+	}
+	if auditSec["additionalProperties"] != false {
+		t.Fatalf("audit must be a closed object (additionalProperties false): %v", auditSec)
+	}
+	// The section is optional: not in the root required list.
+	required, _ := ms["required"].([]any)
+	for _, r := range required {
+		if s, _ := r.(string); s == "audit" {
+			t.Fatalf("audit must stay optional at the root: %v", required)
+		}
+	}
+	aProps, _ := auditSec["properties"].(map[string]any)
+	policy, ok := aProps["policy"].(map[string]any)
+	if !ok {
+		t.Fatalf("audit must describe policy: %v", aProps)
+	}
+	// The enum is the code-owned order slice, verbatim: the served schema
+	// cannot drift from the strict decoder.
+	enum, _ := policy["enum"].([]any)
+	want := make([]any, len(manifest.AuditPolicyOrder))
+	for i, v := range manifest.AuditPolicyOrder {
+		want[i] = v
+	}
+	if len(enum) != len(want) {
+		t.Fatalf("audit.policy enum = %v, want %v (derived from manifest.AuditPolicyOrder)", enum, want)
+	}
+	for i := range want {
+		if enum[i] != want[i] {
+			t.Fatalf("audit.policy enum = %v, want %v (derived from manifest.AuditPolicyOrder)", enum, want)
+		}
+	}
+}
+
 func TestSchemaServesV5ViolationCodes(t *testing.T) {
 	_, env := schemaEnvelope(t)
 	data, _ := env["data"].(map[string]any)
