@@ -260,6 +260,39 @@ func TestAcpStdioEndpointExit2(t *testing.T) {
 	}
 }
 
+// ---- grant paths: a non-http(s) endpoint has no capability to grant ----------
+//
+// The grant paths (--allow/--all/--add/--propose) resolve the acp capability
+// through acp.Resolvable, so a stdio://x manifest — the fourth refused state,
+// a capability that can never connect — has no acp capability at all:
+// `grant --allow acp/<hash>` fails as capability-not-declared (exit 3,
+// not_found), the same shape every unknown capability gets. The http happy
+// path still grants and connects (TestAcpHappyPathDefaultRequest).
+func TestAcpGrantNonHTTPEndpointNotDeclaredExit3(t *testing.T) {
+	bin := faustBin(t)
+	endpoint := "stdio://x"
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+	env := runtimeEnv(t)
+
+	r := runIn(t, bin, repo, env, "grant", "--allow", "acp/"+acpEndpointHash(endpoint), "--json")
+	if r.exit != 3 {
+		t.Fatalf("grant --allow on a non-http(s) endpoint exit = %d, want 3 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	errObj := acpErrorFrom(t, r)
+	if errObj["code"] != "not_found" {
+		t.Fatalf("error.code wrong: %v", errObj)
+	}
+	msg, _ := errObj["message"].(string)
+	if !strings.Contains(msg, "is not declared in jai_faust.yml") {
+		t.Fatalf("message must name the not-declared capability: %q", msg)
+	}
+	var envDoc map[string]any
+	json.Unmarshal([]byte(r.stdout), &envDoc)
+	if meta, _ := envDoc["meta"].(map[string]any); meta["exit_code"].(float64) != 3 {
+		t.Fatalf("meta.exit_code must mirror 3: %v", envDoc["meta"])
+	}
+}
+
 // ---- grant gate: no grant → exit 5 and the server never received a call --------
 
 func TestAcpNoGrantExit5NoRequestSent(t *testing.T) {

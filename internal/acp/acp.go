@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/internal/suite"
@@ -99,17 +100,27 @@ func EndpointHash(endpoint string) string {
 }
 
 // Resolvable reports whether the declared acp surface is declared, not
-// disabled (enabled: false), and declares an endpoint — the first three
-// refusals of `jai_faust acp connect`. The full refusal rule has a fourth
-// state: a non-http(s) endpoint (the v1 transport is HTTP only), which
-// connect also rejects with exit 2 before the grant gate and which
-// suite.ACPCapability checks as well. The refused states of the surface are
-// exactly: absent, disabled, empty endpoint, non-http(s) endpoint;
-// suite.Resolve emits the acp capability for exactly the complement — the
-// resolvable states — so the display equals the gate's resolvability and no
-// capability exists for a refused state (SPEC §10.16).
+// disabled (enabled: false), and declares an endpoint the v1 transport can
+// serve: an http:// or https:// URL with a non-empty host (a parse error, an
+// empty endpoint, or any other scheme is not resolvable). The refused states
+// of the surface are exactly four: absent, disabled, empty endpoint,
+// non-http(s) endpoint. Both the gate in `jai_faust acp connect` — which
+// refuses each of them with exit 2 before any network call — and the grant
+// paths (--allow/--all/--add/--propose, which resolve the capability through
+// this rule and therefore find none for a refused state: `grant --allow
+// acp/<hash>` fails as capability-not-declared) share it, and suite.Resolve
+// emits the acp capability for exactly the complement — the resolvable
+// states — so the display, the gate and the grant paths can never disagree
+// and no capability exists for a refused state (SPEC §10.16).
 func Resolvable(a *manifest.ACP) bool {
-	return a != nil && (a.Enabled == nil || *a.Enabled) && a.Endpoint != ""
+	if a == nil || (a.Enabled != nil && !*a.Enabled) || a.Endpoint == "" {
+		return false
+	}
+	u, err := url.Parse(a.Endpoint)
+	if err != nil {
+		return false
+	}
+	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 // Capability resolves the acp/<endpoint-hash> capability of the declared acp

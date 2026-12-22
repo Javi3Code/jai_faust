@@ -236,14 +236,17 @@ func loadAcpRequest(f flags, cmdName, path string, stdout io.Writer) (acp.Reques
 
 // resolveAcpCapability resolves the acp/<endpoint-hash> capability for the
 // manifest's declared acp surface, or nil when the surface is absent,
-// disabled or declares no endpoint. `acp connect` additionally refuses a
-// non-http(s) endpoint with exit 2 before the gate (the v1 transport is
-// HTTP only), and suite.Resolve emits no acp capability for it either, so
-// the display faces never show a surface the gate would refuse. Both the acp
-// command's grant gate and the grant command paths
-// (--allow/--all/--add/--propose) resolve the capability through the one
-// acp.Capability function, so the gate and the grant path can never disagree
-// on the fingerprint.
+// disabled, declares no endpoint, or declares a non-http(s) endpoint — the
+// four refused states, checked by the one acp.Resolvable rule. `acp connect`
+// refuses each of them with exit 2 before the gate (the v1 transport is
+// HTTP only); the grant paths (--allow/--all/--add/--propose) resolve the
+// capability through the same rule, so a refused state has no capability to
+// grant — `grant --allow acp/<hash>` fails as capability-not-declared (exit
+// 3) — and suite.Resolve emits no acp capability for it either, so the
+// display faces never show a surface the gate would refuse. Both the acp
+// command's grant gate and the grant command paths resolve the capability
+// through the one acp.Capability function, so the gate and the grant path can
+// never disagree on the fingerprint.
 func resolveAcpCapability(m *manifest.Manifest) *suite.Capability {
 	if m == nil || !acp.Resolvable(m.ACP) {
 		return nil
@@ -253,7 +256,8 @@ func resolveAcpCapability(m *manifest.Manifest) *suite.Capability {
 }
 
 // withAcpCapability appends the manifest's acp/<endpoint-hash> capability
-// (when declared, enabled and with an endpoint) to a resolved capability set,
+// (when declared, enabled, and with an http(s) endpoint — the four refused
+// states of acp.Resolvable have no capability) to a resolved capability set,
 // keeping the id-sorted order suite.Resolve guarantees. It is idempotent:
 // suite.Resolve already emits the execution capabilities, so the wrapper
 // never duplicates one — it exists so the grant paths resolve the execution
