@@ -535,6 +535,7 @@ Recorded as pending human decisions, never as claims:
   PDP/PEP trust boundary, the eight components the audit must cover, the
   evidence commands and the questions an auditor must answer; preparation,
   not an audit or a certification.
+  Complexity and scaling reference: [docs/ai/SCALING.md](docs/ai/SCALING.md).
 - An optional real isolation/sandbox layer, should one ever be pursued: it
   would require a SPEC revision, and guard would remain the PDP either way —
   no isolation exists today.
