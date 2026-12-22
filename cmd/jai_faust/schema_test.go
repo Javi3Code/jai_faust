@@ -1090,6 +1090,61 @@ func TestSchemaServesGuardModeSection(t *testing.T) {
 	}
 }
 
+// TestSchemaServesHarnessInvocationMembers: the served JSON Schema describes
+// the harness-side invocation contract (faust-open-loops T6/S6, E3): the
+// harness stage items carry the optional invocation-plan members endpoint
+// (string), prompt (string) and budget_tokens (integer) alongside
+// kind/gate/stage/when, and the stage stays a closed object whose only
+// required field is kind. The shapes derive from the code-side members
+// (manifest.HarnessStage) so the served schema cannot drift from the strict
+// decoder; the root required list is unchanged: harness stays optional.
+func TestSchemaServesHarnessInvocationMembers(t *testing.T) {
+	_, env := schemaEnvelope(t)
+	data, _ := env["data"].(map[string]any)
+	ms, _ := data["manifest_schema"].(map[string]any)
+	props, _ := ms["properties"].(map[string]any)
+
+	harness, ok := props["harness"].(map[string]any)
+	if !ok {
+		t.Fatalf("manifest_schema must describe harness: %v", props["harness"])
+	}
+	items, _ := harness["items"].(map[string]any)
+	if items["additionalProperties"] != false {
+		t.Fatalf("harness items must stay closed objects: %v", items)
+	}
+	req, _ := items["required"].([]any)
+	if len(req) != 1 || req[0] != "kind" {
+		t.Fatalf("harness items required = %v, want [kind]: %v", req, items)
+	}
+	iProps, _ := items["properties"].(map[string]any)
+	for _, want := range []struct{ member, typ string }{
+		{"endpoint", "string"},
+		{"prompt", "string"},
+		{"budget_tokens", "integer"},
+	} {
+		p, ok := iProps[want.member].(map[string]any)
+		if !ok {
+			t.Fatalf("harness items must describe %q: %v", want.member, iProps)
+		}
+		if p["type"] != want.typ {
+			t.Fatalf("harness items %q type = %v, want %q", want.member, p["type"], want.typ)
+		}
+	}
+	// The plan members stay optional: not in the items required list.
+	for _, r := range req {
+		if s, _ := r.(string); s == "endpoint" || s == "prompt" || s == "budget_tokens" {
+			t.Fatalf("invocation-plan members must stay optional: %v", req)
+		}
+	}
+	// The root required list is unchanged: harness stays optional.
+	required, _ := ms["required"].([]any)
+	for _, r := range required {
+		if s, _ := r.(string); s == "harness" {
+			t.Fatalf("harness must stay optional at the root: %v", required)
+		}
+	}
+}
+
 func TestSchemaServesV5ViolationCodes(t *testing.T) {
 	_, env := schemaEnvelope(t)
 	data, _ := env["data"].(map[string]any)

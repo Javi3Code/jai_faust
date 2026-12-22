@@ -25,16 +25,32 @@ import (
 // deterministic stage, stage for a probabilistic one) and the optional when
 // ride only when declared; the whole key is omitted when the manifest
 // declares no stages. Shared by the show and session faces.
+//
+// The invocation-plan members (faust-open-loops T6/S6, E3) — endpoint,
+// prompt and budget_tokens — are the harness-side invocation contract: the
+// deterministic plan the harness executes for a probabilistic (llm) stage.
+// They ride only when declared (omitempty, never empty) and are emitted on
+// the show/session JSON faces ONLY — the text faces stay unchanged. The
+// emission is pure data: encoding/json renders struct fields in declaration
+// order, so the plan is byte-stable (same input → same bytes), and nothing
+// here calls a model, spawns or opens a socket.
 type harnessStageFace struct {
 	Kind  string `json:"kind"`
 	Gate  string `json:"gate,omitempty"`
 	Stage string `json:"stage,omitempty"`
 	When  string `json:"when,omitempty"`
+	// Endpoint, Prompt and BudgetTokens are the invocation-plan members:
+	// optional, omitempty, emitted only when declared. BudgetTokens is a
+	// pointer so an absent budget is omitted, never zero.
+	Endpoint     string `json:"endpoint,omitempty"`
+	Prompt       string `json:"prompt,omitempty"`
+	BudgetTokens *int   `json:"budget_tokens,omitempty"`
 }
 
 // harnessFaceFrom maps the decoded manifest harness surface to its JSON
 // face; nil when the manifest declares no stages (the key is absent, not
-// empty).
+// empty). The mapping is pure data: it takes no client and makes no request
+// (the invocation plan is DECLARED ONLY — jai_faust never calls a model).
 func harnessFaceFrom(m *manifest.Manifest) []harnessStageFace {
 	if m == nil || len(m.Harness) == 0 {
 		return nil
@@ -42,10 +58,13 @@ func harnessFaceFrom(m *manifest.Manifest) []harnessStageFace {
 	stages := make([]harnessStageFace, 0, len(m.Harness))
 	for _, s := range m.Harness {
 		stages = append(stages, harnessStageFace{
-			Kind:  s.Kind,
-			Gate:  s.Gate,
-			Stage: s.Stage,
-			When:  s.When,
+			Kind:         s.Kind,
+			Gate:         s.Gate,
+			Stage:        s.Stage,
+			When:         s.When,
+			Endpoint:     s.Endpoint,
+			Prompt:       s.Prompt,
+			BudgetTokens: s.BudgetTokens,
 		})
 	}
 	return stages

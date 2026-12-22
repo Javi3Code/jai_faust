@@ -652,7 +652,8 @@ func manifestSchema() map[string]any {
 	// harnessSchema (harness-major T3 of odd/tasks/faust-harness-major.md,
 	// Spec S3): the declarative harness surface — an ordered list of stages
 	// composing deterministic and probabilistic stages as configuration.
-	// Each stage is {kind, gate?, stage?, when?}: kind is required
+	// Each stage is {kind, gate?, stage?, when?, endpoint?, prompt?,
+	// budget_tokens?}: kind is required
 	// (deterministic | probabilistic); a deterministic stage references an
 	// existing deterministic gate (gate: guard | contract | grant),
 	// evaluated read-only to a verdict by the harness that loads the
@@ -660,9 +661,14 @@ func manifestSchema() map[string]any {
 	// declares an LLM stage (stage: llm) — DECLARED ONLY: jai_faust never
 	// executes it, never calls a connector or an LLM. The optional when
 	// reuses the existing trigger grammar restricted to task_match | always
-	// (absent = unconditional). All enums are derived from the code tables
+	// (absent = unconditional). The optional invocation-plan members
+	// (faust-open-loops T6/S6, E3) — endpoint, prompt, budget_tokens — are
+	// the deterministic plan the harness executes for a probabilistic stage:
+	// pure data emitted on the show/session JSON faces, never called by
+	// jai_faust. All enums are derived from the code tables
 	// (manifest.HarnessStageKindOrder, manifest.HarnessGateOrder,
-	// manifest.HarnessStageOrder, manifest.HarnessWhenOrder) so the served
+	// manifest.HarnessStageOrder, manifest.HarnessWhenOrder) and the plan
+	// member shapes from manifest.HarnessStage, so the served
 	// schema cannot drift from the strict decoder. Config/knowledge, never
 	// an activation surface: nothing executes, no fingerprint, no grant
 	// interaction, no exit-code change.
@@ -693,9 +699,21 @@ func manifestSchema() map[string]any {
 					"enum":        manifest.HarnessWhenOrder,
 					"description": "Optional; when declared, one of task_match | always (the subset of the existing trigger grammar a harness stage may carry; check_failed is not a harness-stage condition). Absent means unconditional. An outside value is invalid_enum (exit 2, fail-closed at decode).",
 				},
+				"endpoint": map[string]any{
+					"type":        "string",
+					"description": "Optional invocation-plan member (faust-open-loops T6/S6): names where the model would be reached (a URL or host:port the harness resolves). Pure data: jai_faust never connects, never calls a model and never spawns — the harness that loads the document executes the plan. Omitted when absent.",
+				},
+				"prompt": map[string]any{
+					"type":        "string",
+					"description": "Optional invocation-plan member (faust-open-loops T6/S6): the prompt text the harness would send. Pure data: never an injected prompt, never executed by jai_faust. Omitted when absent.",
+				},
+				"budget_tokens": map[string]any{
+					"type":        "integer",
+					"description": "Optional invocation-plan member (faust-open-loops T6/S6): the stage's token ceiling (U7 style, like the budgets group). Declarative: jai_faust never enforces it — the host or harness loads and enforces it. Absent means unlimited. Omitted when absent.",
+				},
 			},
 		},
-		"description": "Optional declarative harness surface (harness-major T3): an ordered list of stages composing deterministic and probabilistic stages as configuration — \"faust states, harness loads\". Each stage is {kind, gate?, stage?, when?}: a deterministic stage references an existing deterministic gate (guard, contract, grant), evaluated read-only to a verdict by the harness that loads the document; a probabilistic stage declares an LLM stage (llm) — DECLARED ONLY, never executed (no connector, no LLM call). Config/knowledge, never an activation surface: nothing executes, no capability, no fingerprint, no grant interaction, no exit-code change, no spawn behavior. Strict decode like the rest of the document: an unknown member under a stage is unknown_field (exit 2); an unknown stage kind, gate, stage or when is invalid_enum (exit 2); a missing kind-specific reference is missing_field (exit 2); the other kind's member does not belong to a stage (decode_error, exit 2). Rendered by `jai_faust show` and `jai_faust session` (the harness key carries the stages in declaration order and is omitted when the manifest declares none; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without harness behaves byte-identically everywhere.",
+		"description": "Optional declarative harness surface (harness-major T3): an ordered list of stages composing deterministic and probabilistic stages as configuration — \"faust states, harness loads\". Each stage is {kind, gate?, stage?, when?, endpoint?, prompt?, budget_tokens?}: a deterministic stage references an existing deterministic gate (guard, contract, grant), evaluated read-only to a verdict by the harness that loads the document; a probabilistic stage declares an LLM stage (llm) — DECLARED ONLY, never executed (no connector, no LLM call). The optional invocation-plan members (endpoint, prompt, budget_tokens; faust-open-loops T6/S6) are the deterministic plan the harness executes: pure data emitted on the show/session JSON faces, never called by jai_faust. Config/knowledge, never an activation surface: nothing executes, no capability, no fingerprint, no grant interaction, no exit-code change, no spawn behavior. Strict decode like the rest of the document: an unknown member under a stage is unknown_field (exit 2); an unknown stage kind, gate, stage or when is invalid_enum (exit 2); a missing kind-specific reference is missing_field (exit 2); the other kind's member does not belong to a stage (decode_error, exit 2). Rendered by `jai_faust show` and `jai_faust session` (the harness key carries the stages in declaration order and is omitted when the manifest declares none; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without harness behaves byte-identically everywhere.",
 	}
 
 	// acpSchema (harness-major T5 of odd/tasks/faust-harness-major.md, Spec

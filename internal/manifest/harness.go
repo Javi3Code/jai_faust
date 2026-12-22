@@ -78,11 +78,31 @@ var HarnessWhenOrder = []string{"task_match", "always"}
 // for a probabilistic stage — and the other kind's member does not belong to
 // a stage; when (HarnessWhenOrder) is optional. The stage is data: `show`
 // and `session` render it, nothing executes it (invariant 9).
+//
+// The invocation-plan members (faust-open-loops T6/S6, E3) are the
+// harness-side invocation contract: endpoint, prompt and budget_tokens are
+// the deterministic plan the harness executes for a probabilistic (llm)
+// stage. They are optional and omitempty — absent means the member does not
+// ride — and follow the existing budget member precedent (ContextTask.
+// BudgetTokens, manifest.go): a pointer int, nil meaning absent/unlimited,
+// like the U7 budgets group. DECLARED ONLY: jai_faust never calls a model,
+// never spawns and never opens a socket to serve the plan — the contract is
+// data, emitted on the show/session JSON faces and executed by the harness
+// that loads the document.
 type HarnessStage struct {
 	Kind  string `yaml:"kind"`
 	Gate  string `yaml:"gate,omitempty"`
 	Stage string `yaml:"stage,omitempty"`
 	When  string `yaml:"when,omitempty"`
+	// Endpoint names where the model would be reached (a URL or host:port
+	// the harness resolves). Pure data: jai_faust never connects.
+	Endpoint string `yaml:"endpoint,omitempty"`
+	// Prompt is the prompt text the harness would send. Pure data: never an
+	// injected prompt, never executed by jai_faust.
+	Prompt string `yaml:"prompt,omitempty"`
+	// BudgetTokens is the stage's token ceiling (U7 style): nil means
+	// absent/unlimited. Declarative: jai_faust never enforces it.
+	BudgetTokens *int `yaml:"budget_tokens,omitempty"`
 }
 
 func isHarnessStageKind(s string) bool {

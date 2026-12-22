@@ -57,9 +57,11 @@ type showData struct {
 	// byte-identical.
 	Hooks *hooksFace `json:"hooks,omitempty"`
 	// Harness is the additive harness-major T3 section: the declarative
-	// harness stages ({kind, gate?, stage?, when?}) as declarative
-	// knowledge — never executed, never an activation surface (a
-	// probabilistic stage is DECLARED ONLY) — omitted when the manifest
+	// harness stages ({kind, gate?, stage?, when?, endpoint?, prompt?,
+	// budget_tokens?}) as declarative knowledge — never executed, never an
+	// activation surface (a probabilistic stage is DECLARED ONLY; the
+	// invocation-plan members are the deterministic plan the harness
+	// executes, faust-open-loops T6/S6) — omitted when the manifest
 	// declares no stages, so an undeclared manifest's envelope is
 	// byte-identical.
 	Harness []harnessStageFace `json:"harness,omitempty"`
