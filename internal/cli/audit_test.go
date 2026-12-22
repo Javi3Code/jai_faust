@@ -372,3 +372,17 @@ func TestAuditNotWrittenForPrePushShorthand(t *testing.T) {
 		t.Errorf("pre-push shorthand must not write audit events (out of scope for U3): %v", err)
 	}
 }
+
+func TestAuditNotWrittenForPreCommitShorthand(t *testing.T) {
+	stateDir := auditRepo(t)
+	// --stage pre-commit (auto-selects --paths) is out of scope for this
+	// unit too: the audit log covers the pre-tool verdicts only (SPEC §8.7).
+	feedStdin(t, "src/main.go\n")
+	code, _, _ := runCLIWithStderr(t, "guard", "--stage", "pre-commit", "--json")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (advisory allow)", code)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "audit.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("pre-commit shorthand must not write audit events (out of scope for U3): %v", err)
+	}
+}
