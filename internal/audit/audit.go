@@ -83,8 +83,16 @@ const (
 // sha256 of the serialized form of the previous event (the exact JSON line
 // bytes as written, without the trailing newline), or "" — omitted on the
 // wire — for the chain head (no predecessor) and for events written before
-// the chain existed. It is the LAST field on the wire: the wire order of
-// every pre-existing field is unchanged.
+// the chain existed. It is the last field on the wire except the additive
+// would_deny tail: the wire order of every pre-existing field is unchanged.
+//
+// WouldDeny is the additive observe-mode annotation (faust-open-loops T3/S3):
+// true when guard.mode is observe and the computed verdict was a
+// manifest-boundary deny that enforcement did not serve (the guard exit
+// stayed 0). It is omitted (omitempty) on every other event — allow verdicts,
+// enforce-mode verdicts, tier denies and fail-closed refusals — so the wire
+// bytes of every pre-existing event shape are unchanged. It is the LAST field
+// on the wire.
 type Event struct {
 	Timestamp  string   `json:"ts"`
 	Stage      string   `json:"stage"`
@@ -95,6 +103,7 @@ type Event struct {
 	ErrorCode  string   `json:"error_code"`
 	ExitCode   int      `json:"exit_code"`
 	PrevSHA256 string   `json:"prev_sha256,omitempty"`
+	WouldDeny  bool     `json:"would_deny,omitempty"`
 }
 
 // Fingerprint returns the hex sha256 of the exact command line bytes. It is

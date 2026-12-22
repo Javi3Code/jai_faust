@@ -57,6 +57,15 @@ package cli
 //
 // Exit codes: 0 (clean, no violations), 5 (violations detected, advisory).
 //
+// Enforcement mode (guard.mode, faust-open-loops T3/S3): the manifest's
+// optional guard.mode member selects how a verdict is enforced. enforce (the
+// default, byte-identical to absent) serves today's behavior. observe keeps
+// the verdict computed and audited, but enforcement does not deny: a
+// manifest-boundary deny serves exit 0 annotated would_deny (the audit event
+// tail and the guard JSON data). The always-blocked tier and the fail-closed
+// refusals (unjudgeable_*, unreadable input) still deny in observe mode —
+// the mode never changes grants, fingerprints or the tier.
+//
 // Idempotency: same input, same verdict, byte-identical output on repeat.
 
 import (
@@ -87,6 +96,13 @@ type guardData struct {
 	// a manifest-declared boundary verdict, so it is `declared`. Appended as
 	// the last key (additive-only JSON).
 	Provenance string `json:"provenance"`
+	// WouldDeny is the additive observe-mode annotation (faust-open-loops
+	// T3/S3): true when guard.mode is observe and the computed verdict was a
+	// manifest-boundary deny that enforcement did not serve (the guard exit
+	// stayed 0). Omitted (omitempty) on every other verdict, so the bytes of
+	// every pre-existing envelope are unchanged. Appended as the last key
+	// (additive-only JSON).
+	WouldDeny bool `json:"would_deny,omitempty"`
 }
 
 // preToolData is the data payload of the `--stage pre-tool` verdict (S51):
@@ -109,6 +125,14 @@ type preToolData struct {
 	// verdict is a manifest-declared boundary verdict (or the gate's
 	// fail-closed refusal), so it is `declared`, appended as the last key.
 	Provenance string `json:"provenance"`
+	// WouldDeny is the additive observe-mode annotation (faust-open-loops
+	// T3/S3): true when guard.mode is observe and the computed verdict was a
+	// manifest-boundary deny that enforcement did not serve (the guard exit
+	// stayed 0). The decision field keeps the computed verdict; would_deny is
+	// what marks it as not served. Omitted (omitempty) on every other verdict,
+	// so the bytes of every pre-existing envelope are unchanged. Appended as
+	// the last key (additive-only JSON).
+	WouldDeny bool `json:"would_deny,omitempty"`
 }
 
 // hookData is the data payload of the guard --hook envelope (SPEC §4.2):
@@ -230,13 +254,14 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 	// 87-case corpus and the redteam pins pass unedited).
 	if inputMode == "pre-tool" {
 		policy := auditPolicyOf(m)
+		guardMode := guardModeOf(m)
 		compiled := guard.Compile(
 			boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys),
 			boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys))
 		if f.GuardBatch {
-			return runGuardPreToolBatch(f, prog, mp, compiled, policy, stdout, stderr)
+			return runGuardPreToolBatch(f, prog, mp, compiled, policy, guardMode, stdout, stderr)
 		}
-		return runGuardPreTool(f, prog, mp, compiled, policy, stdout, stderr)
+		return runGuardPreTool(f, prog, mp, compiled, policy, guardMode, stdout, stderr)
 	}
 
 	// Read input.
@@ -288,6 +313,16 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 	data := guardData{Path: mp, Violations: violations}
 
 	if len(violations) > 0 {
+		// guard.mode observe (faust-open-loops T3/S3): enforcement does not
+		// deny — the guard exit stays 0 and the would-deny verdict is annotated
+		// additively (would_deny in the JSON data). Only manifest-boundary
+		// violations are suppressed: the always-blocked tier and the
+		// fail-closed refusals still deny.
+		if guardModeOf(m) == manifest.GuardModeObserve && guardModeObserveSuppresses(violations) {
+			data.WouldDeny = true
+			writeGuardSuccess(f, "guard", data, warnings, stdout)
+			return 0
+		}
 		// Advisory: report violations, exit 5.
 		writeGuardViolations(f, "guard", data, stdout)
 		return 5
@@ -319,7 +354,7 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 // exit 4 (external_failure) and no verdict reaches stdout; under fail_open
 // (the default) the warning on stderr is the only signal and the verdict is
 // served as before.
-func runGuardPreTool(f flags, prog string, manifestPath string, compiled *guard.Compiled, policy string, stdout, stderr io.Writer) int {
+func runGuardPreTool(f flags, prog string, manifestPath string, compiled *guard.Compiled, policy string, guardMode string, stdout, stderr io.Writer) int {
 	cmdline, err := readPreToolLine(os.Stdin)
 	if err != nil {
 		// Fail closed: over the scanner cap, a CRLF edge or a read error —
@@ -341,6 +376,14 @@ func runGuardPreTool(f flags, prog string, manifestPath string, compiled *guard.
 		return code
 	}
 	data, code := judgePreToolLine(cmdline, compiled, manifestPath)
+	// guard.mode observe (faust-open-loops T3/S3): the verdict is still
+	// computed and audited, but enforcement does not deny — a
+	// manifest-boundary deny serves exit 0 annotated would_deny. The
+	// always-blocked tier and the fail-closed refusals still deny.
+	if guardMode == manifest.GuardModeObserve && code == 5 && guardModeObserveSuppresses(data.Violations) {
+		data.WouldDeny = true
+		code = 0
+	}
 	if werr := writeAuditEvent(f, preToolAuditEvent(cmdline, data, code, preToolVerdictErrorCode(data)), policy, stderr); werr != nil {
 		return auditAbortExit
 	}
@@ -375,6 +418,7 @@ func preToolAuditEvent(cmdline string, data preToolData, code int, errorCode str
 		Reasons:   []string{},
 		ErrorCode: errorCode,
 		ExitCode:  code,
+		WouldDeny: data.WouldDeny,
 	}
 	for _, v := range data.Violations {
 		if v.Rule != "" {
@@ -481,7 +525,7 @@ func judgePreToolLine(cmdline string, compiled *guard.Compiled, manifestPath str
 // fail_closed a failed audit write aborts the batch at the failing line with
 // exit 4 (external_failure): the audit event is written BEFORE the line's
 // envelope, so the abort leaves no envelope for that line or any later one.
-func runGuardPreToolBatch(f flags, prog string, manifestPath string, compiled *guard.Compiled, policy string, stdout, stderr io.Writer) int {
+func runGuardPreToolBatch(f flags, prog string, manifestPath string, compiled *guard.Compiled, policy string, guardMode string, stdout, stderr io.Writer) int {
 	exit := 0
 	reader := bufio.NewReader(os.Stdin)
 	for {
@@ -489,7 +533,7 @@ func runGuardPreToolBatch(f flags, prog string, manifestPath string, compiled *g
 		switch {
 		case err == nil:
 			// A complete line (trailing newline included): judge it.
-			if code := judgeBatchLine(f, strings.TrimSuffix(line, "\n"), compiled, manifestPath, policy, stdout, stderr); code != 0 {
+			if code := judgeBatchLine(f, strings.TrimSuffix(line, "\n"), compiled, manifestPath, policy, guardMode, stdout, stderr); code != 0 {
 				if code == auditAbortExit {
 					// fail_closed: the audit write failed; abort the batch.
 					return auditAbortExit
@@ -500,7 +544,7 @@ func runGuardPreToolBatch(f flags, prog string, manifestPath string, compiled *g
 			// End of stream: a final line without a trailing newline is still
 			// a line; an empty tail is not.
 			if line != "" {
-				if code := judgeBatchLine(f, line, compiled, manifestPath, policy, stdout, stderr); code != 0 {
+				if code := judgeBatchLine(f, line, compiled, manifestPath, policy, guardMode, stdout, stderr); code != 0 {
 					if code == auditAbortExit {
 						return auditAbortExit
 					}
@@ -532,7 +576,7 @@ func runGuardPreToolBatch(f flags, prog string, manifestPath string, compiled *g
 // changes the line's verdict or the aggregate exit; under fail_closed the
 // failed write aborts the batch (the caller serves exit 4) with no envelope
 // for this line.
-func judgeBatchLine(f flags, line string, compiled *guard.Compiled, manifestPath string, policy string, stdout, stderr io.Writer) int {
+func judgeBatchLine(f flags, line string, compiled *guard.Compiled, manifestPath string, policy string, guardMode string, stdout, stderr io.Writer) int {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		// Empty or whitespace-only line: not a JSON string — fail closed.
@@ -569,6 +613,13 @@ func judgeBatchLine(f flags, line string, compiled *guard.Compiled, manifestPath
 		return 5
 	}
 	data, code := judgePreToolLine(strings.TrimSpace(cmdline), compiled, manifestPath)
+	// guard.mode observe (faust-open-loops T3/S3): the same suppression as the
+	// single-line surface — a manifest-boundary deny serves exit 0 annotated
+	// would_deny; the tier and the fail-closed refusals still deny.
+	if guardMode == manifest.GuardModeObserve && code == 5 && guardModeObserveSuppresses(data.Violations) {
+		data.WouldDeny = true
+		code = 0
+	}
 	if werr := writeAuditEvent(f, preToolAuditEvent(strings.TrimSpace(cmdline), data, code, preToolVerdictErrorCode(data)), policy, stderr); werr != nil {
 		return auditAbortExit
 	}
@@ -692,6 +743,16 @@ func writePreToolVerdict(f flags, data preToolData, stdout io.Writer) {
 		fmt.Fprintln(stdout, "guard pre-tool: allow (no violations)")
 		return
 	}
+	if data.WouldDeny {
+		// guard.mode observe (faust-open-loops T3/S3): the verdict is
+		// annotated, enforcement does not deny — the served text says so (the
+		// served text is contract).
+		fmt.Fprintf(stdout, "guard pre-tool: would deny (%d violation(s); guard.mode observe — the verdict is annotated, enforcement does not deny)\n", len(data.Violations))
+		for _, v := range data.Violations {
+			fmt.Fprintln(stdout, v.TextLine())
+		}
+		return
+	}
 	fmt.Fprintf(stdout, "guard pre-tool: deny (%d violation(s))\n", len(data.Violations))
 	for _, v := range data.Violations {
 		fmt.Fprintln(stdout, v.TextLine())
@@ -709,7 +770,7 @@ func preToolEnvelope(f flags, data preToolData) Envelope {
 	// data.next remediation text, one entry per violation reason (the
 	// manifest's why rides inside it). Text only: the verdict, the exit code
 	// and the violations are unchanged, and nothing is spawned or written.
-	if data.Decision == "deny" {
+	if data.Decision == "deny" && !data.WouldDeny {
 		for _, v := range data.Violations {
 			if v.Reason != "" {
 				data.Next = append(data.Next, v.Reason)
@@ -717,15 +778,24 @@ func preToolEnvelope(f flags, data preToolData) Envelope {
 		}
 	}
 	env := Envelope{
-		Schema:   "faust/v1",
-		Command:  "guard",
-		OK:       data.Decision == "allow",
+		Schema:  "faust/v1",
+		Command: "guard",
+		// ok tracks the enforcement outcome: allow, or a boundary deny that
+		// guard.mode observe suppressed (the guard did not deny, the exit is
+		// 0 — the data carries the annotated verdict).
+		OK:       data.Decision == "allow" || data.WouldDeny,
 		Data:     data,
 		Warnings: []string{},
 		Meta:     Meta{ExitCode: 0},
 		Next:     []NextEntry{},
 	}
-	if data.Decision == "deny" {
+	// guard.mode observe (faust-open-loops T3/S3): a suppressed boundary deny
+	// serves the allow-shaped envelope — the guard did not deny, the exit is
+	// 0 — while the data carries the annotated verdict (decision deny,
+	// would_deny true, the computed violations). The would_deny field is what
+	// disambiguates the ok/decision pair: ok tracks the enforcement outcome,
+	// decision+would_deny describe the computed verdict.
+	if data.Decision == "deny" && !data.WouldDeny {
 		env.OK = false
 		env.Meta = Meta{ExitCode: 5}
 		env.Error = &EnvelopeError{
@@ -753,6 +823,37 @@ func boundaryRules(patterns []string, whys map[string]string) []guard.Rule {
 		rules = append(rules, guard.Rule{Pattern: p, Why: whys[p]})
 	}
 	return rules
+}
+
+// guardModeOf resolves the guard enforcement mode of a manifest: the declared
+// guard.mode, defaulting to enforce when the section, the member or the
+// manifest itself is absent. Every guard-verdict caller resolves the mode
+// through this one function, so the default is decided in exactly one place
+// (the same recipe auditPolicyOf follows for audit.policy).
+func guardModeOf(m *manifest.Manifest) string {
+	if m == nil {
+		return manifest.GuardModeEnforce
+	}
+	return m.Guard.ModeOrDefault()
+}
+
+// guardModeObserveSuppresses reports whether a deny verdict is a
+// manifest-boundary deny that guard.mode: observe suppresses: every violation
+// must be a manifest boundary violation (deny_command / deny_path). The
+// always-blocked tier (rule always_blocked) and the code-enforced fail-closed
+// refusals (unjudgeable_*) still deny under observe — the mode never changes
+// the tier and never fails open on unjudgeable or unreadable input. An empty
+// violation list is not a deny and is never suppressed.
+func guardModeObserveSuppresses(violations []guard.Violation) bool {
+	if len(violations) == 0 {
+		return false
+	}
+	for _, v := range violations {
+		if v.Code != "deny_command" && v.Code != "deny_path" {
+			return false
+		}
+	}
+	return true
 }
 
 // runGuardHook implements `jai_faust guard --hook <git|ci>`: prints the

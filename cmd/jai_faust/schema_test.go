@@ -1040,6 +1040,56 @@ func TestSchemaServesAuditPolicySection(t *testing.T) {
 	}
 }
 
+// TestSchemaServesGuardModeSection: the served JSON Schema describes the
+// additive guard.mode member the strict decoder implements (faust-open-loops
+// T3/S3): a closed object {mode} whose enum is derived from the code table
+// (manifest.GuardModeOrder) so the served schema cannot drift from the
+// decoder. The root required list is unchanged: the section is optional.
+func TestSchemaServesGuardModeSection(t *testing.T) {
+	_, env := schemaEnvelope(t)
+	data, _ := env["data"].(map[string]any)
+	ms, _ := data["manifest_schema"].(map[string]any)
+	props, _ := ms["properties"].(map[string]any)
+
+	guardSec, ok := props["guard"].(map[string]any)
+	if !ok {
+		t.Fatalf("manifest_schema must describe guard: %v", props["guard"])
+	}
+	if guardSec["type"] != "object" {
+		t.Fatalf("guard must be an object: %v", guardSec)
+	}
+	if guardSec["additionalProperties"] != false {
+		t.Fatalf("guard must be a closed object (additionalProperties false): %v", guardSec)
+	}
+	// The section is optional: not in the root required list.
+	required, _ := ms["required"].([]any)
+	for _, r := range required {
+		if s, _ := r.(string); s == "guard" {
+			t.Fatalf("guard must stay optional at the root: %v", required)
+		}
+	}
+	gProps, _ := guardSec["properties"].(map[string]any)
+	mode, ok := gProps["mode"].(map[string]any)
+	if !ok {
+		t.Fatalf("guard must describe mode: %v", gProps)
+	}
+	// The enum is the code-owned order slice, verbatim: the served schema
+	// cannot drift from the strict decoder.
+	enum, _ := mode["enum"].([]any)
+	want := make([]any, len(manifest.GuardModeOrder))
+	for i, v := range manifest.GuardModeOrder {
+		want[i] = v
+	}
+	if len(enum) != len(want) {
+		t.Fatalf("guard.mode enum = %v, want %v (derived from manifest.GuardModeOrder)", enum, want)
+	}
+	for i := range want {
+		if enum[i] != want[i] {
+			t.Fatalf("guard.mode enum = %v, want %v (derived from manifest.GuardModeOrder)", enum, want)
+		}
+	}
+}
+
 func TestSchemaServesV5ViolationCodes(t *testing.T) {
 	_, env := schemaEnvelope(t)
 	data, _ := env["data"].(map[string]any)

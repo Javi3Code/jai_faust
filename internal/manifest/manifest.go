@@ -140,6 +140,16 @@ type Manifest struct {
 	// 4, external_failure). Optional and omitempty: a manifest without the
 	// section decodes and encodes exactly as before.
 	Audit *Audit `yaml:"audit,omitempty"`
+	// Guard is the additive guard enforcement member (faust-open-loops T3/S3):
+	// the optional top-level guard section {mode} — enforce (the default,
+	// byte-identical to absent: a boundary deny serves exit 5) or observe
+	// (verdicts are still computed and audited, but enforcement does not deny:
+	// the guard exit stays 0 and the would-deny verdict is annotated
+	// additively — would_deny in the audit event tail and in the guard JSON
+	// data). The mode never changes grants, fingerprints or the always-blocked
+	// tier: the tier still denies in observe mode. Optional and omitempty: a
+	// manifest without the section decodes and encodes exactly as before.
+	Guard *Guard `yaml:"guard,omitempty"`
 	// RegistrySignature is the optional T43/S11 integrity attestation: a
 	// top-level string "sha256:<64 lowercase hex>" over the canonical form of
 	// the manifest (RegistrySignatureDigest). Optional and additive: absent
@@ -472,6 +482,10 @@ type rawManifest struct {
 	// closed Audit struct gives unknown-member rejection (unknown_field) at
 	// every level for free.
 	Audit *Audit `yaml:"audit,omitempty"`
+	// Guard mirrors Manifest.Guard for the strict top-level decode: the
+	// closed Guard struct gives unknown-member rejection (unknown_field) at
+	// every level for free.
+	Guard *Guard `yaml:"guard,omitempty"`
 	// RegistrySignature mirrors Manifest.RegistrySignature for strict decode.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
@@ -534,6 +548,7 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		Verification:      raw.Verification,
 		Budgets:           raw.Budgets,
 		Audit:             raw.Audit,
+		Guard:             raw.Guard,
 		RegistrySignature: raw.RegistrySignature,
 		Commands:          map[string]*Command{},
 	}
@@ -732,6 +747,11 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	// invalid_enum, reported as an Issue so every manifest reader exits 2 on
 	// it. An absent section is the default (fail_open) and reports nothing.
 	issues = append(issues, validateAudit(m.Audit)...)
+	// faust-open-loops T3/S3: the guard mode member fails closed at decode
+	// time like the rest of the document — a mode outside GuardModeOrder is
+	// invalid_enum, reported as an Issue so every manifest reader exits 2 on
+	// it. An absent section is the default (enforce) and reports nothing.
+	issues = append(issues, validateGuard(m.Guard)...)
 
 	// ── registry_signature verification (T43/S11) ────────────────────────
 	// Optional field, fail-closed when present: verify against the raw
@@ -1321,7 +1341,12 @@ type manifestOut struct {
 	// (the canonical field order of SPEC §3.2), omitempty: a manifest without
 	// the section encodes byte-identically to what it encoded before.
 	Audit *Audit `yaml:"audit,omitempty"`
-	// RegistrySignature is emitted last (after audit) so the canonical
+	// Guard is emitted after audit and before registry_signature (the
+	// canonical field order of SPEC §3.2), omitempty: a manifest without the
+	// section encodes byte-identically to what it encoded before
+	// (faust-open-loops T3/S3).
+	Guard *Guard `yaml:"guard,omitempty"`
+	// RegistrySignature is emitted last (after guard) so the canonical
 	// field order of SPEC §3.2 stays stable and the field is additive.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
@@ -1354,6 +1379,7 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Budgets:      m.Budgets,
 		AgentProfile: m.AgentProfile,
 		Audit:        m.Audit,
+		Guard:        m.Guard,
 
 		RegistrySignature: m.RegistrySignature,
 	}, nil

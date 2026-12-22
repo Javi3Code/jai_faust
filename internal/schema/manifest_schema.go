@@ -839,6 +839,26 @@ func manifestSchema() map[string]any {
 		"description": "Optional audit policy section (audit priority 3): {policy} — fail_open (the default) or fail_closed. The audit log itself (SPEC §8.7) is an append-only JSONL stream in the machine state dir with the prev_sha256 hash chain; this member decides whether a failed audit write is warn-only (fail_open) or aborts the operation with exit 4 (fail_closed). A manifest without the section behaves byte-identically everywhere.",
 	}
 
+	// guardSchema (faust-open-loops T3/S3): the additive guard enforcement
+	// member. Closed object {mode} with the enum derived from the code table
+	// (manifest.GuardModeOrder) so the served schema cannot drift from the
+	// strict decoder. enforce is the default (byte-identical to absent);
+	// observe keeps the verdict computed and audited but does not deny.
+	guardSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"mode": map[string]any{
+				"type": "string",
+				// The enum is derived from the code table (internal/manifest)
+				// so the served schema cannot drift from the decoder.
+				"enum":        manifest.GuardModeOrder,
+				"description": "Optional guard enforcement mode: enforce (the DEFAULT, byte-identical to absent) — a boundary deny serves exit 5 (advisory) exactly as before the member existed; observe — verdicts are still computed and audited, but enforcement does not deny: the guard exit stays 0 and the would-deny verdict is annotated additively (would_deny in the audit event tail and in the guard JSON data). The mode never changes grants, fingerprints or the always-blocked tier: the tier still denies in observe mode, and the code-enforced fail-closed refusals (unjudgeable_*, unreadable input) still deny. An outside value is invalid_enum (exit 2, fail-closed at decode).",
+			},
+		},
+		"description": "Optional guard enforcement section (faust-open-loops T3/S3): {mode} — enforce (the default) or observe. The guard verdict paths (SPEC §4.3) judge the manifest boundaries and the hardcoded always-blocked tier; this member decides whether a boundary deny is served as exit 5 (enforce) or annotated would_deny with exit 0 (observe). A manifest without the section behaves byte-identically everywhere.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "jai_faust.yml",
@@ -873,6 +893,7 @@ func manifestSchema() map[string]any {
 			"budgets":       budgetsSchema,
 			"agent_profile": agentProfileSchema,
 			"audit":         auditSchema,
+			"guard":         guardSchema,
 			"registry_signature": map[string]any{
 				"type":        "string",
 				"pattern":     "^sha256:[0-9a-f]{64}$",
