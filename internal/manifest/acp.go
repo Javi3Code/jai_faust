@@ -15,10 +15,11 @@ package manifest
 //
 // Strict decode like the rest of the document: an unknown member under acp is
 // unknown_field (exit 2 at every reader); a non-boolean enabled, a non-string
-// endpoint/protocol or a non-string capabilities entry is decode_error (exit
-// 2). Every member is optional; the surface itself is optional. A manifest
-// without the surface decodes and encodes exactly as before (additive within
-// version 1): the key is absent, not empty.
+// endpoint/protocol, a non-string capabilities entry or an env_policy outside
+// "inherit"/"minimal" is decode_error (exit 2). Every member is optional; the
+// surface itself is optional. A manifest without the surface decodes and
+// encodes exactly as before (additive within version 1): the key is absent,
+// not empty.
 
 import (
 	"fmt"
@@ -33,6 +34,20 @@ import (
 // members only, never a materialized default.
 const ACPDefaultProtocol = "1"
 
+// The two valid values of acp.env_policy (the 2026-12-22 environment-
+// inheritance decision): "inherit" — the default, the stdio connector child
+// inherits the parent environment, the byte-identical behavior of an absent
+// member — and "minimal", where the child receives ONLY PATH and HOME, nothing
+// else from the parent environment. The member is validated at decode time:
+// only these two values decode; anything else is a decode_error (exit 2,
+// fail-closed at decode), like every other member of the surface.
+const (
+	// ACPEnvPolicyInherit is the default environment-inheritance strategy.
+	ACPEnvPolicyInherit = "inherit"
+	// ACPEnvPolicyMinimal gives the stdio connector child ONLY PATH and HOME.
+	ACPEnvPolicyMinimal = "minimal"
+)
+
 // ACP is the optional top-level acp connector surface: the declaration of how
 // a connector would speak ACP. Enabled is a pointer so a declared `enabled:
 // false` is distinguishable from an absent member (the declared-members-only
@@ -46,11 +61,21 @@ type ACP struct {
 	Endpoint     string   `yaml:"endpoint,omitempty"`
 	Protocol     string   `yaml:"protocol,omitempty"`
 	Capabilities []string `yaml:"capabilities,omitempty"`
+	// EnvPolicy is the environment-inheritance strategy of the stdio connector
+	// child (the 2026-12-22 decision): ACPEnvPolicyInherit (the default; the
+	// child inherits the parent environment — the byte-identical behavior of an
+	// absent member) or ACPEnvPolicyMinimal (the child receives ONLY PATH and
+	// HOME). The member rides in the canonical acp/<endpoint-hash> capability
+	// document, so changing it changes the fingerprint and needs a new grant
+	// (fail-closed drift).
+	EnvPolicy string `yaml:"env_policy,omitempty"`
 }
 
 // decodeACP strictly decodes the acp node: the only keys are enabled,
-// endpoint, protocol and capabilities; enabled must be a boolean, endpoint
-// and protocol strings, capabilities a list of strings. A null or absent
+// endpoint, protocol, capabilities and env_policy; enabled must be a boolean,
+// endpoint and protocol strings, capabilities a list of strings, env_policy
+// one of "inherit"/"minimal" (ACPEnvPolicyInherit/ACPEnvPolicyMinimal — any
+// other value is a decode_error, fail-closed at decode). A null or absent
 // node yields a nil *ACP; an empty mapping yields an empty non-nil one.
 //
 // The section is decoded by hand rather than through the struct decode
@@ -58,9 +83,10 @@ type ACP struct {
 // it coerces any scalar into a string (endpoint: 5 would decode as "5") and
 // parses the string "yes" as a bool (enabled: "yes" would decode as true).
 // The node tags are the authority here: a non-boolean enabled, a non-string
-// endpoint/protocol and a non-string capabilities entry are decode_error,
-// and an unknown member is unknown_field — both exit 2 at every reader,
-// fail-closed, like every other section of the document.
+// endpoint/protocol, a non-string capabilities entry or an env_policy outside
+// "inherit"/"minimal" are decode_error, and an unknown member is unknown_field
+// — both exit 2 at every reader, fail-closed, like every other section of the
+// document.
 func decodeACP(node *yaml.Node) (*ACP, []Issue) {
 	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
 		return nil, nil
@@ -104,6 +130,20 @@ func decodeACP(node *yaml.Node) (*ACP, []Issue) {
 			issues = append(issues, iss...)
 			if ok {
 				a.Protocol = s
+			}
+		case "env_policy":
+			s, ok, iss := decodeACPString(val, field)
+			issues = append(issues, iss...)
+			if ok {
+				if s != ACPEnvPolicyInherit && s != ACPEnvPolicyMinimal {
+					issues = append(issues, Issue{
+						Code:    "decode_error",
+						Message: field + " must be one of \"inherit\", \"minimal\"",
+						Field:   field,
+					})
+					continue
+				}
+				a.EnvPolicy = s
 			}
 		case "capabilities":
 			if val.Kind == yaml.ScalarNode && val.Tag == "!!null" {

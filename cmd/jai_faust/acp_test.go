@@ -44,7 +44,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -847,7 +846,7 @@ func TestAcpStdioHappyPathDefaultRequest(t *testing.T) {
 	dir := t.TempDir()
 	script := stdioConnectorFixture(t, dir, "answer",
 		`{"jsonrpc":"2.0","id":1,"result":{"ok":true,"connector":"stdio"}}`)
-	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+	endpoint := "stdio://" + script
 
 	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n  protocol: \"1\"\n", endpoint)))
 	env := runtimeEnv(t)
@@ -914,7 +913,7 @@ func TestAcpStdioRequestFileForwarded(t *testing.T) {
 	dir := t.TempDir()
 	script := stdioConnectorFixture(t, dir, "answer",
 		`{"jsonrpc":"2.0","id":7,"result":{"answered":true}}`)
-	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+	endpoint := "stdio://" + script
 
 	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
 	env := runtimeEnv(t)
@@ -958,7 +957,7 @@ func TestAcpStdioNoGrantNoSpawn(t *testing.T) {
 	dir := t.TempDir()
 	script := stdioConnectorFixture(t, dir, "answer",
 		`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
-	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+	endpoint := "stdio://" + script
 
 	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
 	env := runtimeEnv(t)
@@ -1029,7 +1028,7 @@ func TestAcpStdioProtocolErrorExit4(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			script := stdioConnectorFixture(t, dir, "answer", tc.response)
-			endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+			endpoint := "stdio://" + script
 
 			repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
 			env := runtimeEnv(t)
@@ -1046,11 +1045,11 @@ func TestAcpStdioProtocolErrorExit4(t *testing.T) {
 	}
 }
 
-// TestAcpStdioSpawnFailureExit4: a stdio endpoint whose command cannot be
-// spawned is a transport failure: exit 4 acp_unreachable.
+// TestAcpStdioSpawnFailureExit4: a stdio endpoint whose absolute command
+// path cannot be spawned is a transport failure: exit 4 acp_unreachable.
 func TestAcpStdioSpawnFailureExit4(t *testing.T) {
 	bin := faustBin(t)
-	endpoint := "stdio://jai-faust-no-such-connector-binary"
+	endpoint := "stdio:///nonexistent-dir-xyz/jai-faust-no-such-connector-binary"
 
 	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
 	env := runtimeEnv(t)
@@ -1071,7 +1070,7 @@ func TestAcpStdioSilentChildExit4(t *testing.T) {
 	bin := faustBin(t)
 	dir := t.TempDir()
 	script := stdioConnectorFixture(t, dir, "silent", "")
-	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+	endpoint := "stdio://" + script
 
 	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
 	env := runtimeEnv(t)
@@ -1093,7 +1092,7 @@ func TestAcpStdioDryRunNoSpawn(t *testing.T) {
 	dir := t.TempDir()
 	script := stdioConnectorFixture(t, dir, "answer",
 		`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
-	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+	endpoint := "stdio://" + script
 
 	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
 	env := runtimeEnv(t)
@@ -1188,7 +1187,7 @@ func TestAcpStdioSuccessPathKillsProcessGroup(t *testing.T) {
 	dir := t.TempDir()
 	script := stdioForkingConnectorFixture(t, dir,
 		`{"jsonrpc":"2.0","id":1,"result":{"ok":true,"connector":"stdio"}}`)
-	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+	endpoint := "stdio://" + script
 
 	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
 	env := runtimeEnv(t)
@@ -1249,7 +1248,7 @@ func TestAcpStdioBoundedReapReturns(t *testing.T) {
 	bin := faustBin(t)
 	dir := t.TempDir()
 	script := stdioSetsidConnectorFixture(t, dir)
-	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+	endpoint := "stdio://" + script
 
 	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
 	env := runtimeEnv(t)
@@ -1296,13 +1295,15 @@ func TestAcpStdioBoundedReapReturns(t *testing.T) {
 // A typo in `arg` must never silently drop arguments, and an empty or
 // value-less `arg` member is such a typo: it is refused fail-closed with
 // exit 2, never run as a runnable empty argument. A non-empty arg stays
-// resolvable (the stdio happy-path tests above).
+// resolvable (the stdio happy-path tests above). The endpoints carry an
+// absolute command path so these cases pin the arg rule itself, not the
+// bare-name refusal (the 2026-12-22 identity decision).
 func TestAcpStdioEmptyArgRefusedExit2(t *testing.T) {
 	bin := faustBin(t)
 	for _, endpoint := range []string{
-		"stdio://sh?arg=",         // empty value
-		"stdio://sh?arg",          // value-less member
-		"stdio://sh?arg=--x&arg=", // one empty among non-empty
+		"stdio:///bin/sh?arg=",         // empty value
+		"stdio:///bin/sh?arg",          // value-less member
+		"stdio:///bin/sh?arg=--x&arg=", // one empty among non-empty
 	} {
 		t.Run(endpoint, func(t *testing.T) {
 			repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
@@ -1324,17 +1325,19 @@ func TestAcpStdioEmptyArgRefusedExit2(t *testing.T) {
 // The stdio refusal distinguishes a malformed stdio endpoint (ambiguous
 // authority+path, userinfo, a fragment, an unknown query member, an
 // undecodable query, an empty arg) from the bare `stdio://` "no runnable
-// command" refusal. Both are exit 2, but the messages name the two distinct
-// defects.
+// command" refusal and from the bare-name "absolute command path" refusal
+// (the 2026-12-22 identity decision). All are exit 2, but the messages name
+// the distinct defects. The query-defect cases carry an absolute command
+// path so they pin the query rule itself, not the bare-name refusal.
 func TestAcpStdioMalformedEndpointExit2(t *testing.T) {
 	bin := faustBin(t)
 	cases := []string{
-		"stdio://sh/some/path", // ambiguous: authority AND path
-		"stdio://user@sh",      // userinfo
-		"stdio://sh#frag",      // fragment
-		"stdio://sh?argx=1",    // unknown query member
-		"stdio://sh?%zz",       // undecodable query
-		"stdio://sh?arg=",      // empty arg
+		"stdio://sh/some/path",   // ambiguous: authority AND path
+		"stdio://user@sh",        // userinfo
+		"stdio://sh#frag",        // fragment
+		"stdio:///bin/sh?argx=1", // unknown query member
+		"stdio:///bin/sh?%zz",    // undecodable query
+		"stdio:///bin/sh?arg=",   // empty arg
 	}
 	for _, endpoint := range cases {
 		t.Run(endpoint, func(t *testing.T) {
@@ -1354,6 +1357,216 @@ func TestAcpStdioMalformedEndpointExit2(t *testing.T) {
 				t.Fatalf("message must name the malformed stdio endpoint: %q", msg)
 			}
 		})
+	}
+}
+
+// ---- bare-name stdio command: refused fail-closed (exit 2) -------------------
+//
+// The 2026-12-22 identity decision ("La que lo solucione" for the
+// PATH-shadowing advisory): stdio commands MUST be absolute paths. The
+// authority/bare-name form — stdio://sh, stdio://sh?arg=-c — resolves the
+// command through PATH at exec time and is refused fail-closed with exit 2
+// and the distinct "absolute command path" diagnostic, before the grant gate
+// and before any spawn of any kind. The absolute-path form (stdio:///abs/path)
+// remains the only accepted form and is covered by the stdio golden tests.
+func TestAcpStdioBareNameRefusedExit2(t *testing.T) {
+	bin := faustBin(t)
+	for _, endpoint := range []string{
+		"stdio://sh",        // authority = bare name
+		"stdio://sh?arg=-c", // authority = bare name with arguments
+		"stdio://connector", // authority = bare name, no arguments
+	} {
+		t.Run(endpoint, func(t *testing.T) {
+			repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+			env := runtimeEnv(t)
+
+			r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+			if r.exit != 2 {
+				t.Fatalf("acp connect with a bare-name stdio command exit = %d, want 2 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+			}
+			errObj := acpErrorFrom(t, r)
+			if errObj["code"] != "config_invalid" {
+				t.Fatalf("error.code wrong: %v", errObj)
+			}
+			msg, _ := errObj["message"].(string)
+			if !strings.Contains(msg, "stdio endpoint must declare an absolute command path") {
+				t.Fatalf("the bare-name refusal must carry the absolute-path diagnostic: %q", msg)
+			}
+			// The refusal is distinct from the malformed and the no-runnable-
+			// command diagnostics: each names its own defect.
+			if strings.Contains(msg, "malformed") {
+				t.Fatalf("the bare-name refusal must be distinct from the malformed diagnostic: %q", msg)
+			}
+			if strings.Contains(msg, "no runnable command") {
+				t.Fatalf("the bare-name refusal must be distinct from the no-runnable-command diagnostic: %q", msg)
+			}
+		})
+	}
+}
+
+// ---- env_policy: the environment-inheritance strategy (2026-12-22 decision) ----
+//
+// The additive acp.env_policy member pins the environment the stdio connector
+// child receives. "minimal": the child receives ONLY PATH and HOME, nothing
+// else from the parent environment. "inherit" (the default, and the
+// byte-identical behavior of an absent member): the child inherits the parent
+// environment exactly as before the member existed. The probes below spawn a
+// connector that dumps its own environment and pin both faces.
+
+// stdioEnvDumpConnectorFixture writes a test connector script into dir that
+// reads one request line, dumps its FULL environment to env.log (one
+// KEY=VALUE per line, the `env` output), and answers with a fixed JSON-RPC
+// result. It returns the script path; the env dump is env.log beside it.
+func stdioEnvDumpConnectorFixture(t *testing.T, dir string) string {
+	t.Helper()
+	envFile := filepath.Join(dir, "env.log")
+	body := fmt.Sprintf(`#!/bin/sh
+read -r req || true
+env > %s
+printf '%%s\n' '{"jsonrpc":"2.0","id":1,"result":{"ok":true,"connector":"stdio"}}'
+`, envFile)
+	script := filepath.Join(dir, "connector.sh")
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// envDumpKeys parses an `env` dump (one KEY=VALUE per line) into its key set.
+func envDumpKeys(t *testing.T, data string) map[string]bool {
+	t.Helper()
+	keys := map[string]bool{}
+	for _, line := range strings.Split(data, "\n") {
+		if line == "" {
+			continue
+		}
+		k, _, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Fatalf("env dump line is not KEY=VALUE: %q", line)
+		}
+		keys[k] = true
+	}
+	return keys
+}
+
+// TestAcpStdioEnvPolicyMinimalChildEnv: env_policy: minimal — the child
+// receives ONLY PATH and HOME. The probe marker planted in the parent
+// environment (and every other inherited variable) must be invisible to the
+// child; PATH and HOME still ride.
+func TestAcpStdioEnvPolicyMinimalChildEnv(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	script := stdioEnvDumpConnectorFixture(t, dir)
+	endpoint := "stdio://" + script
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n  env_policy: minimal\n", endpoint)))
+	env := append(runtimeEnv(t), "ACP_ENV_PROBE=leak-me")
+	acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+	if r.exit != 0 {
+		t.Fatalf("acp connect (stdio, env_policy minimal) exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "env.log"))
+	if err != nil {
+		t.Fatalf("the connector never dumped its environment: %v", err)
+	}
+	keys := envDumpKeys(t, string(raw))
+	if !keys["PATH"] || !keys["HOME"] {
+		t.Fatalf("the minimal policy must still carry PATH and HOME, got keys %v", keys)
+	}
+	// The child receives ONLY PATH and HOME from the parent environment. The
+	// connector is a POSIX shell, and a shell sets its own startup variables
+	// (PWD, SHLVL, _) at exec — those are the shell's own, not inherited from
+	// the parent, so the pin is: no parent variable beyond PATH/HOME is
+	// visible, and the key set is exactly PATH/HOME plus the shell startup
+	// variables.
+	shellStartup := map[string]bool{"PWD": true, "SHLVL": true, "_": true}
+	for k := range keys {
+		if k != "PATH" && k != "HOME" && !shellStartup[k] {
+			t.Fatalf("env_policy: minimal leaked %q to the child (keys: %v)", k, keys)
+		}
+	}
+	if strings.Contains(string(raw), "ACP_ENV_PROBE") {
+		t.Fatalf("env_policy: minimal must not inherit the parent environment, but the probe marker is visible:\n%s", raw)
+	}
+	// The hermetic test vars must not ride either: they are parent
+	// environment, and the minimal policy strips them.
+	for _, k := range []string{"FAUST_CONFIG_DIR", "FAUST_STATE_DIR"} {
+		if keys[k] {
+			t.Fatalf("env_policy: minimal leaked the parent variable %q to the child (keys: %v)", k, keys)
+		}
+	}
+}
+
+// TestAcpStdioEnvPolicyInheritInherits: the preservation floor — with no
+// env_policy declared, or with env_policy: inherit declared, the child
+// inherits the parent environment exactly as before the member existed
+// (byte-identical behavior: the probe marker is visible to the child).
+func TestAcpStdioEnvPolicyInheritInherits(t *testing.T) {
+	bin := faustBin(t)
+	for _, policyLine := range []string{"", "  env_policy: inherit\n"} {
+		name := "absent"
+		if policyLine != "" {
+			name = "inherit"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := stdioEnvDumpConnectorFixture(t, dir)
+			endpoint := "stdio://" + script
+
+			repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n%s", endpoint, policyLine)))
+			env := append(runtimeEnv(t), "ACP_ENV_PROBE=leak-me")
+			acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+			r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+			if r.exit != 0 {
+				t.Fatalf("acp connect (stdio, env_policy %s) exit = %d, want 0 (stdout: %q stderr: %q)", name, r.exit, r.stdout, r.stderr)
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, "env.log"))
+			if err != nil {
+				t.Fatalf("the connector never dumped its environment: %v", err)
+			}
+			if !strings.Contains(string(raw), "ACP_ENV_PROBE=leak-me") {
+				t.Fatalf("env_policy %s must inherit the parent environment, but the probe marker is missing:\n%s", name, raw)
+			}
+		})
+	}
+}
+
+// ---- invalid env_policy value: exit 2 (decode_error at the manifest) ----------
+//
+// The additive member is validated at decode time: only "inherit" and
+// "minimal" decode; any other value is a decode_error (exit 2,
+// config_invalid), fail-closed at the manifest — never a silent fallback to
+// the default.
+func TestAcpInvalidEnvPolicyExit2(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, acpManifest(t, "acp:\n  enabled: true\n  endpoint: \"http://127.0.0.1:9000/acp\"\n  env_policy: bogus\n"))
+	env := runtimeEnv(t)
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+	if r.exit != 2 {
+		t.Fatalf("acp connect with an invalid env_policy exit = %d, want 2 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	errObj := acpErrorFrom(t, r)
+	if errObj["code"] != "config_invalid" {
+		t.Fatalf("error.code wrong: %v", errObj)
+	}
+	violations, _ := errObj["violations"].([]any)
+	if len(violations) != 1 {
+		t.Fatalf("violations = %v, want exactly one decode_error", violations)
+	}
+	v, _ := violations[0].(map[string]any)
+	if v["code"] != "decode_error" {
+		t.Fatalf("violation.code = %v, want decode_error", v["code"])
+	}
+	if v["field"] != "acp.env_policy" {
+		t.Fatalf("violation.field = %v, want acp.env_policy", v["field"])
+	}
+	msg, _ := v["message"].(string)
+	if !strings.Contains(msg, "must be one of") || !strings.Contains(msg, "inherit") || !strings.Contains(msg, "minimal") {
+		t.Fatalf("violation.message = %q, want it to name the allowed values", msg)
 	}
 }
 

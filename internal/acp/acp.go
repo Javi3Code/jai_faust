@@ -37,6 +37,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -109,11 +110,14 @@ func EndpointHash(endpoint string) string {
 // Resolvable reports whether the declared acp surface is declared, not
 // disabled (enabled: false), and declares an endpoint one of the v1
 // transports can serve: an http:// or https:// URL with a non-empty host, or
-// a canonical stdio:// endpoint that declares a runnable command (the one
-// suite.ACPStdioTarget parser the gate and the transport share). A parse
-// error, an empty endpoint, any other scheme, or a stdio endpoint without a
-// command is not resolvable. The refused states of the surface are exactly:
-// absent, disabled, empty endpoint, an endpoint neither transport can serve.
+// a canonical stdio:// endpoint declaring an absolute command path (the one
+// suite.ACPStdioTarget parser the gate and the transport share — the
+// 2026-12-22 identity decision refuses the bare-name authority form, so a
+// stdio endpoint without an absolute command path is not resolvable). A parse
+// error, an empty endpoint, any other scheme, or a stdio endpoint without an
+// absolute command path is not resolvable. The refused states of the surface
+// are exactly: absent, disabled, empty endpoint, an endpoint neither transport
+// can serve.
 // Both the gate in `jai_faust acp connect` — which refuses each of them with
 // exit 2 before any network call and before any spawn — and the grant paths
 // (--allow/--all/--add/--propose, which resolve the capability through this
@@ -242,32 +246,46 @@ func parseRPCResponse(raw []byte, endpoint string) (json.RawMessage, error) {
 }
 
 // ExchangeStdio performs the single bounded exchange over a stdio connector
-// (SPEC §10.16): spawn the declared child (the canonical stdio endpoint form,
-// parsed by the one suite.ACPStdioTarget function the gate and suite.Resolve
-// share — the command is spawned as argv directly, no shell), write ONE
-// newline-delimited JSON-RPC 2.0 request to its stdin, read ONE response line
-// from its stdout, and reap the child before returning — nothing is resident
-// after the invocation ends (invariant 11). The child runs in its own process
-// group, and the group kill applies on every outcome — success, timeout,
-// protocol error or spawn death — so a connector that forked a background
-// descendant leaves nothing resident; the invocation itself does the reaping
-// (bounded, so an escaped descendant cannot hang it), there is no SIGKILL
-// waiter and no detached child. The child's stderr never rides the JSON-RPC stream: it is
-// discarded, so the protocol stream is stdout only (documented choice). The
-// response is validated exactly like the HTTP transport's response
-// (parseRPCResponse): a deadline is ErrTimeout, a spawn or read failure is
-// ErrUnreachable, a non-JSON-RPC line is ErrProtocolError, an error object is
-// ErrRPCError. It never retries — a failure is returned as a named *Error.
-func ExchangeStdio(ctx context.Context, endpoint string, request Request) (json.RawMessage, error) {
+// (SPEC §10.16): spawn the declared child (the canonical stdio endpoint form —
+// the command MUST be an absolute path, parsed by the one suite.ACPStdioTarget
+// function the gate and suite.Resolve share — the command is spawned as argv
+// directly, no shell, no PATH resolution), write ONE newline-delimited
+// JSON-RPC 2.0 request to its stdin, read ONE response line from its stdout,
+// and reap the child before returning — nothing is resident after the
+// invocation ends (invariant 11). The child runs in its own process group, and
+// the group kill applies on every outcome — success, timeout, protocol error
+// or spawn death — so a connector that forked a background descendant leaves
+// nothing resident; the invocation itself does the reaping (bounded, so an
+// escaped descendant cannot hang it), there is no SIGKILL waiter and no
+// detached child. The child's environment follows the declared env_policy (the
+// 2026-12-22 decision): manifest.ACPEnvPolicyMinimal gives the child ONLY PATH
+// and HOME, nothing else from the parent environment; any other value
+// ("inherit", the default, and the byte-identical behavior of an absent
+// member) leaves the child inheriting the parent environment exactly as
+// before. The child's stderr never rides the JSON-RPC stream: it is discarded,
+// so the protocol stream is stdout only (documented choice). The response is
+// validated exactly like the HTTP transport's response (parseRPCResponse): a
+// deadline is ErrTimeout, a spawn or read failure is ErrUnreachable, a
+// non-JSON-RPC line is ErrProtocolError, an error object is ErrRPCError. It
+// never retries — a failure is returned as a named *Error.
+func ExchangeStdio(ctx context.Context, endpoint string, request Request, envPolicy string) (json.RawMessage, error) {
 	name, args, ok := suite.ACPStdioTarget(endpoint)
 	if !ok {
-		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("the acp endpoint %s declares no runnable stdio command", endpoint)}
+		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("the acp endpoint %s declares no runnable stdio command: the command must be an absolute path", endpoint)}
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, &Error{Code: ErrProtocolError, Msg: fmt.Sprintf("cannot encode the request: %v", err)}
 	}
 	cmd := exec.Command(name, args...)
+	// The environment-inheritance policy (SPEC §10.16): "minimal" gives the
+	// child ONLY PATH and HOME — nothing else from the parent environment;
+	// "inherit" (the default, and the byte-identical behavior of an absent
+	// member) leaves cmd.Env nil, so the child inherits the parent
+	// environment exactly as before the member existed.
+	if envPolicy == manifest.ACPEnvPolicyMinimal {
+		cmd.Env = minimalChildEnv()
+	}
 	// The child's stderr is discarded: it must never corrupt the JSON-RPC
 	// stream, and the single-exchange contract has no use for it.
 	cmd.Stderr = io.Discard
@@ -306,6 +324,20 @@ func ExchangeStdio(ctx context.Context, endpoint string, request Request) (json.
 		return nil, perr
 	}
 	return parseRPCResponse(raw, endpoint)
+}
+
+// minimalChildEnv builds the environment of a stdio connector child under the
+// minimal env_policy (SPEC §10.16, the 2026-12-22 decision): PATH and HOME
+// only, nothing else from the parent environment. Both keys ride with the
+// parent's values (possibly empty), so the child's environment is exactly
+// these two variables — deterministic and leak-free. The command is an
+// absolute path (the identity decision), so PATH is a convenience for the
+// child, never the exec resolution.
+func minimalChildEnv() []string {
+	return []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.Getenv("HOME"),
+	}
 }
 
 // reapDeadline bounds how long the reap waits for the child's Wait goroutine

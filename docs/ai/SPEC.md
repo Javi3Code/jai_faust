@@ -121,7 +121,7 @@ silently drop a boundary.
 | `procedures` | []object | no | auto-injectable procedures: `{id, triggers, match, when, path}` (§10.8). |
 | `hooks` | object | no | declarative hooks surface: `pre_commit`, `pre_push`, `ci` — each a repo-relative script path or `{cmd}` inline command (§10.9). Never executed by jai_faust; `hooks emit` renders installable artifacts. |
 | `harness` | []object | no | declarative harness composition: `{kind, gate?, stage?, when?}` — deterministic + probabilistic stages as config (§10.11). Never executed; a probabilistic stage is DECLARED ONLY. |
-| `acp` | object | no | declarative ACP connector surface: `{enabled?, endpoint?, protocol?, capabilities?}` — declares how a connector would speak ACP (Agent Client Protocol, JSON-RPC editor↔agent, protocol v1) (§10.12). DECLARED ONLY at the surface: the declaration is inert knowledge; the execution half (§10.16) performs one bounded JSON-RPC 2.0 exchange through the declared endpoint under the `acp/<endpoint-hash>` machine grant — no surface or `enabled: false` is a config error. The endpoint is an http(s) URL or a canonical `stdio://` endpoint carrying the connector command (§10.16); the stdio transport spawns the connector child for the single exchange and reaps it before returning — nothing stays resident. |
+| `acp` | object | no | declarative ACP connector surface: `{enabled?, endpoint?, protocol?, capabilities?, env_policy?}` — declares how a connector would speak ACP (Agent Client Protocol, JSON-RPC editor↔agent, protocol v1) (§10.12). DECLARED ONLY at the surface: the declaration is inert knowledge; the execution half (§10.16) performs one bounded JSON-RPC 2.0 exchange through the declared endpoint under the `acp/<endpoint-hash>` machine grant — no surface or `enabled: false` is a config error. The endpoint is an http(s) URL or a canonical `stdio://` endpoint carrying the connector command — an ABSOLUTE path (§10.16); the stdio transport spawns the connector child for the single exchange and reaps it before returning — nothing stays resident. `env_policy` pins the child's environment inheritance (`inherit` default | `minimal` = PATH+HOME only) and rides in the capability fingerprint (§10.16). |
 | `memory` | object | no | declarative memory protocol surface: `{backend, endpoint?, scope?, ttl_seconds?}` — declares how a memory protocol would be reached ("especie de hermes" pointed at from the faust YAML) (§10.13). The surface declaration is inert knowledge; the execution half (§10.15) reads and writes memory through the declared endpoint under the `memory/<backend>` machine grant — backend `none` is a documented no-op, an unimplemented backend is a config error. |
 | `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
 | `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
@@ -1354,11 +1354,14 @@ declaration of how a connector would speak ACP — the JSON-RPC editor↔agent
 standard, protocol v1, versioned JSON Schema (L2). It DECLARES; it does not
 connect.
 
-- **Shape**: `{enabled?, endpoint?, protocol?, capabilities?}` — `enabled`
+- **Shape**: `{enabled?, endpoint?, protocol?, capabilities?, env_policy?}` — `enabled`
 boolean, `endpoint` string, `protocol` string (documented default `"1"`,
 `manifest.ACPDefaultProtocol`, when absent — the default is documented, never
-materialized in the declaration faces), `capabilities` list of strings. Every
-member is optional; the surface itself is optional.
+materialized in the declaration faces), `capabilities` list of strings,
+`env_policy` string — the environment-inheritance strategy of the stdio
+connector child: `"inherit"` (the default; the byte-identical behavior of an
+absent member) or `"minimal"` (the child receives ONLY `PATH` and `HOME`;
+§10.16). Every member is optional; the surface itself is optional.
 - **DECLARED ONLY at the surface**: the surface itself is config/knowledge —
   `show` and `session` render it and nothing else reads it at the declaration
   face. The EXECUTION half ships in §10.16 (`jai_faust acp connect`): one
@@ -1368,8 +1371,9 @@ member is optional; the surface itself is optional.
   executes without the grant (invariants 6-7, 9).
 - **Strict decode** like the rest of the document: an unknown member under
 `acp` is `unknown_field` (exit 2); a non-boolean `enabled`, a non-string
-`endpoint`/`protocol` or a non-string `capabilities` entry is `decode_error`
-(exit 2). The section is decoded by hand from the YAML node (like `boundaries`
+`endpoint`/`protocol`, a non-string `capabilities` entry or an `env_policy`
+outside `"inherit"`/`"minimal"` is `decode_error` (exit 2). The section is
+decoded by hand from the YAML node (like `boundaries`
 and `hooks`): yaml.v3's struct decode is lenient where the contract is strict
 (scalars coerce into strings, `"yes"` parses as a bool), so the node tags are
 the authority. No exit-code meaning changes and no error code changes meaning:
@@ -1382,8 +1386,11 @@ only, like `budgets`, `hooks` and `harness` (it does not compose across
 `--parent`; the nearest-manifest re-read is fail-closed, the R1-003 rule). In
 text mode `show` renders an `acp:` section — one `key: value` line per
 declared member — and `session` renders one
-`acp: enabled=… endpoint=… protocol=… capabilities=…` line. A manifest without
-`acp` renders byte-identically everywhere: the key is absent, not empty.
+`acp: enabled=… endpoint=… protocol=… capabilities=…` line; the declaration
+faces render `enabled`, `endpoint`, `protocol` and `capabilities`, while
+`env_policy` rides the manifest and the capability fingerprint (§10.16). A
+manifest without `acp` renders byte-identically everywhere: the key is absent,
+not empty.
 
 ### 10.13 The declarative memory protocol surface (harness-major T6)
 
@@ -1557,13 +1564,15 @@ under the machine-grant trust model — the repo requests, the machine grants
 (invariants 6-7).
 
 - **Surface resolution**: the command reads the declared `acp` surface
-  (`{enabled?, endpoint?, protocol?, capabilities?}`) from the validated
-  manifest. No `acp` surface → exit 2 (config: "no acp surface declared").
-  `enabled: false` → exit 2 (config: "acp surface disabled"). No `endpoint`
-  → exit 2 (config: the v1 transports need one). An endpoint neither
-  transport can serve → exit 2: a non-http(s) URL, or a `stdio://` endpoint
-  the stdio transport cannot serve. The stdio refusal names the two distinct
-  defects: the bare `stdio://` that declares no runnable command, and a
+  (`{enabled?, endpoint?, protocol?, capabilities?, env_policy?}`) from the
+  validated manifest. No `acp` surface → exit 2 (config: "no acp surface
+  declared"). `enabled: false` → exit 2 (config: "acp surface disabled"). No
+  `endpoint` → exit 2 (config: the v1 transports need one). An endpoint
+  neither transport can serve → exit 2: a non-http(s) URL, or a `stdio://`
+  endpoint the stdio transport cannot serve. The stdio refusal names the
+  three distinct defects: the bare `stdio://` that declares no runnable
+  command, the bare-name authority form whose command is not an absolute path
+  (the 2026-12-22 identity decision — no PATH resolution at exec), and a
   malformed stdio endpoint (ambiguous authority+path, userinfo, fragment,
   unknown query member, undecodable query, empty arg). The refused states are
   exactly: absent,
@@ -1571,16 +1580,21 @@ under the machine-grant trust model — the repo requests, the machine grants
   `suite.Resolve`, `acp.Resolvable` and the gate agree on them exactly (the
   S4 lockstep): no capability exists for a refused state, so the display
   faces never show a surface the gate would refuse.
-- **Canonical stdio endpoint form**: a `stdio://` URL whose authority is the
-  command — a bare name, e.g. `stdio://sh?arg=-c` — or whose path is the
-  command, an absolute path, e.g. `stdio:///usr/bin/connector`, with the
+- **Canonical stdio endpoint form**: a `stdio://` URL whose path is the
+  command, an ABSOLUTE path, e.g. `stdio:///usr/bin/connector`, with the
   arguments carried as repeated percent-encoded `arg` query members in
-  declaration order (`stdio://sh?arg=-c&arg=echo%20hi`). The form is
-  additive to the manifest schema: the endpoint is an opaque string
-  everywhere else, so a manifest that declares no `stdio://` endpoint is
-  byte-identical to before. A malformed stdio URL fails closed (both an
-  authority and a path — ambiguous; userinfo; a fragment; an unknown query
-  member, so a typo in `arg` never silently drops arguments; an
+  declaration order (`stdio:///<command>?arg=-c&arg=echo%20hi`). The command
+  MUST be an absolute path (the 2026-12-22 identity decision, "La que lo
+  solucione" for the PATH-shadowing advisory): the authority/bare-name form
+  (`stdio://sh`, `stdio://sh?arg=-c`) resolves the command through PATH at
+  exec time and is refused fail-closed with exit 2 and the distinct
+  diagnostic "stdio endpoint must declare an absolute command path" — no
+  PATH resolution at exec, ever. The absolute-path form is the only accepted
+  form. The form is additive to the manifest schema: the endpoint is an
+  opaque string everywhere else, so a manifest that declares no `stdio://`
+  endpoint is byte-identical to before. A malformed stdio URL fails closed
+  (both an authority and a path — ambiguous; userinfo; a fragment; an
+  unknown query member, so a typo in `arg` never silently drops arguments; an
   undecodable query; an empty or value-less `arg` member — the same typo the
   unknown-member rule guards, since an empty argument is never a runnable
   argument) and is a refused state. The command is spawned as argv
@@ -1588,6 +1602,18 @@ under the machine-grant trust model — the repo requests, the machine grants
   in the canonical capability document, so the fingerprint covers the
   command and every argument (fail-closed drift: changing an argument
   changes the fingerprint and needs a new grant).
+- **Environment inheritance (`env_policy`, the 2026-12-22 decision)**: the
+  additive `acp.env_policy` member pins the environment the stdio connector
+  child receives — "Que se pueda configurar la estrategia de herencia por
+  cualquier repo". `inherit` (the default; the byte-identical behavior of an
+  absent member): the child inherits the parent environment exactly as
+  before. `minimal`: the child receives ONLY `PATH` and `HOME`, nothing else
+  from the parent environment. Only the two values decode; any other value
+  is a decode_error (exit 2, fail-closed at decode). The member rides in the
+  canonical capability document, so the `acp/<endpoint-hash>` fingerprint
+  pins the policy: changing `env_policy` changes the fingerprint and needs a
+  new grant (fail-closed drift); an absent member leaves the document
+  byte-identical, so existing grants never stale on it.
 - **Grant gate**: the capability `acp/<endpoint-hash>` is checked through the
   existing grant machinery before any network call and before any spawn —
   the same fingerprint function (`suite.Fingerprint` over the canonical
@@ -1601,10 +1627,10 @@ under the machine-grant trust model — the repo requests, the machine grants
   child started — the golden suite pins that the test server never receives
   a call and the connector child is never spawned. `--dry-run` needs no
   grant (the launch/up/memory precedent) and sends nothing, and spawns
-  nothing. A changed declared member (endpoint, protocol, capabilities) —
-  including a changed stdio command or argument — changes the fingerprint
-  and is refused until re-granted (fail-closed drift, the agents/<name>
-  rule).
+  nothing. A changed declared member (endpoint, protocol, capabilities,
+  env_policy) — including a changed stdio command, argument or environment
+  inheritance policy — changes the fingerprint and is refused until
+  re-granted (fail-closed drift, the agents/<name> rule).
 - **Transport v1 — HTTP and stdio, single bounded exchange (S3)**: both
   transports are hand-rolled JSON-RPC 2.0 clients (no new dependency; the
   dependency count stays at two), both ONE request and ONE response per
@@ -1613,10 +1639,13 @@ under the machine-grant trust model — the repo requests, the machine grants
   The **HTTP transport** is ONE POST with a single JSON-RPC request, ONE
   response read back (bounded at 1 MiB), over a connection the invocation
   owns — no child process of any kind. The **stdio transport** spawns the
-  declared connector child (argv directly, its own process group), writes
-  the ONE newline-delimited JSON-RPC 2.0 request to the child's stdin, reads
-  the ONE response line from the child's stdout (bounded at 1 MiB), and
-  reaps the child before returning. **Child lifecycle (invariant 11: no
+  declared connector child (argv directly, its own process group — the
+  command is an absolute path, never PATH-resolved), writes the ONE
+  newline-delimited JSON-RPC 2.0 request to the child's stdin, reads the ONE
+  response line from the child's stdout (bounded at 1 MiB), and reaps the
+  child before returning. The child's environment follows the declared
+  `env_policy`: `inherit` (the default) inherits the parent environment;
+  `minimal` gives the child ONLY `PATH` and `HOME`. **Child lifecycle (invariant 11: no
   daemon, nothing resident)**: the child exists only for the duration of
   the invocation — its process group is killed (SIGKILL) and it is reaped
   when the invocation ends, on every outcome (success, timeout, protocol
@@ -1665,9 +1694,10 @@ under the machine-grant trust model — the repo requests, the machine grants
   every failure is exit 4 (external_failure) with the named code.
 - **Exit codes** (the fixed six, §4.4): 0 ok, 1 usage (missing/unknown verb,
   wrong arity, invalid `--timeout`), 2 config_invalid (no surface, disabled,
-  no endpoint, an endpoint neither transport can serve — a non-http(s) URL
-  or a stdio endpoint without a runnable command — invalid manifest,
-  unusable grants file, malformed `--request` document), 3 not_found (missing
+  no endpoint, an endpoint neither transport can serve — a non-http(s) URL or
+  a stdio endpoint that does not declare an absolute command path (bare-name
+  authority form, no command, or malformed) — invalid manifest, unusable
+  grants file, malformed `--request` document), 3 not_found (missing
   manifest, missing `--request` file), 4 external_failure (the named
   transport failures above), 5 capability_not_granted / grant_expired. No
   new codes.

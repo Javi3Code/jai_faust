@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -348,10 +349,13 @@ func EndpointHash(endpoint string) string {
 
 // ACPDocument builds the canonical document of the acp/<endpoint-hash>
 // capability (SPEC §10.16): the declared forms only — the endpoint-hash name,
-// and endpoint/protocol/capabilities when declared — so a change to any
-// declared member produces a new fingerprint and therefore needs a new grant
-// (fail-closed drift). internal/acp.Capability delegates here so the gate,
-// the grant paths and suite.Resolve share one builder.
+// and endpoint/protocol/capabilities/env_policy when declared — so a change to
+// any declared member produces a new fingerprint and therefore needs a new
+// grant (fail-closed drift). env_policy rides the document only when declared:
+// an absent member leaves the document byte-identical to before the member
+// existed, so existing grants never stale on it (the 2026-12-22 decision's
+// preservation floor). internal/acp.Capability delegates here so the gate, the
+// grant paths and suite.Resolve share one builder.
 func ACPDocument(a *manifest.ACP) map[string]any {
 	doc := map[string]any{"type": "acp", "name": EndpointHash(a.Endpoint)}
 	if a.Endpoint != "" {
@@ -363,16 +367,19 @@ func ACPDocument(a *manifest.ACP) map[string]any {
 	if len(a.Capabilities) > 0 {
 		doc["capabilities"] = a.Capabilities
 	}
+	if a.EnvPolicy != "" {
+		doc["env_policy"] = a.EnvPolicy
+	}
 	return doc
 }
 
 // ACPCapability resolves the declared acp surface as a capability (SPEC
 // §10.16), or nil when the surface is absent, disabled (enabled: false),
 // declares no endpoint, or declares an endpoint the v1 transports cannot
-// serve — neither a valid http(s) URL nor a stdio endpoint with a runnable
-// command. Those are the states `jai_faust acp connect` refuses with exit 2
-// before the grant gate, so no capability exists for them and the display
-// faces never show a surface the gate would refuse.
+// serve — neither a valid http(s) URL nor a stdio endpoint declaring an
+// absolute command path. Those are the states `jai_faust acp connect` refuses
+// with exit 2 before the grant gate, so no capability exists for them and the
+// display faces never show a surface the gate would refuse.
 func ACPCapability(m *manifest.Manifest) *Capability {
 	if m == nil || m.ACP == nil {
 		return nil
@@ -408,19 +415,23 @@ func acpEndpointHTTP(endpoint string) bool {
 }
 
 // ACPStdioTarget parses the canonical stdio endpoint form (SPEC §10.16): the
-// `stdio` scheme whose authority is the command — a bare name, e.g.
-// `stdio://sh?arg=-c` — or whose path is the command, an absolute path, e.g.
+// `stdio` scheme whose path is the command, an ABSOLUTE path, e.g.
 // `stdio:///usr/bin/connector`, with the arguments carried as repeated
-// percent-encoded `arg` query members in declaration order. It is the one
-// parser the gate (internal/cli), the transport (internal/acp) and this
-// resolver share, so a stdio endpoint is resolvable iff it declares a
-// runnable command, and the same endpoint always yields the same argv.
+// percent-encoded `arg` query members in declaration order. The command MUST
+// be an absolute path (the 2026-12-22 identity decision): the
+// authority/bare-name form (`stdio://sh`, `stdio://sh?arg=-c`) resolves the
+// command through PATH at exec time and is refused fail-closed — no PATH
+// resolution, ever. It is the one parser the gate (internal/cli), the
+// transport (internal/acp) and this resolver share, so a stdio endpoint is
+// resolvable iff it declares an absolute command path, and the same endpoint
+// always yields the same argv.
 //
 // It reports ok=false — the refused state, fail-closed, never guessed — for
 // any endpoint that is not a `stdio://` URL, for a stdio URL that declares no
-// command (the bare `stdio://` form), and for a malformed stdio URL: both an
-// authority and a path (ambiguous), userinfo, a fragment, an unknown query
-// member (a typo in `arg` must never silently drop arguments), an
+// command (the bare `stdio://` form), for a stdio URL whose command is not an
+// absolute path (the bare-name authority form), and for a malformed stdio URL:
+// both an authority and a path (ambiguous), userinfo, a fragment, an unknown
+// query member (a typo in `arg` must never silently drop arguments), an
 // undecodable query, or an empty / value-less `arg` member — the same typo
 // the unknown-member rule guards, since an empty argument is never a runnable
 // argument. The command is spawned as argv directly — no shell — and the
@@ -432,13 +443,15 @@ func ACPStdioTarget(endpoint string) (name string, args []string, ok bool) {
 }
 
 // ACPStdioRefusal classifies WHY a stdio endpoint is refused, so the CLI can
-// serve the two distinct diagnostics (SPEC §10.16): "" when the endpoint is a
+// serve the distinct diagnostics (SPEC §10.16): "" when the endpoint is a
 // resolvable stdio target, "no_command" for the bare `stdio://` form that
-// declares no command, and "malformed" for every other refusal — both an
-// authority and a path (ambiguous), userinfo, a fragment, an unknown query
-// member, an undecodable query, or an empty / value-less `arg`. It shares
-// ACPStdioTarget's single parse (parseACPStdio), so the gate, the transport,
-// the resolver and the CLI's message can never diverge.
+// declares no command, "relative_command" for a command that is not an
+// absolute path (the bare-name authority form — no PATH resolution at exec),
+// and "malformed" for every other refusal — both an authority and a path
+// (ambiguous), userinfo, a fragment, an unknown query member, an undecodable
+// query, or an empty / value-less `arg`. It shares ACPStdioTarget's single
+// parse (parseACPStdio), so the gate, the transport, the resolver and the
+// CLI's message can never diverge.
 func ACPStdioRefusal(endpoint string) string {
 	_, _, refusal := parseACPStdio(endpoint)
 	return refusal
@@ -447,7 +460,8 @@ func ACPStdioRefusal(endpoint string) string {
 // parseACPStdio is the one stdio endpoint parse behind ACPStdioTarget and
 // ACPStdioRefusal. It returns the command, its arguments and a refusal kind
 // ("" when the endpoint is a resolvable stdio target, "no_command" for the
-// bare `stdio://` form, "malformed" for every other refusal).
+// bare `stdio://` form, "relative_command" for a command that is not an
+// absolute path, "malformed" for every other refusal).
 func parseACPStdio(endpoint string) (name string, args []string, refusal string) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "stdio" {
@@ -465,6 +479,14 @@ func parseACPStdio(endpoint string) (name string, args []string, refusal string)
 		name = u.Path
 	default:
 		return "", nil, "no_command" // no command declared (bare stdio://)
+	}
+	// The 2026-12-22 identity decision: the command MUST be an absolute path.
+	// The check applies to the resolved command from both the authority and
+	// the path positions, so the bare-name authority form (stdio://sh) and any
+	// other relative command are refused fail-closed — no PATH resolution at
+	// exec, ever.
+	if !strings.HasPrefix(name, "/") {
+		return "", nil, "relative_command"
 	}
 	if u.RawQuery == "" {
 		return name, nil, ""
@@ -487,9 +509,9 @@ func parseACPStdio(endpoint string) (name string, args []string, refusal string)
 }
 
 // acpEndpointStdio reports whether the declared acp endpoint is one the stdio
-// transport can serve: a canonical stdio:// endpoint that declares a runnable
-// command (ACPStdioTarget ok). The stdio half of the resolvability rule the
-// gate enforces in internal/cli/acp_cmd.go; the two must never diverge.
+// transport can serve: a canonical stdio:// endpoint declaring an absolute
+// command path (ACPStdioTarget ok). The stdio half of the resolvability rule
+// the gate enforces in internal/cli/acp_cmd.go; the two must never diverge.
 func acpEndpointStdio(endpoint string) bool {
 	_, _, ok := ACPStdioTarget(endpoint)
 	return ok

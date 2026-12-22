@@ -162,6 +162,129 @@ func TestACPEncodeRoundTrip(t *testing.T) {
 	}
 }
 
+// --- env_policy: the environment-inheritance strategy (2026-12-22 decision) ----
+//
+// The additive acp.env_policy member pins the environment-inheritance
+// strategy of the stdio connector child: "inherit" (the default; the child
+// inherits the parent environment — the byte-identical behavior of an absent
+// member) or "minimal" (the child receives ONLY PATH and HOME). The member is
+// validated at decode time: only those two values decode, anything else is a
+// decode_error (exit 2, fail-closed at decode), like every other member of
+// the surface.
+
+const acpEnvPolicyManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+acp:
+  enabled: true
+  endpoint: "stdio:///usr/bin/connector"
+  env_policy: minimal
+`
+
+func TestACPEnvPolicyDecode(t *testing.T) {
+	// The two valid values decode verbatim.
+	for _, v := range []string{"inherit", "minimal"} {
+		m, issues := Parse([]byte(strings.Replace(acpEnvPolicyManifest, "minimal", v, 1)))
+		if len(issues) != 0 {
+			t.Fatalf("env_policy: %s must decode clean: %v", v, issues)
+		}
+		if m.ACP == nil || m.ACP.EnvPolicy != v {
+			t.Fatalf("ACP.EnvPolicy = %q, want %q", m.ACP.EnvPolicy, v)
+		}
+	}
+	// Absent member: the empty string (the inherit default is behavior, never
+	// a materialized declaration — the declared-members-only convention).
+	m, issues := Parse([]byte(strings.Replace(acpEnvPolicyManifest,
+		"  env_policy: minimal\n", "", 1)))
+	if len(issues) != 0 {
+		t.Fatalf("absent env_policy must decode clean: %v", issues)
+	}
+	if m.ACP == nil || m.ACP.EnvPolicy != "" {
+		t.Fatalf("ACP.EnvPolicy = %q, want \"\" (absent member)", m.ACP.EnvPolicy)
+	}
+	// A null member is absent, like every other member of the surface.
+	m, issues = Parse([]byte(strings.Replace(acpEnvPolicyManifest,
+		"  env_policy: minimal\n", "  env_policy: null\n", 1)))
+	if len(issues) != 0 {
+		t.Fatalf("null env_policy must decode clean: %v", issues)
+	}
+	if m.ACP == nil || m.ACP.EnvPolicy != "" {
+		t.Fatalf("ACP.EnvPolicy = %q, want \"\" (null member is absent)", m.ACP.EnvPolicy)
+	}
+	// Any other value is a decode_error naming the allowed values — including
+	// the empty string and a wrong-cased "MINIMAL" (the enum is exact).
+	for _, bad := range []string{"bogus", "MINIMAL", "Inherit", `""`} {
+		manifest := strings.Replace(acpEnvPolicyManifest, "  env_policy: minimal\n",
+			"  env_policy: "+bad+"\n", 1)
+		_, issues := Parse([]byte(manifest))
+		if len(issues) != 1 {
+			t.Fatalf("env_policy: %s: issues = %v, want exactly one decode_error", bad, issues)
+		}
+		iss := issues[0]
+		if iss.Code != "decode_error" {
+			t.Fatalf("env_policy: %s: code = %q, want decode_error", bad, iss.Code)
+		}
+		if iss.Field != "acp.env_policy" {
+			t.Fatalf("env_policy: %s: field = %q, want acp.env_policy", bad, iss.Field)
+		}
+		if !strings.Contains(iss.Message, "must be one of") ||
+			!strings.Contains(iss.Message, "inherit") ||
+			!strings.Contains(iss.Message, "minimal") {
+			t.Fatalf("env_policy: %s: message = %q, want it to name the allowed values", bad, iss.Message)
+		}
+	}
+	// A non-string env_policy is a decode_error, like every other member.
+	_, issues = Parse([]byte(strings.Replace(acpEnvPolicyManifest,
+		"  env_policy: minimal\n", "  env_policy: 5\n", 1)))
+	if len(issues) != 1 || issues[0].Code != "decode_error" {
+		t.Fatalf("env_policy non-string: issues = %v, want exactly one decode_error", issues)
+	}
+}
+
+func TestACPEnvPolicyEncodeRoundTrip(t *testing.T) {
+	m, issues := Parse([]byte(acpEnvPolicyManifest))
+	if len(issues) != 0 {
+		t.Fatalf("acp manifest must decode clean: %v", issues)
+	}
+	first, err := Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("encodes are not byte-identical:\nA: %s\nB: %s", first, second)
+	}
+	if !strings.Contains(string(first), "env_policy: minimal") {
+		t.Fatalf("a declared env_policy must encode as declared:\n%s", first)
+	}
+	m2, issues := Parse(first)
+	if len(issues) != 0 {
+		t.Fatalf("re-decode must be clean: %v", issues)
+	}
+	if m2.ACP == nil || m2.ACP.EnvPolicy != "minimal" {
+		t.Fatalf("round-trip changed the declaration: %+v", m2.ACP)
+	}
+	// Preservation floor: a manifest without the member encodes without the
+	// key (absent env_policy is byte-identical to before the member existed).
+	m3, issues := Parse([]byte(strings.Replace(acpEnvPolicyManifest,
+		"  env_policy: minimal\n", "", 1)))
+	if len(issues) != 0 {
+		t.Fatalf("acp manifest without env_policy must decode clean: %v", issues)
+	}
+	out3, err := Encode(m3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out3), "env_policy") {
+		t.Fatalf("a manifest without env_policy must encode without the key:\n%s", out3)
+	}
+}
+
 // --- a declared enabled:false rides; an absent surface encodes without the key --
 
 func TestACPEncodeAbsentAndFalseEnabled(t *testing.T) {

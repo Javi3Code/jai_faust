@@ -7,11 +7,12 @@ package cli
 // The contract (SPEC §10.16):
 //
 //   - the declared `acp` surface ({enabled?, endpoint?, protocol?,
-//     capabilities?}) is read from the validated manifest. No surface → exit 2
-//     (config: not declared). `enabled: false` → exit 2 (config: disabled).
-//     No endpoint → exit 2. An endpoint neither transport can serve — a
-//     non-http(s) URL, or a stdio endpoint without a runnable command — →
-//     exit 2.
+//     capabilities?, env_policy?}) is read from the validated manifest. No
+//     surface → exit 2 (config: not declared). `enabled: false` → exit 2
+//     (config: disabled). No endpoint → exit 2. An endpoint neither transport
+//     can serve — a non-http(s) URL, or a stdio endpoint that does not declare
+//     an absolute command path (bare-name authority form, no command,
+//     malformed) — → exit 2.
 //   - grant gate: the capability `acp/<endpoint-hash>` is checked through the
 //     existing grant machinery (the launch/memory precedent: the same
 //     fingerprint function and the same store) BEFORE any network call and
@@ -23,11 +24,18 @@ package cli
 //     timeout (--timeout <s>, default 10). The HTTP transport is ONE POST
 //     with a single JSON-RPC request, ONE response read back, no child
 //     process of any kind. The stdio transport (canonical stdio:// endpoint
-//     form, SPEC §10.16) spawns the declared connector child as argv, writes
-//     the request to its stdin, reads the response from its stdout and reaps
-//     the child before returning — nothing is resident after the invocation
-//     ends (invariant 11: no daemon, no resident child, no SIGKILL waiter;
-//     the invocation itself reaps the child it spawned).
+//     form, SPEC §10.16) spawns the declared connector child as argv — the
+//     command MUST be an absolute path; the bare-name authority form
+//     (stdio://<command>) is refused exit 2, no PATH resolution at exec —
+//     writes the request to its stdin, reads the response from its stdout and
+//     reaps the child before returning — nothing is resident after the
+//     invocation ends (invariant 11: no daemon, no resident child, no SIGKILL
+//     waiter; the invocation itself reaps the child it spawned). The child's
+//     environment follows the declared acp.env_policy (the 2026-12-22
+//     decision): "inherit" (the default, byte-identical to an absent member)
+//     inherits the parent environment; "minimal" gives the child ONLY PATH
+//     and HOME. The member rides in the canonical capability document, so
+//     changing it changes the fingerprint and needs a new grant.
 //   - request body: --request <file> supplies the JSON-RPC payload
 //     ({method, params?, id?}); without it the documented default — a minimal
 //     ACP v1 initialize announcing protocolVersion 1 — is sent.
@@ -142,14 +150,16 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 			"acp surface declares no endpoint: the v1 transports are HTTP and stdio and need one; declare acp.endpoint (SPEC §10.12)", stdout)
 	}
 	// The endpoint must be one the v1 transports can serve: an http(s) URL,
-	// or a canonical stdio:// endpoint that declares a runnable command (the
+	// or a canonical stdio:// endpoint declaring an absolute command path (the
 	// one stdio parse — suite.ACPStdioTarget / suite.ACPStdioRefusal — the
 	// gate, the transport and suite.Resolve share). Anything else is a config
 	// error, refused before the grant gate and before any network call or
-	// spawn of any kind. A stdio refusal names the two distinct defects: the
-	// bare `stdio://` that declares no runnable command, and a malformed
-	// stdio endpoint (ambiguous authority+path, userinfo, fragment, unknown
-	// query member, undecodable query, empty arg).
+	// spawn of any kind. A stdio refusal names the three distinct defects: the
+	// bare `stdio://` that declares no runnable command, the bare-name
+	// authority form whose command is not an absolute path (the 2026-12-22
+	// identity decision: no PATH resolution at exec), and a malformed stdio
+	// endpoint (ambiguous authority+path, userinfo, fragment, unknown query
+	// member, undecodable query, empty arg).
 	stdioEndpoint := false
 	if u, err := url.Parse(m.ACP.Endpoint); err == nil && u.Scheme == "stdio" {
 		switch suite.ACPStdioRefusal(m.ACP.Endpoint) {
@@ -157,10 +167,13 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 			// A resolvable stdio endpoint: the transport can serve it.
 		case "no_command":
 			return acpConfigInvalid(f, cmd,
-				fmt.Sprintf("acp endpoint %q is a stdio endpoint that declares no runnable command: a stdio endpoint carries its command in the endpoint itself (stdio://<command>?arg=<a>&arg=<b>) (SPEC §10.16)", m.ACP.Endpoint), stdout)
+				fmt.Sprintf("acp endpoint %q is a stdio endpoint that declares no runnable command: a stdio endpoint carries its command in the endpoint itself (stdio:///<command>?arg=<a>&arg=<b>) (SPEC §10.16)", m.ACP.Endpoint), stdout)
+		case "relative_command":
+			return acpConfigInvalid(f, cmd,
+				fmt.Sprintf("acp endpoint %q: stdio endpoint must declare an absolute command path — the authority form (stdio://<command>?arg=<a>) resolves the command through PATH and is refused fail-closed; declare the absolute-path form (stdio:///<command>?arg=<a>&arg=<b>) (SPEC §10.16)", m.ACP.Endpoint), stdout)
 		default: // "malformed"
 			return acpConfigInvalid(f, cmd,
-				fmt.Sprintf("acp endpoint %q is a malformed stdio endpoint: a stdio endpoint carries its command in the endpoint itself (stdio://<command>?arg=<a>&arg=<b>) and must not carry a userinfo, a fragment, both an authority and a path, an unknown query member, an undecodable query, or an empty arg (SPEC §10.16)", m.ACP.Endpoint), stdout)
+				fmt.Sprintf("acp endpoint %q is a malformed stdio endpoint: a stdio endpoint carries its command in the endpoint itself (stdio:///<command>?arg=<a>&arg=<b>) and must not carry a userinfo, a fragment, both an authority and a path, an unknown query member, an undecodable query, or an empty arg (SPEC §10.16)", m.ACP.Endpoint), stdout)
 		}
 		stdioEndpoint = true
 	} else if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -210,7 +223,7 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 	defer cancel()
 	var respRaw json.RawMessage
 	if stdioEndpoint {
-		respRaw, err = acp.ExchangeStdio(ctx, m.ACP.Endpoint, req)
+		respRaw, err = acp.ExchangeStdio(ctx, m.ACP.Endpoint, req, m.ACP.EnvPolicy)
 	} else {
 		respRaw, err = acp.Exchange(ctx, m.ACP.Endpoint, req)
 	}
@@ -288,8 +301,9 @@ func loadAcpRequest(f flags, cmdName, path string, stdout io.Writer) (acp.Reques
 // resolveAcpCapability resolves the acp/<endpoint-hash> capability for the
 // manifest's declared acp surface, or nil when the surface is absent,
 // disabled, declares no endpoint, or declares an endpoint neither transport
-// can serve (a non-http(s) URL, or a stdio endpoint without a runnable
-// command) — the refused states, checked by the one acp.Resolvable rule.
+// can serve (a non-http(s) URL, or a stdio endpoint that does not declare an
+// absolute command path) — the refused states, checked by the one
+// acp.Resolvable rule.
 // `acp connect` refuses each of them with exit 2 before the gate; the grant
 // paths (--allow/--all/--add/--propose) resolve the
 // capability through the same rule, so a refused state has no capability to

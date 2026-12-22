@@ -703,14 +703,14 @@ func manifestSchema() map[string]any {
 	// acp object declaring how a connector would speak ACP (Agent Client
 	// Protocol: the JSON-RPC editor↔agent standard, protocol v1, versioned
 	// JSON Schema). Provider-agnostic: {enabled?, endpoint?, protocol?,
-	// capabilities?} — every member optional. DECLARED ONLY at the surface:
-	// the declaration is inert knowledge and confers no capability;
-	// execution happens only under an `acp/<endpoint-hash>` machine grant
-	// via `acp connect`, which performs one bounded JSON-RPC 2.0 exchange
-	// over HTTP or by spawning a stdio connector child that is reaped at
-	// invocation end — nothing stays resident. Strict decode like the rest
-	// of the document; rendered by `jai_faust show` and `jai_faust session`;
-	// a manifest without acp behaves byte-identically everywhere.
+	// capabilities?, env_policy?} — every member optional. DECLARED ONLY at
+	// the surface: the declaration is inert knowledge and confers no
+	// capability; execution happens only under an `acp/<endpoint-hash>`
+	// machine grant via `acp connect`, which performs one bounded JSON-RPC
+	// 2.0 exchange over HTTP or by spawning a stdio connector child that is
+	// reaped at invocation end — nothing stays resident. Strict decode like
+	// the rest of the document; rendered by `jai_faust show` and `jai_faust
+	// session`; a manifest without acp behaves byte-identically everywhere.
 	acpSchema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
@@ -732,8 +732,13 @@ func manifestSchema() map[string]any {
 				"items":       map[string]any{"type": "string"},
 				"description": "Optional: the ACP capabilities the connector would use, as strings. A non-string entry is decode_error (exit 2, fail-closed at decode). DECLARED ONLY: a capability here is not a jai_faust capability — no fingerprint, no grant interaction.",
 			},
+			"env_policy": map[string]any{
+				"type":        "string",
+				"enum":        []string{"inherit", "minimal"},
+				"description": "Optional: the environment-inheritance strategy of the stdio connector child (the 2026-12-22 decision). \"inherit\" (the default; the byte-identical behavior of an absent member): the child inherits the parent environment. \"minimal\": the child receives ONLY PATH and HOME, nothing else from the parent environment. Only these two values decode; any other value is decode_error (exit 2, fail-closed at decode). The member rides in the canonical acp/<endpoint-hash> capability document, so changing it changes the fingerprint and needs a new grant (fail-closed drift); an absent member leaves the document byte-identical, so existing grants never stale on it.",
+			},
 		},
-		"description": "Optional declarative ACP connector surface (harness-major T5): {enabled?, endpoint?, protocol?, capabilities?} — it DECLARES how a connector would speak ACP (Agent Client Protocol: the JSON-RPC editor↔agent standard, protocol v1, versioned JSON Schema), provider-agnostic. DECLARED ONLY at the surface: the declaration is inert knowledge — execution happens only under an `acp/<endpoint-hash>` machine grant via `acp connect`, which performs one bounded JSON-RPC 2.0 exchange over HTTP or by spawning a stdio connector child that is reaped at invocation end; nothing stays resident. The declaration itself confers no capability, no fingerprint and no exit-code change. Strict decode like the rest of the document: an unknown member under acp is unknown_field (exit 2); a non-boolean enabled or a non-string endpoint/protocol (or a non-string capabilities entry) is decode_error (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the acp key carries the declared members only and is omitted when the manifest declares none; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without acp behaves byte-identically everywhere.",
+		"description": "Optional declarative ACP connector surface (harness-major T5): {enabled?, endpoint?, protocol?, capabilities?, env_policy?} — it DECLARES how a connector would speak ACP (Agent Client Protocol: the JSON-RPC editor↔agent standard, protocol v1, versioned JSON Schema), provider-agnostic. DECLARED ONLY at the surface: the declaration is inert knowledge — execution happens only under an `acp/<endpoint-hash>` machine grant via `acp connect`, which performs one bounded JSON-RPC 2.0 exchange over HTTP or by spawning a stdio connector child that is reaped at invocation end; nothing stays resident. The declaration itself confers no capability, no fingerprint and no exit-code change. Strict decode like the rest of the document: an unknown member under acp is unknown_field (exit 2); a non-boolean enabled, a non-string endpoint/protocol (or a non-string capabilities entry) or an env_policy outside \"inherit\"/\"minimal\" is decode_error (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the acp key carries the declared members only and is omitted when the manifest declares none; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without acp behaves byte-identically everywhere.",
 	}
 
 	// memorySchema (harness-major T6 of odd/tasks/faust-harness-major.md,

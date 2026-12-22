@@ -501,11 +501,14 @@ acp:
 			}
 		}
 	}
-	// Refused endpoints: an unknown scheme and a stdio endpoint without a
-	// runnable command — both exit 2 on connect, so the plan shows no acp
+	// Refused endpoints: an unknown scheme, a stdio endpoint without a
+	// runnable command, and a stdio endpoint with a bare-name (relative)
+	// command — the 2026-12-22 identity decision refuses the authority form
+	// fail-closed — all exit 2 on connect, so the plan shows no acp
 	// capability at all.
 	refused(t, "ws://x")
 	refused(t, "stdio://")
+	refused(t, "stdio://sh?arg=-c")
 
 	// http happy path: the acp/<endpoint-hash> capability is displayed, with
 	// the same id rule the gate uses.
@@ -532,10 +535,11 @@ acp:
 		t.Fatalf("the http acp surface must show its capability in the plan: %v", byID)
 	}
 
-	// stdio happy path: a stdio endpoint that declares a runnable command is
-	// resolvable, so the plan displays its acp/<endpoint-hash> capability with
-	// the same id rule the gate uses.
-	stdioEndpoint := "stdio://connector?arg=--stdio"
+	// stdio happy path: a stdio endpoint that declares a runnable command —
+	// an ABSOLUTE command path, the only accepted form since the 2026-12-22
+	// identity decision — is resolvable, so the plan displays its
+	// acp/<endpoint-hash> capability with the same id rule the gate uses.
+	stdioEndpoint := "stdio:///usr/bin/connector?arg=--stdio"
 	stdioRepo := fixtureRepo(t, `version: 1
 name: demo
 short: demo

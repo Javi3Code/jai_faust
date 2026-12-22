@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/Javi3Code/jai_faust/internal/acp"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/internal/memory"
 	"github.com/Javi3Code/jai_faust/internal/suite"
 )
@@ -122,7 +123,7 @@ func TestResolveACPFingerprintEqualsGateCapability(t *testing.T) {
 // suite.Fingerprint builder: the display faces and the grant gate can never
 // disagree about what a stdio acp surface is (S4 lockstep).
 func TestResolveStdioACPFingerprintEqualsGateCapability(t *testing.T) {
-	const stdioEndpoint = "stdio://connector?arg=--stdio"
+	const stdioEndpoint = "stdio:///usr/bin/connector?arg=--stdio"
 
 	m := parseExecManifest(t, fpManifestBody(stdioEndpoint))
 	caps := suite.Resolve(m, t.TempDir())
@@ -152,8 +153,8 @@ func TestResolveStdioACPFingerprintEqualsGateCapability(t *testing.T) {
 // gate identity drifts in lockstep — a stdio surface cannot be re-targeted
 // silently (fail-closed drift, the agents/<name> rule).
 func TestResolveACPFingerprintDriftsOnStdioArgs(t *testing.T) {
-	const baseEndpoint = "stdio://connector?arg=--stdio"
-	const driftedEndpoint = "stdio://connector?arg=--stdio&arg=--verbose"
+	const baseEndpoint = "stdio:///usr/bin/connector?arg=--stdio"
+	const driftedEndpoint = "stdio:///usr/bin/connector?arg=--stdio&arg=--verbose"
 
 	mBase := parseExecManifest(t, fpManifestBody(baseEndpoint))
 	mDrift := parseExecManifest(t, fpManifestBody(driftedEndpoint))
@@ -173,6 +174,60 @@ func TestResolveACPFingerprintDriftsOnStdioArgs(t *testing.T) {
 			driftedCap.Fingerprint, gateDrift.Fingerprint)
 	}
 }
+
+// TestResolveACPFingerprintDriftsOnEnvPolicy: the additive acp.env_policy
+// member (2026-12-22 decision) rides in the canonical capability document,
+// so changing the policy changes the resolved acp fingerprint and the gate
+// identity drifts in lockstep — the environment-inheritance strategy of a
+// granted stdio surface cannot be re-targeted silently (fail-closed drift,
+// the agents/<name> rule). The preservation floor: an absent member leaves
+// the fingerprint byte-identical, so existing grants never stale on it.
+func TestResolveACPFingerprintDriftsOnEnvPolicy(t *testing.T) {
+	const stdioEndpoint = "stdio:///usr/bin/connector?arg=--stdio"
+
+	fpOf := func(t *testing.T, envPolicyLine string) (string, *suite.Capability) {
+		t.Helper()
+		body := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+acp:
+  enabled: true
+  endpoint: "` + stdioEndpoint + `"
+` + envPolicyLine
+		m := parseExecManifest(t, body)
+		caps := suite.Resolve(m, t.TempDir())
+		c := findCap(t, caps, "acp/"+acpEndpointHash(stdioEndpoint))
+		if c == nil {
+			t.Fatalf("acp capability missing for %q: %v", envPolicyLine, capIDs(caps))
+		}
+		return c.Fingerprint, c
+	}
+
+	absentFP, _ := fpOf(t, "")
+	inheritFP, _ := fpOf(t, "  env_policy: inherit\n")
+	minimalFP, minimalCap := fpOf(t, "  env_policy: minimal\n")
+
+	// Changing the policy changes the fingerprint: absent→minimal, absent→
+	// inherit (the declared member rides the document), inherit→minimal.
+	if absentFP == minimalFP {
+		t.Fatalf("env_policy minimal must change the acp fingerprint, both are %q", absentFP)
+	}
+	if absentFP == inheritFP {
+		t.Fatalf("a declared env_policy: inherit must change the acp fingerprint, both are %q", absentFP)
+	}
+	if inheritFP == minimalFP {
+		t.Fatalf("inherit and minimal must differ, both are %q", inheritFP)
+	}
+	// The gate identity drifts in lockstep: the gate capability of the minimal
+	// manifest equals the newly resolved one.
+	if gate := acp.Capability(&manifest.ACP{Enabled: boolPtr(true), Endpoint: stdioEndpoint, EnvPolicy: "minimal"}); minimalCap.Fingerprint != gate.Fingerprint {
+		t.Fatalf("minimal acp fingerprint %q != the gate capability %q", minimalCap.Fingerprint, gate.Fingerprint)
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }
 
 // TestResolveACPFingerprintDriftsOnEndpointChange: changing the declared acp
 // endpoint changes the resolved acp fingerprint and id (the endpoint hash is
