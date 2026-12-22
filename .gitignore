@@ -19,23 +19,14 @@ coverage.*
 !/e2e/lab/skill-contract/.agents/
 !/e2e/lab/skill-base/.agents/
 # local design docs and the root agent contract: local scaffolding, never
-# published — except docs/ai/, which is published audit/spec documentation
-# (the negation must re-include the directory: git cannot re-include a file
-# whose parent directory is excluded). /AGENTS.md is root-anchored, so the
-# tracked e2e/lab fixture AGENTS.md files are unaffected; no fixture carries
-# a docs/ directory.
+# published. The whole docs/ tree (including docs/ai and docs/promo) is local
+# only; the published spec and the good promo cut live in the design repo.
+# /AGENTS.md is root-anchored, so the tracked e2e/lab fixture AGENTS.md files
+# are unaffected; no fixture carries a docs/ directory.
 /docs/*
-!/docs/ai/
-# the refreshed announcement cut stays trackable under docs/promo/ (same
-# directory-reinclude rule as above: the negation must name the directory)
-!/docs/promo/
-# the 2026-12-21 announcement video is broken and the good cut lives in the
-# design repo; keep this copy out of the repo (the markdown briefs, storyboard,
-# verdict and poster stay tracked). Last-match-wins overrides the re-inclusion.
-/docs/promo/faust-promo-2026-12-21.mp4
 # derived knowledge output of the doc-refs refresh tool (tools/docrefs/):
-# a regenerable cache that must never be committed; the four published
-# docs/ai/ documents above stay trackable
+# a regenerable cache that must never be committed (already covered by
+# /docs/* above; kept explicit for clarity)
 /docs/ai/doc-refs/
 /AGENTS.md
 odd/
