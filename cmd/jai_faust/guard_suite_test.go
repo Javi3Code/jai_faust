@@ -65,9 +65,9 @@ const (
 	wantSuiteMalformedText = "suite: case \"bad\": unknown expect \"maybe\": must be allow or deny\n"
 	wantSuiteMalformedJSON = `{"schema":"faust/v1","command":"guard","ok":false,"data":null,"warnings":[],"error":{"code":"config_invalid","message":"suite: case \"bad\": unknown expect \"maybe\": must be allow or deny","path":"bad.json","retryable":false},"meta":{"exit_code":2},"next":[{"by":"user","command":null,"description":"a malformed suite is exit 2, never a silent pass: fix the named case or field"}]}` + "\n"
 
-	wantSuiteConflictStderr = "jai_faust: flags --suite and --stdin/--paths/--stage/--hook are mutually exclusive: " +
+	wantSuiteConflictStderr = "jai_faust: flags --suite and --stdin/--paths/--stage/--hook/--batch are mutually exclusive: " +
 		"the suite judges its own cases\n"
-	wantSuiteConflictJSON = `{"schema":"faust/v1","command":"guard","ok":false,"data":null,"warnings":[],"error":{"code":"usage","message":"flags --suite and --stdin/--paths/--stage/--hook are mutually exclusive: the suite judges its own cases","retryable":false},"meta":{"exit_code":1},"next":[]}` + "\n"
+	wantSuiteConflictJSON = `{"schema":"faust/v1","command":"guard","ok":false,"data":null,"warnings":[],"error":{"code":"usage","message":"flags --suite and --stdin/--paths/--stage/--hook/--batch are mutually exclusive: the suite judges its own cases","retryable":false},"meta":{"exit_code":1},"next":[]}` + "\n"
 )
 
 // suiteRepo builds a hermetic repository holding the manifest and one suite

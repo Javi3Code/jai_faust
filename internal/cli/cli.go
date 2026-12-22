@@ -143,6 +143,7 @@ type flags struct {
 	GuardHook      string // --hook <git|ci>: print an integration script (read-only)
 	GuardSuite     bool   // --suite [path]: run a committed guard policy suite (read-only, T9)
 	GuardSuitePath string // --suite value: suite file path ("" = faust-guard-suite.json at the repo root)
+	GuardBatch     bool   // --batch: pre-tool JSONL batch mode (requires --stage pre-tool and --json, U2)
 
 	// suite-only flags (rejected by every other command)
 	SuiteLock          string // --lock <path> (plan/check/lock/apply)
@@ -326,6 +327,14 @@ Guard flags:
                      pre-tool judges both boundary sides for one command line from stdin,
                      of the manifest discovered from the working directory only
                      (--manifest elsewhere is exit 1 usage; unreadable input fails closed)
+  --batch            guard: pre-tool batch mode (requires --stage pre-tool and --json, else exit 1):
+                     JSONL stdin in (one JSON string per line, the command line to judge),
+                     JSONL stdout out (one faust/v1 envelope per input line — the same verdict
+                     the single-line surface serves for that line). Aggregated exit: 5 when any
+                     line denies (a malformed line — not a JSON string, empty, or over the reader
+                     limit — fails closed with guard_unreadable_input), 0 otherwise; usage and
+                     config errors (1/2/3) are served before stdin is read. Read-only: spawns
+                     nothing, writes nothing.
   --hook <kind>      guard: print an integration script wiring jai_faust guard into git or CI
                      (kind: git = POSIX sh pre-commit hook, ci = CI pre-job fragment).
                      Read-only generator: the script is the entire stdout in text mode;
@@ -876,6 +885,11 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.GuardStdin = true
+			case "--batch":
+				if !guardCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.GuardBatch = true
 			case "--suite":
 				if !guardCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)

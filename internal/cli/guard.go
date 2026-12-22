@@ -11,6 +11,13 @@ package cli
 //
 //   --stdin  : read a command line from stdin, check against deny_commands
 //   --paths  : read file paths from stdin (one per line), check against deny_paths
+//   --batch  : pre-tool batch mode (U2): JSONL stdin in (one JSON string per
+//              line, the command line to judge), JSONL stdout out (one faust/v1
+//              envelope per input line, byte-identical to the single-mode
+//              verdict for that line), aggregated exit (5 when any line denies,
+//              a malformed line fails closed with guard_unreadable_input, 0
+//              otherwise). Requires --stage pre-tool and --json (exit 1 usage
+//              otherwise); spawns nothing, writes nothing.
 //
 // Stage shorthand (optional):
 //
@@ -42,6 +49,8 @@ package cli
 
 import (
 	"bufio"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -101,8 +110,8 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 	// paths. Conflicts with every other input mode are exit 1 usage, checked
 	// first so the suite can never be silently downgraded to another mode.
 	if f.GuardSuite {
-		if f.GuardStdin || f.GuardPaths || f.GuardStage != "" || f.GuardHook != "" {
-			return usageError(prog, f, "flags --suite and --stdin/--paths/--stage/--hook are mutually exclusive: the suite judges its own cases", "guard", stdout, stderr)
+		if f.GuardStdin || f.GuardPaths || f.GuardStage != "" || f.GuardHook != "" || f.GuardBatch {
+			return usageError(prog, f, "flags --suite and --stdin/--paths/--stage/--hook/--batch are mutually exclusive: the suite judges its own cases", "guard", stdout, stderr)
 		}
 		return runGuardSuite(f, prog, stdout, stderr)
 	}
@@ -110,6 +119,9 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 	// spawn, no network, no write (invariant 9). Gated on a valid manifest
 	// (exit 2 invalid, 3 missing) but the template embeds no repo data.
 	if f.GuardHook != "" {
+		if f.GuardStdin || f.GuardPaths || f.GuardStage != "" || f.GuardBatch {
+			return usageError(prog, f, "flags --hook and --stdin/--paths/--stage/--batch are mutually exclusive", "guard", stdout, stderr)
+		}
 		return runGuardHook(f, prog, stdout, stderr)
 	}
 	// Validate flag combinations.
@@ -123,6 +135,20 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 	// explicit --stdin/--paths wins over --stage) byte-for-byte.
 	if f.GuardStage == "pre-tool" && (f.GuardStdin || f.GuardPaths) {
 		return usageError(prog, f, "flags --stage pre-tool and --stdin/--paths are mutually exclusive: pre-tool reads the command line from stdin itself", "guard", stdout, stderr)
+	}
+	// --batch is the pre-tool JSONL surface (U2): it requires --stage pre-tool
+	// (batch judges one command line per stdin line with the pre-tool verdict —
+	// no other stage has a per-line verdict shape) and --json (batch serves
+	// JSONL stdout, one faust/v1 envelope per input line). Both are usage
+	// errors, checked before stdin is read, so the gate is never silently
+	// downgraded to another mode.
+	if f.GuardBatch {
+		if f.GuardStage != "pre-tool" {
+			return usageError(prog, f, "flags --batch requires --stage pre-tool: batch judges one command line per stdin line with the pre-tool verdict", "guard", stdout, stderr)
+		}
+		if !f.JSON {
+			return usageError(prog, f, "flags --batch requires --json: batch serves JSONL stdout, one faust/v1 envelope per input line", "guard", stdout, stderr)
+		}
 	}
 	// No flag-based escape (S53): the pre-tool verdict must be a function of
 	// the repository's own manifest only. --manifest naming a different
@@ -176,8 +202,13 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 	}
 
 	// pre-tool is its own verdict shape (S51): it judges both sides of
-	// boundaries for one command line and serves the verdict only.
+	// boundaries for one command line and serves the verdict only. --batch is
+	// the JSONL surface of the same verdict (U2): one input line in, one
+	// byte-identical envelope out, aggregated exit.
 	if inputMode == "pre-tool" {
+		if f.GuardBatch {
+			return runGuardPreToolBatch(f, prog, mp, boundaries, stdout, stderr)
+		}
 		return runGuardPreTool(f, prog, mp, boundaries, stdout, stderr)
 	}
 
@@ -262,37 +293,133 @@ func runGuardPreTool(f flags, prog string, manifestPath string, boundaries *mani
 		// unknown input is never judged clean.
 		return writePreToolUnreadable(f, err, stdout)
 	}
+	data, code := judgePreToolLine(cmdline, boundaries, manifestPath)
+	writePreToolVerdict(f, data, stdout)
+	return code
+}
+
+// judgePreToolLine judges ONE command line with the pre-tool rule and returns
+// the verdict data plus the exit code the single-line surface serves for it
+// (0 allow, 5 deny). Shared by `--stage pre-tool` and `--stage pre-tool
+// --batch` (U2) so a batch line is byte-identical to the single-mode verdict
+// for the same command line: the verdict semantics never change between the
+// two surfaces.
+func judgePreToolLine(cmdline string, boundaries *manifest.Boundaries, manifestPath string) (preToolData, int) {
 	limits := guard.PreToolLimits()
 	if cmdline == "" {
 		// Empty input: nothing to judge, allow (same reading as --stdin).
-		writePreToolVerdict(f, preToolData{
+		return preToolData{
 			Stage:      "pre-tool",
 			Decision:   "allow",
 			Violations: []guard.Violation{},
 			Limits:     limits,
-		}, stdout)
-		return 0
+		}, 0
 	}
 	violations := guard.CheckCommandLine(cmdline,
 		boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys),
 		boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys),
 		filepath.Dir(manifestPath))
 	if len(violations) > 0 {
-		writePreToolVerdict(f, preToolData{
+		return preToolData{
 			Stage:      "pre-tool",
 			Decision:   "deny",
 			Violations: violations,
 			Limits:     limits,
-		}, stdout)
-		return 5
+		}, 5
 	}
-	writePreToolVerdict(f, preToolData{
+	return preToolData{
 		Stage:      "pre-tool",
 		Decision:   "allow",
 		Violations: []guard.Violation{},
 		Limits:     limits,
-	}, stdout)
-	return 0
+	}, 0
+}
+
+// runGuardPreToolBatch implements `jai_faust guard --stage pre-tool --batch`
+// (U2 of odd/tasks/faust-backlog-sweep.md): JSONL stdin in, JSONL stdout out.
+// Each input line is one JSON string — the command line to judge — and each
+// output line is the faust/v1 envelope the single-line surface serves for that
+// command line, byte-identical (same rule, reason and data.next fields), built
+// through the same judgePreToolLine/preToolEnvelope path. Aggregated exit:
+// 5 when any line denies (including a malformed line failing closed), 0
+// otherwise; usage/config errors (1/2/3) were served before stdin was read, so
+// the loop only ever yields 0 or 5 — the same code single mode uses for a
+// deny, no new exit code (invariant 2).
+//
+// A malformed input line fails closed for that line, consistent with the
+// existing "unreadable input denies" behavior: a line that is not a JSON
+// string (including a JSON number, object or null), an empty or
+// whitespace-only line, or a line over the documented 1 MiB reader limit
+// serves the fail-closed verdict — decision deny, error code
+// guard_unreadable_input, exit 5 contribution — and the stream continues with
+// the next line. A read error mid-stream makes the remainder unreadable: one
+// fail-closed verdict line names the error and the stream stops. Empty stdin
+// serves zero verdict lines and exits 0. Batch spawns nothing and writes
+// nothing (invariant 9): it judges with the same guard checks as the verdict
+// paths and never executes a judged line.
+func runGuardPreToolBatch(f flags, prog string, manifestPath string, boundaries *manifest.Boundaries, stdout, stderr io.Writer) int {
+	exit := 0
+	reader := bufio.NewReader(os.Stdin)
+	for {
+		line, err := reader.ReadString('\n')
+		switch {
+		case err == nil:
+			// A complete line (trailing newline included): judge it.
+			if code := judgeBatchLine(f, strings.TrimSuffix(line, "\n"), boundaries, manifestPath, stdout); code != 0 {
+				exit = 5
+			}
+		case err == io.EOF:
+			// End of stream: a final line without a trailing newline is still
+			// a line; an empty tail is not.
+			if line != "" {
+				if code := judgeBatchLine(f, line, boundaries, manifestPath, stdout); code != 0 {
+					exit = 5
+				}
+			}
+			return exit
+		default:
+			// Read error: the remainder of the stream is unreadable. Fail
+			// closed with one verdict line naming the error, then stop —
+			// unknown never looks clean.
+			writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("stdin read error: %v", err)))
+			return 5
+		}
+	}
+}
+
+// judgeBatchLine serves the verdict envelope for ONE batch input line and
+// returns the exit code it contributes to the aggregate (0 allow, 5 deny or
+// malformed). A malformed line fails closed with the guard_unreadable_input
+// verdict; a valid JSON string is judged through the shared pre-tool path, so
+// the envelope is byte-identical to the single-mode verdict for the same
+// command line.
+func judgeBatchLine(f flags, line string, boundaries *manifest.Boundaries, manifestPath string, stdout io.Writer) int {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		// Empty or whitespace-only line: not a JSON string — fail closed.
+		writeJSON(stdout, preToolUnreadableEnvelope(f, errors.New("input line is empty: a batch line must be one JSON string, the command line to judge")))
+		return 5
+	}
+	if len(line) > preToolScannerCap {
+		// Over the documented reader limit: unreadable, fail closed.
+		writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("input line exceeds the %d-byte reader limit", preToolScannerCap)))
+		return 5
+	}
+	var doc any
+	if err := json.Unmarshal([]byte(line), &doc); err != nil {
+		writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("input line is not valid JSON (%v)", err)))
+		return 5
+	}
+	cmdline, ok := doc.(string)
+	if !ok {
+		// Valid JSON but not a string (number, object, array, null): the
+		// batch input is JSONL of command lines, so this fails closed.
+		writeJSON(stdout, preToolUnreadableEnvelope(f, errors.New("input line is not a JSON string: a batch line must be one JSON string, the command line to judge")))
+		return 5
+	}
+	data, code := judgePreToolLine(strings.TrimSpace(cmdline), boundaries, manifestPath)
+	writeJSON(stdout, preToolEnvelope(f, data))
+	return code
 }
 
 // preToolScannerCap is the documented command-line size the pre-tool reader
@@ -324,6 +451,19 @@ func readPreToolLine(r io.Reader) (string, error) {
 // data.decision "deny" under error code guard_unreadable_input naming the
 // reason, or one text line saying deny and why. Unknown never looks clean.
 func writePreToolUnreadable(f flags, reason error, stdout io.Writer) int {
+	if f.JSON {
+		writeJSON(stdout, preToolUnreadableEnvelope(f, reason))
+		return 5
+	}
+	fmt.Fprintf(stdout, "guard pre-tool: deny (unreadable input: %v)\n", reason)
+	return 5
+}
+
+// preToolUnreadableEnvelope builds the fail-closed envelope for a command line
+// that could not be read (error code guard_unreadable_input, exit 5). Shared
+// by the single-line surface and the batch surface (U2): a malformed batch
+// line carries the same named verdict the single-line unreadable path serves.
+func preToolUnreadableEnvelope(f flags, reason error) Envelope {
 	data := preToolData{
 		Stage:      "pre-tool",
 		Decision:   "deny",
@@ -331,30 +471,25 @@ func writePreToolUnreadable(f flags, reason error, stdout io.Writer) int {
 		Limits:     guard.PreToolLimits(),
 		Provenance: provenanceDeclared,
 	}
-	if f.JSON {
-		writeJSON(stdout, Envelope{
-			Schema:   "faust/v1",
-			Command:  "guard",
-			OK:       false,
-			Data:     data,
-			Warnings: []string{},
-			Error: &EnvelopeError{
-				Code:      "guard_unreadable_input",
-				Message:   fmt.Sprintf("pre-tool: command line could not be read (%v); the verdict fails closed — unknown input is never clean", reason),
-				Retryable: false,
-			},
-			Meta: Meta{ExitCode: 5},
-			Next: []NextEntry{{
-				By:      "user",
-				Command: nil,
-				Description: "feed one command line within the reader's limit (1 MiB); " +
-					"jai_faust serves the verdict, the harness that wires the gate decides",
-			}},
-		})
-		return 5
+	return Envelope{
+		Schema:   "faust/v1",
+		Command:  "guard",
+		OK:       false,
+		Data:     data,
+		Warnings: []string{},
+		Error: &EnvelopeError{
+			Code:      "guard_unreadable_input",
+			Message:   fmt.Sprintf("pre-tool: command line could not be read (%v); the verdict fails closed — unknown input is never clean", reason),
+			Retryable: false,
+		},
+		Meta: Meta{ExitCode: 5},
+		Next: []NextEntry{{
+			By:      "user",
+			Command: nil,
+			Description: "feed one command line within the reader's limit (1 MiB); " +
+				"jai_faust serves the verdict, the harness that wires the gate decides",
+		}},
 	}
-	fmt.Fprintf(stdout, "guard pre-tool: deny (unreadable input: %v)\n", reason)
-	return 5
 }
 
 // sameManifestFile reports whether two manifest paths name the same file:
@@ -382,6 +517,26 @@ func sameManifestFile(given, discovered string) bool {
 // in text mode, one tight line per violation carrying rule, pattern, input
 // and the failure-as-instruction reason (never a dump, S4).
 func writePreToolVerdict(f flags, data preToolData, stdout io.Writer) {
+	if f.JSON {
+		writeJSON(stdout, preToolEnvelope(f, data))
+		return
+	}
+	if data.Decision == "allow" {
+		fmt.Fprintln(stdout, "guard pre-tool: allow (no violations)")
+		return
+	}
+	fmt.Fprintf(stdout, "guard pre-tool: deny (%d violation(s))\n", len(data.Violations))
+	for _, v := range data.Violations {
+		fmt.Fprintln(stdout, v.TextLine())
+	}
+}
+
+// preToolEnvelope builds the faust/v1 envelope for a pre-tool verdict — the
+// exact document the single-line surface serves (provenance last, the additive
+// data.next remediation text on a deny, the guard_violations error on a deny).
+// Shared by the single-line surface and the batch surface (U2) so a batch line
+// is byte-identical to the single-mode verdict for the same command line.
+func preToolEnvelope(f flags, data preToolData) Envelope {
 	data.Provenance = provenanceDeclared
 	// S4 (agent contract ergonomics): the deny verdict carries the additive
 	// data.next remediation text, one entry per violation reason (the
@@ -394,43 +549,32 @@ func writePreToolVerdict(f flags, data preToolData, stdout io.Writer) {
 			}
 		}
 	}
-	if f.JSON {
-		env := Envelope{
-			Schema:   "faust/v1",
-			Command:  "guard",
-			OK:       data.Decision == "allow",
-			Data:     data,
-			Warnings: []string{},
-			Meta:     Meta{ExitCode: 0},
-			Next:     []NextEntry{},
+	env := Envelope{
+		Schema:   "faust/v1",
+		Command:  "guard",
+		OK:       data.Decision == "allow",
+		Data:     data,
+		Warnings: []string{},
+		Meta:     Meta{ExitCode: 0},
+		Next:     []NextEntry{},
+	}
+	if data.Decision == "deny" {
+		env.OK = false
+		env.Meta = Meta{ExitCode: 5}
+		env.Error = &EnvelopeError{
+			Code:      "guard_violations",
+			Message:   fmt.Sprintf("pre-tool: %d violation(s) detected (advisory)", len(data.Violations)),
+			Retryable: false,
 		}
-		if data.Decision == "deny" {
-			env.OK = false
-			env.Meta = Meta{ExitCode: 5}
-			env.Error = &EnvelopeError{
-				Code:      "guard_violations",
-				Message:   fmt.Sprintf("pre-tool: %d violation(s) detected (advisory)", len(data.Violations)),
-				Retryable: false,
-			}
-			env.Next = []NextEntry{{
-				By:      "user",
-				Command: nil,
-				Description: "the verdict is served, never enforced by jai_faust: the harness decides; " +
-					"a boundary deny is revisable through the committed manifest (edit boundaries or do not declare the boundary); " +
-					"an always_blocked tier command is hardcoded in code: no manifest, grant or flag lifts it",
-			}}
-		}
-		writeJSON(stdout, env)
-		return
+		env.Next = []NextEntry{{
+			By:      "user",
+			Command: nil,
+			Description: "the verdict is served, never enforced by jai_faust: the harness decides; " +
+				"a boundary deny is revisable through the committed manifest (edit boundaries or do not declare the boundary); " +
+				"an always_blocked tier command is hardcoded in code: no manifest, grant or flag lifts it",
+		}}
 	}
-	if data.Decision == "allow" {
-		fmt.Fprintln(stdout, "guard pre-tool: allow (no violations)")
-		return
-	}
-	fmt.Fprintf(stdout, "guard pre-tool: deny (%d violation(s))\n", len(data.Violations))
-	for _, v := range data.Violations {
-		fmt.Fprintln(stdout, v.TextLine())
-	}
+	return env
 }
 
 // boundaryRules converts a manifest boundary list plus its optional why
