@@ -396,6 +396,81 @@ func TestGuardBatchVerdictsByteIdenticalToSingleMode(t *testing.T) {
 	}
 }
 
+// ---- trim parity: whitespace-padded command strings --------------------------
+
+// TestGuardBatchWhitespacePaddedCommandTrimsToSingleModeParity pins the
+// trim-parity rule the independent verifier flagged (T1 follow-up of
+// odd/tasks/faust-backlog-sweep.md, L6 advisory): both surfaces TrimSpace the
+// command line before judging, so a batch JSONL line whose command string is
+// whitespace-padded (e.g. "  ls -la  ") must yield the SAME faust/v1 envelope
+// as single-mode judging of the trimmed command ("ls -la").
+//
+// This pins EXISTING behavior (stated TDD exception: no RED phase applies —
+// the behavior already ships; the test is a pin). The padded allow line pins
+// the allow reading; the padded deny line pins the surface the trim actually
+// protects: a tier violation carries the judged command line in
+// violations[].input, so an untrimmed batch line would serialize the padding
+// into the envelope and break byte-identity with single mode.
+func TestGuardBatchWhitespacePaddedCommandTrimsToSingleModeParity(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, guardManifest)
+	env := runtimeEnv(t)
+
+	cases := []struct {
+		name    string
+		padded  string // the whitespace-padded command string the batch line carries
+		trimmed string // the same command line without padding, judged in single mode
+	}{
+		{"allow", "  ls -la  ", "ls -la"},
+		{"deny", "  git push --force origin main  ", "git push --force origin main"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Single mode judges the trimmed command line.
+			single := runPreTool(t, bin, repo, env, tc.trimmed, "--json")
+			if single.stderr != "" {
+				t.Fatalf("single mode stderr for %q: %q", tc.trimmed, single.stderr)
+			}
+			// Batch receives the SAME command line, whitespace-padded, as one
+			// JSON string: the envelope must be byte-identical to single mode.
+			in, err := json.Marshal(tc.padded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := runGuardBatch(t, bin, repo, env, string(in)+"\n", "--json")
+			if r.exit != single.exit {
+				t.Fatalf("batch exit = %d, want %d (single mode of the trimmed command %q): stdout %q", r.exit, single.exit, tc.trimmed, r.stdout)
+			}
+			if r.stdout != single.stdout {
+				t.Fatalf("whitespace-padded batch line must yield the same envelope as single mode of the trimmed command %q:\nbatch:  %q\nsingle: %q", tc.trimmed, r.stdout, single.stdout)
+			}
+			docs := batchJSONLines(t, r)
+			if len(docs) != 1 {
+				t.Fatalf("expected 1 verdict line, got %d: %q", len(docs), r.stdout)
+			}
+			wantDecision := "allow"
+			if tc.name == "deny" {
+				wantDecision = "deny"
+			}
+			if d := batchLineDecision(t, docs[0]); d != wantDecision {
+				t.Fatalf("decision = %q, want %q", d, wantDecision)
+			}
+			// The deny case pins the mechanism explicitly: the violation's
+			// input is the TRIMMED command line, never the padded one.
+			if tc.name == "deny" {
+				vs, _ := docs[0]["data"].(map[string]any)["violations"].([]any)
+				if len(vs) != 1 {
+					t.Fatalf("expected 1 tier violation, got %d: %v", len(vs), vs)
+				}
+				v, _ := vs[0].(map[string]any)
+				if v["input"] != tc.trimmed {
+					t.Fatalf("violation input = %v, want the trimmed command line %q (padding must not ride into the envelope)", v["input"], tc.trimmed)
+				}
+			}
+		})
+	}
+}
+
 // ---- usage errors: --batch requires --stage pre-tool and --json ---------------
 
 func TestGuardBatchUsageErrors(t *testing.T) {
