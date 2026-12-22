@@ -263,8 +263,13 @@ func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 	nearestStatus, nearestByID := capabilityStates(store, nearestCaps)
 	var parentStatus map[string]string
 	var parentByID map[string]suite.Capability
+	var parentCaps []suite.Capability
 	if parent != nil {
-		parentCaps := suite.Resolve(parent.m, parent.root)
+		// Resolve the parent's capabilities once per session Resolve and share
+		// the result with composeCapabilities (faust-scalability-pass T3/S4):
+		// the status mapping and the composed document must never re-read the
+		// same skill/subagent files twice.
+		parentCaps = suite.Resolve(parent.m, parent.root)
 		parentStatus, parentByID = capabilityStates(store, parentCaps)
 	}
 
@@ -275,7 +280,7 @@ func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 		Tools:              composeTools(nearest, parent),
 		Subagents:          composeSubagents(nearest, parent, nearestStatus, parentStatus, nearestByID, parentByID, store),
 		Prompts:            composePrompts(nearest, parent),
-		Capabilities:       composeCapabilities(nearest, nearestCaps, nearest.root, parent, parentByID, store),
+		Capabilities:       composeCapabilities(nearest, nearestCaps, nearest.root, parent, parentCaps, parentByID, store),
 		ContractGeneration: schema.ContractGeneration(),
 	}
 	// harness-major T1: the auto-injectable procedures section, composed by
@@ -582,9 +587,11 @@ func composeProcedures(nearest, parent *loadedManifest) ([]Procedure, error) {
 // composeCapabilities lists the nearest repo's capabilities first (sorted by
 // id from suite.Resolve), then the parent's capabilities the nearest does not
 // declare, each tagged with the repo that declared it and the store-computed
-// status.
+// status. The parent's capabilities arrive resolved by the caller (the single
+// suite.Resolve of faust-scalability-pass T3/S4); this function never
+// re-resolves them.
 func composeCapabilities(nearest *loadedManifest, nearestCaps []suite.Capability, nearestRoot string,
-	parent *loadedManifest, parentByID map[string]suite.Capability, store *grant.Store) []Capability {
+	parent *loadedManifest, parentCaps []suite.Capability, parentByID map[string]suite.Capability, store *grant.Store) []Capability {
 	out := make([]Capability, 0, len(nearestCaps))
 	seen := map[string]bool{}
 	for _, c := range nearestCaps {
@@ -592,7 +599,6 @@ func composeCapabilities(nearest *loadedManifest, nearestCaps []suite.Capability
 		out = append(out, capabilityOf(c, "nearest", nearestRoot, store))
 	}
 	if parent != nil {
-		parentCaps := suite.Resolve(parent.m, parent.root)
 		for _, c := range parentCaps {
 			if seen[c.ID] {
 				continue
