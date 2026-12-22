@@ -2012,3 +2012,113 @@ This distinction is a property of the standard, not a gap: faust is the PDP
 and the reference implementation of the standard, not the enforcement point
 (§8.1). A capability faust does not apply is not a capability faust fails to
 deliver — applying it is the consumer's state by construction.
+
+---
+
+## 15. Public interfaces
+
+§13.1 names the INTERFACES layer: the public protocols through which consumers
+integrate with Faust. This section states that layer as one versioned contract,
+grouped by consumer. Every interface below is part of the standard — not an
+implementation detail of the reference binary — and every one is bounded by the
+invariants of §9: reads never execute (invariant 9), nothing stays resident
+(invariant 11), the repo requests and the machine grants (invariants 6-7).
+The compatibility rule that governs all of them is §15.6.
+
+### 15.1 CLI + JSON envelopes
+
+The `jai_faust` command tree (§4.3) and the `faust/v1` JSON envelope (§4.2)
+are the primary interface: every read command serves exactly one JSON document
+on stdout with the fixed envelope shape — every member always present, success
+or failure — and the exit-code contract (§4.4) is the machine-readable
+outcome: 0 ok, 1 usage, 2 invalid config, 3 not found, 4 external failure,
+5 capability not granted. A consumer that can run a command and read stdout
+consumes the whole standard through this interface. Bounds: reads never
+execute (§4.3 class column, invariant 9); every write accepts `--dry-run` and
+is atomic (temp + validate + rename, §4.7); no daemon, nothing resident
+(invariant 11). **Stability: stable** — shipped since v1.0.0, meaning fixed
+inside the major version (§4.4, invariant 2), and the envelope is tested on
+every read command including failure paths.
+
+### 15.2 Served schemas
+
+`jai_faust schema --json` serves the contract itself: the command tree, the
+exit-code and error-code registries, the manifest JSON Schema
+(`manifest_schema`), the receipt schema (`receipt_schema`) and
+`contract_generation` — the computed identifier binding the served contract to
+the binary that serves it. A consumer programs against the served schema,
+never against a copy. Bounds: a pure read — reads no manifest, spawns nothing,
+writes nothing, byte-identical on repeat (§4.3). **Stability: stable** — the
+served document is the contract (§13.1) and its shape is pinned by the served
+registries themselves.
+
+### 15.3 MCP tools and resources
+
+`jai_faust mcp --serve` is a long-lived stdio MCP server exposing exactly the
+granted capabilities: one tool per granted capability (sanitized capability
+id), and a tool call for an ungranted capability returns an MCP error rather
+than spawning it. When at least one skills capability is granted the server
+declares the MCP Skills extension (`io.modelcontextprotocol/skills`) and
+serves `skills/list` and `skills/get` over granted skills only, plus one
+`skill://` resource per granted skill. The `guard_verdict` tool serves the
+pre-tool verdict read-only: exactly one of `command` or `path` in, the
+decision and the violated rule out — it never executes the judged line. Bounds:
+the server exposes only what the machine has granted (invariants 6-7); it
+spawns nothing for an ungranted capability; `guard_verdict` is a read (§4.3,
+invariant 9). **Stability: the capability tools and the Skills extension are
+stable** (shipped since v1.0.0, present in the published v1.5.0);
+**`guard_verdict` is experimental** (added after v1.5.0, main-only).
+
+### 15.4 ACP connectors
+
+`jai_faust acp connect` (§10.16) is the ACP connector interface: one bounded
+JSON-RPC 2.0 exchange per invocation against the declared `acp` endpoint, the
+response wrapped into the `faust/v1` envelope. Two transports: http (ONE POST,
+ONE response read back bounded at 1 MiB, no child process of any kind) and
+`stdio://` (spawns the declared connector child — absolute command path only —
+writes the ONE request, reads the ONE response, reaps the child before
+returning). Bounds: grant-gated under `acp/<endpoint-hash>` — without a
+matching grant no request is sent and no child is started (exit 5); ONE
+request and ONE response per invocation, no multi-turn session, no state
+between invocations, nothing resident (invariant 11). **Stability: the http
+transport is stable** (shipped in v1.5.0); **the stdio transport and
+`env_policy` are experimental** (main-only, not in the published v1.5.0
+binary).
+
+### 15.5 Events / audit stream
+
+The machine audit log (§8.7) is an interface consumers can read: an
+append-only JSONL stream in the machine state dir carrying pre-tool verdict
+events and execution events, each event hash-chained by the additive
+`prev_sha256` tail field (§10.17) so an external reader can detect a tampered,
+removed or reordered event. `audit show` is the supported reader: it verifies
+the chain over the full sequence (the rotated generations included, in chain
+order) and serves the events plus the chain result — `valid`, `verified`
+count, `broken_at` — as one `faust/v1` document. Bounds: the log is
+observability, never a gate — fail-open by default (§10.17 `audit.policy`),
+the command text is never logged (only its sha256 fingerprint), rotation is
+deterministic and on-write (no daemon, invariant 11), and `audit show` is an
+observational read: writes nothing, spawns nothing. **Stability: the audit log
+itself is stable** (shipped in v1.5.0); **the hash chain, `audit.policy` and
+`audit show` are experimental** (added after v1.5.0, main-only).
+
+### 15.6 Versioning and compatibility
+
+The interface layer is a versioned contract, and the rule is explicit:
+**within a major version the interface layer is additive-only.** New commands,
+new flags, new envelope members, new tools, new resources, new event fields
+and new error codes may be added; new struct members carry `omitempty` so an
+undeclared manifest's output stays byte-identical. Any breaking change —
+removal or rename of an existing member, tool, resource, field or exit code,
+or a semantic change of an existing one — requires a new major version and a
+SPEC revision first (§9: breaking an invariant is a breaking change to the
+contract and requires an explicit SPEC revision first). The exit-code contract
+is the strictest case: codes 0-5 never change meaning inside a major version
+and no code is ever added inside 0-5 (§4.4).
+
+The stability markings above are honest as of the shipped tree: **stable**
+means the member ships in the published release line (v1.5.0) and is pinned by
+tests; **experimental** means it ships on `main` only and has not yet proven a
+full release cycle. The additive-only rule binds experimental members too —
+they are never removed or reinterpreted inside a major version — but a consumer
+that needs a guarantee waits for the next major release.
