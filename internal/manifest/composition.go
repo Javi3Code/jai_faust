@@ -31,6 +31,12 @@ package manifest
 //     wins with an empty result (the session layer's section-presence rule);
 //     an absent member inherits from the next layer down.
 //
+// Resolution is nearest-only by decision: the chain starts at the referring
+// (nearest) manifest, and a parent manifest's own composition.refs are
+// intentionally not resolved, because parent manifests are the monorepo
+// directory-walk mechanism — a different axis from explicit Faust→Faust
+// composition (SPEC §14).
+//
 // A ref is resolved relative to the referring manifest's directory; `..`
 // segments are allowed (monorepo composition, SPEC §3.2), and a ref that is
 // not relative is joined under that directory rather than escaping it. Two

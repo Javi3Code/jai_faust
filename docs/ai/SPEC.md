@@ -1994,6 +1994,18 @@ The six states, in the order a capability passes through them:
 | `applied` | actually enforced or executed by a consumer. |
 | `verified` | observed evidence: audit, receipt. |
 
+**Composition scope — nearest manifest only (decision).** `composition.refs`
+(§13 principle 5) are resolved for the NEAREST manifest only: the resolution
+chain starts at the nearest manifest and follows its refs transitively, and
+the composed effective manifest is what the `resolved` state serves. A parent
+manifest's own `composition.refs` are intentionally NOT resolved and NOT
+composed into the child's effective config. This is a decision, not an
+omission: the parent manifest is the monorepo directory-walk mechanism
+(`--parent`, §10.6), a different axis from explicit Faust→Faust composition
+via `composition.refs`; composing a parent's refs into a child would
+double-apply inherited contracts and surprise the reader, so nearest-only is
+the deliberate rule.
+
 ### 14.1 What faust provides today
 
 - **declared / resolved / authorized / exposed** — faust provides all four
