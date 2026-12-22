@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [1.5.0](#150---2026-12-22) | 2026-12-22 | Add the memory and acp execution halves, the U6 run-receipt audit events and the acp capability/grant fix. |
 | [1.4.0](#140---2026-12-22) | 2026-12-22 | Add the guard batch JSONL mode, the append-only audit log and the restrict-only agent_profile surface. |
 | [1.3.0](#130---2026-12-22) | 2026-12-22 | Add declarative budgets, triggers/procedures, hooks, agent, harness, acp and memory surfaces; fix guard force-push and branch deletion. |
 | [1.2.3](#123---2026-12-20) | 2026-12-20 | Publish the audit and spec documentation. |
@@ -26,6 +27,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | [1.0.0](#100---2026-12-20) | 2026-12-20 | First public release of the machine-checkable contract layer. |
 
 ## [Unreleased]
+
+## [1.5.0] - 2026-12-22
+
+### Added
+
+- **memory:** add `jai_faust memory put|get|list` — the first EXECUTION half, a file backend under a `memory/<backend>` machine grant; atomic writes, idempotent put, dry-run and an advisory ttl; exit 5 with no I/O when ungranted (cb0afda).
+- **acp:** add `jai_faust acp connect [--request <file>]` — the second EXECUTION half, a single bounded JSON-RPC 2.0 exchange over HTTP under an `acp/<endpoint-hash>` machine grant; a hand-rolled client with no new dependency; named exit-4 failure codes (`acp_unreachable`, `acp_timeout`, `acp_protocol_error`, `acp_rpc_error`); the stdio connector spawning is recorded as an open loop (b064543).
+- **audit:** add the U6 run-receipt execution events — kind, capability, fingerprint, verdict, grant_state and timestamp in the existing append-only audit stream for launch, memory and acp; fail-open with shared rotation; pre-commit and pre-push stay silent (61c6eab).
+
+### Fixed
+
+- **acp:** make the capability display and the grant paths match the gate exactly — non-http(s) acp endpoints emit no capability and are not grantable (dbca579, 50d1da4).
+
+### Tests
+
+- **memory:** pin the verifier-probed regression cases — expired grant, gate/grant fingerprint equality, atomic fail-closed and ttl (b137862).
+- **suite:** pin the execution capability fingerprint equality with the gate (6cecd3a).
+
+### Changed
+
+- **ci:** re-baseline the doc-refs lock (github-oidc 4653abb4, github-attestations 192087d7) and pin `permissions: contents: read` in the CI workflow (fc08985).
+
+### Docs
+
+- **docs:** README doc-refs paragraph and capability-map legend; optional documentation-only `why` on SuiteCase with 8 rm-destructive-target corpus annotations (a5b61fb).
+
+---
 
 ## [1.4.0] - 2026-12-22
 
