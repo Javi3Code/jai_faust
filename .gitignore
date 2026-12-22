@@ -29,6 +29,10 @@ coverage.*
 # the refreshed announcement cut stays trackable under docs/promo/ (same
 # directory-reinclude rule as above: the negation must name the directory)
 !/docs/promo/
+# the 2026-12-21 announcement video is broken and the good cut lives in the
+# design repo; keep this copy out of the repo (the markdown briefs, storyboard,
+# verdict and poster stay tracked). Last-match-wins overrides the re-inclusion.
+/docs/promo/faust-promo-2026-12-21.mp4
 # derived knowledge output of the doc-refs refresh tool (tools/docrefs/):
 # a regenerable cache that must never be committed; the four published
 # docs/ai/ documents above stay trackable
