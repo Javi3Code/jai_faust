@@ -122,7 +122,7 @@ silently drop a boundary.
 | `hooks` | object | no | declarative hooks surface: `pre_commit`, `pre_push`, `ci` — each a repo-relative script path or `{cmd}` inline command (§10.9). Never executed by jai_faust; `hooks emit` renders installable artifacts. |
 | `harness` | []object | no | declarative harness composition: `{kind, gate?, stage?, when?}` — deterministic + probabilistic stages as config (§10.11). Never executed; a probabilistic stage is DECLARED ONLY. |
 | `acp` | object | no | declarative ACP connector surface: `{enabled?, endpoint?, protocol?, capabilities?}` — declares how a connector would speak ACP (Agent Client Protocol, JSON-RPC editor↔agent, protocol v1) (§10.12). DECLARED ONLY: never connects, no socket, no LLM call. |
-| `memory` | object | no | declarative memory protocol surface: `{backend, endpoint?, scope?, ttl_seconds?}` — declares how a memory protocol would be reached ("especie de hermes" pointed at from the faust YAML) (§10.13). DECLARED ONLY: never reads or writes memory, no socket, nothing started. |
+| `memory` | object | no | declarative memory protocol surface: `{backend, endpoint?, scope?, ttl_seconds?}` — declares how a memory protocol would be reached ("especie de hermes" pointed at from the faust YAML) (§10.13). The surface declaration is inert knowledge; the execution half (§10.15) reads and writes memory through the declared endpoint under the `memory/<backend>` machine grant — backend `none` is a documented no-op, an unimplemented backend is a config error. |
 | `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
 | `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
 | `budgets` | object | no | Declarative budget declarations: `max_tokens`, `max_commands`, `max_wall_seconds`, `max_writes_bytes` (§3.3). Absence = unlimited; never enforced by jai_faust. |
@@ -455,6 +455,9 @@ produce; the idempotency statement is what the second run does.
 | `grant` | write (machine) | `--list`, `--add`, `--allow <cap>`, `--revoke <cap>`, `--all`, `--propose <cap>`, `--pending`, `--json`, `--dry-run` | 0, 1, 2, 3, 5 | Granting an already-granted capability is a no-op; revoking an absent grant exits 3 with no write. `--propose` writes a pending proposal in the state dir and grants nothing. |
 | `launch <name>` | write | `--json`, `--dry-run`, `--task <s>` | 0, 1, 2, 4, 5 | Spawns a declared agent under its `agents/<name>` grant (§10.3). A launch whose recorded pidfile and fingerprint match is an idempotent no-op, exit 0; a changed declaration changes the fingerprint and is refused (exit 5) until re-granted. `--dry-run` needs no grant. |
 | `job <id>` | write | `--json`, `--dry-run` | 0, 1, 2, 4, 5 | Runs a declared job under its `jobs/<id>` grant (§10.4); the `depends_on` closure runs first, in dependency order. Matching fingerprint: no-op, exit 0. `--dry-run` needs no grant. |
+| `memory put <key> <value>` | write | `--json`, `--dry-run` | 0, 1, 2, 3, 4, 5 | Writes one memory record under the `memory/<backend>` grant (§10.15): the declared `file` backend stores one record per key atomically (temp+validate+rename) at the declared endpoint, else `<state dir>/memory/`; `ttl_seconds` rides as advisory data, never a reaper. Idempotent: an identical put writes nothing (`changed:false`, exit 0). No `memory` surface: exit 2; backend `none`: documented no-op, exit 0, no I/O; an unimplemented backend: exit 2. Grant checked before any storage I/O: absent grant exits 5, no file created. `--dry-run` performs no write and needs no grant. |
+| `memory get <key>` | read | `--json` | 0, 1, 2, 3, 4, 5 | Reads one memory record under the `memory/<backend>` grant; `--json` serves the record (key, value, backend, advisory `ttl_seconds`). Missing key: exit 3. Backend `none`: documented no-op, exit 0, no I/O. |
+| `memory list` | read | `--json` | 0, 1, 2, 3, 4, 5 | Lists the store keys (sorted) + count under the `memory/<backend>` grant; an empty store is an empty array, never null. Backend `none`: documented no-op, exit 0, no I/O. |
 | `mcp` | read / serve | `--list`, `--serve`, `--json` | 0, 2, 5 | `--list` is read-only. `--serve` is a long-lived stdio server that exposes exactly the granted capabilities; a tool call for an ungranted capability returns an MCP error rather than spawning it. |
 
 Every command that reads has `--json`. Every command that writes accepts
@@ -1352,11 +1355,13 @@ write memory.
   documented examples are not a closed set), `endpoint` string, `scope`
   string, `ttl_seconds` integer. Every member except `backend` is optional;
   the surface itself is optional.
-- **DECLARED ONLY**: jai_faust never reads or writes memory, never opens a
-  socket, never starts a memory backend and never calls a memory provider
-  (execution is a later unit). The surface is config/knowledge, never an
-  activation surface: no capability, no fingerprint, no grant interaction, no
-  exit-code change, no spawn behavior (invariant 9).
+- **DECLARED ONLY at the surface**: the surface itself is config/knowledge —
+  `show` and `session` render it and nothing else reads it. The EXECUTION
+  half ships in §10.15 (`jai_faust memory put|get|list`): the `file` backend
+  reads and writes memory through the declared endpoint, gated by the
+  `memory/<backend>` machine grant. The declaration alone remains inert:
+  declaring the surface creates no grant and enables nothing, and nothing
+  executes without the grant (invariants 6-7, 9).
 - **Strict decode** like the rest of the document: an unknown member under
   `memory` is `unknown_field` (exit 2); a `memory` surface without a `backend`
   is `missing_field` (exit 2); a non-string `backend`/`endpoint`/`scope` or a
@@ -1427,6 +1432,67 @@ manifest's own `boundaries`.
   `agent_profile: deny_paths=… deny_commands=… deny_classes=… why=…` line.
   A manifest without `agent_profile` renders byte-identically everywhere:
   the key is absent, not empty.
+
+### 10.15 The memory execution surface (E2)
+
+`jai_faust memory put|get|list` (E2 of `odd/tasks/faust-execution-halves.md`,
+S1+S3) is the first EXECUTION half of the declared `memory` surface (§10.13):
+the surface stops being declaration-only knowledge and becomes a grant-gated
+read/write command. It ships under the machine-grant trust model — the repo
+requests, the machine grants (invariants 6-7).
+
+- **Surface resolution**: the command reads the declared `memory` surface
+  (`{backend, endpoint?, scope?, ttl_seconds?}`) from the validated manifest.
+  No `memory` surface → exit 2 (config: no memory backend declared).
+- **Backends shipped in v1**: `file` only (S3). Backend `none` is the
+  documented no-op: every verb exits 0 with no I/O of any kind and no grant
+  consulted. ANY other backend string → exit 2: the backend string is free
+  (§10.13), but jai_faust only implements the backends it ships, and an
+  unimplemented backend is a config error, never a silent success.
+- **Grant gate**: the capability `memory/<backend>` is checked through the
+  existing grant machinery before any storage I/O — the same fingerprint
+  function (`suite.Fingerprint` over the canonical declared-surface document)
+  and the same store the v5 `agents/<name>` / `jobs/<name>` capabilities use
+  (the `launch` precedent). No matching grant → exit 5
+  (capability_not_granted, or grant_expired) and NO file created. `--dry-run`
+  needs no grant (the launch/up precedent). A changed declared member
+  (endpoint, scope, ttl_seconds) changes the fingerprint and is refused until
+  re-granted (fail-closed drift, the agents/<name> rule).
+- **The `file` backend**: one record per key, stored as a small JSON document
+  (key, value, advisory ttl_seconds). The store root is the declared
+  `endpoint` when present, else `<state dir>/memory/` — the same machine
+  state dir that carries index.json and audit.jsonl. Writes go through
+  internal/atomicfs (temp + fsync + validate + rename, advisory lock per
+  target — invariant 3): a failed write leaves the previous record
+  byte-identical. Records are keyed by the sha256 of the key
+  (collision-free, traversal-free); the original key rides inside the record.
+- **Write-boundary exception** (recorded here, the only one): jai_faust
+  writes memory ONLY through the declared backend endpoint; nothing else
+  writes. The declared endpoint is the authorization for the write; faust
+  never writes memory anywhere else, never into the repo tree, and never into
+  another tool's files.
+- **ttl is advisory**: `ttl_seconds` is stored with the record as data. It is
+  NEVER a reaper — no daemon, no watcher, no background expiry (invariant
+  11). An expired record is simply still there until it is overwritten.
+- **Verbs and idempotency** (invariant 5):
+  - `memory put <key> <value>` — write. Atomic; idempotent: the same put
+    twice leaves byte-identical state and the second run exits 0 with
+    `changed:false` (action `unchanged`). `--dry-run` performs no write and
+    needs no grant (action `would_write`).
+  - `memory get <key>` — read. `--json` serves the faust/v1 envelope with
+    the record (key, value, backend, advisory ttl_seconds). Missing key →
+    exit 3.
+  - `memory list` — read. `--json` serves keys (sorted) + count. An empty
+    store → exit 0 with an empty array, never null.
+- **Exit codes** (the fixed six, §4.4): 0 ok (including the `none` no-op and
+  the idempotent put), 1 usage, 2 config_invalid (no surface, unimplemented
+  backend, invalid manifest, unusable grants file), 3 not_found (missing
+  manifest, missing key), 4 external_failure (storage read/write failure),
+  5 capability_not_granted / grant_expired. No new codes.
+- **Granting**: `jai_faust grant --allow memory/<backend>` (the owner's act)
+  grants the capability the gate checks — the grant paths resolve the memory
+  capability through the same one function the gate uses, so they can never
+  disagree on the fingerprint.
 
 ---
 

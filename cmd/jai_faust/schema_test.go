@@ -1063,7 +1063,7 @@ func TestServedCommandTreeCarriesAgentRow(t *testing.T) {
 		"scan", "up", "down", "status", "plan", "session", "hooks emit", "agent", "baseline", "delta", "check",
 		"guard", "diff check", "receipt verify",
 		"suite plan", "suite apply", "suite check", "suite lock",
-		"grant", "launch", "job", "mcp",
+		"grant", "launch", "job", "memory put", "memory get", "memory list", "mcp",
 	}
 	if strings.Join(order, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("command tree wrong:\n got: %v\nwant: %v", order, wantOrder)
