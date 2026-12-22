@@ -28,7 +28,9 @@ package guard
 // malformed: one input per case, no silent ignore); `stage` is `pre-tool` or
 // `paths` and must match the input (omitted: inferred from it — line is
 // pre-tool, paths is paths); `rule` optionally pins WHICH rule must fire and
-// is only meaningful on a deny case. Decode is strict: unknown fields at any
+// is only meaningful on a deny case; `why` is optional documentation (same
+// precedent as the `why` on manifest boundary entries): it is carried for
+// readers, never used in matching. Decode is strict: unknown fields at any
 // level are errors.
 //
 // RunSuite is read-only (invariant 9): it judges every case with the same
@@ -50,6 +52,9 @@ import (
 const SuiteSchemaID = "faust/guard-suite/v1"
 
 // SuiteCase is one expected-decision case. Exactly one of Line/Paths is set.
+// Why is optional, documentation-only text (same precedent as the `why` on
+// manifest boundary entries and Rule.Why in guard.go): it is carried for
+// readers of the suite, never used in matching or verdicts.
 type SuiteCase struct {
 	ID     string   `json:"id"`
 	Line   *string  `json:"line,omitempty"`
@@ -57,6 +62,7 @@ type SuiteCase struct {
 	Stage  string   `json:"stage,omitempty"`
 	Expect string   `json:"expect"`
 	Rule   string   `json:"rule,omitempty"`
+	Why    string   `json:"why,omitempty"`
 }
 
 // Suite is the parsed faust/guard-suite/v1 document.

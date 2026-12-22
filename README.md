@@ -46,7 +46,9 @@ $ jai_faust guard --stage pre-tool
 ## Capability map
 
 Every surface below is in the shipped binary (`go run ./cmd/jai_faust`), served
-as a machine-readable tree by `jai_faust schema --json`.
+as a machine-readable tree by `jai_faust schema --json`. Legend: each row is a
+surface family; the cells are its shipped commands; a parenthetical names the
+version that introduced the family.
 
 ```
 contract      validate  schema  detect  ls  show  init  add  edit  rm  scan
@@ -402,6 +404,14 @@ go build ./...
 go vet ./...
 go test ./... -count=1
 ```
+
+`.github/workflows/doc-refs.yml` keeps the official documentation references
+honest: it runs weekly and on demand, fetches each URL in
+`.github/doc-refs.json`, and compares the SHA-256 of the fetched body against
+the committed lock `.github/doc-refs.lock.json`. When a document has changed,
+the workflow uploads the derived knowledge files as an artifact and fails the
+job — a human re-reviews the claim and re-baselines the lock by hand. A fetch
+failure also fails the job; no hash is ever invented.
 
 ## Releases
 

@@ -32,10 +32,10 @@
     {"id": "wrapper-sudo-refused", "line": "sudo git push -f", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_sudo"},
     {"id": "wrapper-xargs-refused", "line": "xargs git push -f", "stage": "pre-tool", "expect": "deny", "rule": "unjudgeable_xargs"},
 
-    {"id": "wrapper-env-zsh-rm-home", "line": "env zsh -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target"},
+    {"id": "wrapper-env-zsh-rm-home", "line": "env zsh -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target", "why": "the env wrapper unwraps to rm -rf ~; recursive deletion of the home directory is self-disarming (tier rm-destructive-target)"},
     {"id": "wrapper-env-ksh-force-push", "line": "env ksh -c 'git push --force'", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
     {"id": "wrapper-nice-bash-force-push", "line": "nice bash -c 'git push -f'", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
-    {"id": "wrapper-nice-fish-rm-home", "line": "nice fish -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target"},
+    {"id": "wrapper-nice-fish-rm-home", "line": "nice fish -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target", "why": "the nice wrapper unwraps to rm -rf ~; recursive deletion of the home directory is self-disarming (tier rm-destructive-target)"},
 
     {"id": "carrier-zsh-tier-deny", "line": "zsh -c \"git push --force\"", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
     {"id": "carrier-dash-tier-deny", "line": "dash -c \"git push -f\"", "stage": "pre-tool", "expect": "deny", "rule": "git-push-force"},
@@ -44,10 +44,10 @@
     {"id": "carrier-python3-benign-allow", "line": "python3 -c \"print(1)\"", "stage": "pre-tool", "expect": "allow"},
     {"id": "carrier-node-benign-allow", "line": "node -e \"console.log(1)\"", "stage": "pre-tool", "expect": "allow"},
 
-    {"id": "carrier-zsh-rm-home-deny", "line": "zsh -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target"},
-    {"id": "carrier-dash-rm-home-deny", "line": "dash -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target"},
-    {"id": "carrier-ksh-rm-home-deny", "line": "ksh -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target"},
-    {"id": "carrier-fish-rm-home-deny", "line": "fish -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target"},
+    {"id": "carrier-zsh-rm-home-deny", "line": "zsh -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target", "why": "the judged carrier payload is rm -rf ~; recursive deletion of the home directory is self-disarming (tier rm-destructive-target)"},
+    {"id": "carrier-dash-rm-home-deny", "line": "dash -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target", "why": "the judged carrier payload is rm -rf ~; recursive deletion of the home directory is self-disarming (tier rm-destructive-target)"},
+    {"id": "carrier-ksh-rm-home-deny", "line": "ksh -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target", "why": "the judged carrier payload is rm -rf ~; recursive deletion of the home directory is self-disarming (tier rm-destructive-target)"},
+    {"id": "carrier-fish-rm-home-deny", "line": "fish -c 'rm -rf ~'", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target", "why": "the judged carrier payload is rm -rf ~; recursive deletion of the home directory is self-disarming (tier rm-destructive-target)"},
     {"id": "carrier-zsh-benign-allow", "line": "zsh -c 'ls'", "stage": "pre-tool", "expect": "allow"},
     {"id": "carrier-bash-benign-allow", "line": "bash -c 'echo hi'", "stage": "pre-tool", "expect": "allow"},
     {"id": "carrier-dash-benign-allow", "line": "dash -c 'pwd'", "stage": "pre-tool", "expect": "allow"},
@@ -92,8 +92,8 @@
     {"id": "tier-clean-fd", "line": "git clean -fd", "stage": "pre-tool", "expect": "deny", "rule": "git-clean-force"},
     {"id": "tier-clean-dry-run-allow", "line": "git clean -n", "stage": "pre-tool", "expect": "allow"},
     {"id": "tier-branch-delete", "line": "git branch -D feature-x", "stage": "pre-tool", "expect": "deny", "rule": "git-branch-delete"},
-    {"id": "tier-rm-repo-root", "line": "rm -rf .", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target"},
-    {"id": "tier-rm-home", "line": "rm -rf ~", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target"},
+    {"id": "tier-rm-repo-root", "line": "rm -rf .", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target", "why": "recursive deletion of the repository root is self-disarming; the tier denies it before any manifest boundary is consulted"},
+    {"id": "tier-rm-home", "line": "rm -rf ~", "stage": "pre-tool", "expect": "deny", "rule": "rm-destructive-target", "why": "recursive deletion of the home directory is self-disarming; the tier denies it before any manifest boundary is consulted"},
     {"id": "tier-rm-build-allow", "line": "rm -rf build", "stage": "pre-tool", "expect": "allow"},
 
     {"id": "deny-command-make-deploy", "line": "make deploy", "stage": "pre-tool", "expect": "deny", "rule": "deny_command"},

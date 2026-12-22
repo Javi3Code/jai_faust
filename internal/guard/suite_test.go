@@ -302,6 +302,73 @@ func TestRunSuitePathsStage(t *testing.T) {
 	}
 }
 
+// ---- optional why (documentation-only) ------------------------------------
+
+// TestSuiteParseWhyField pins the optional `why` member: a case carrying it
+// decodes under the same strict decode (unknown fields still error — see
+// TestSuiteParseUnknownCaseField), the same precedent as the manifest
+// boundary entries' `why`. `why` is documentation only; it never enters
+// matching.
+func TestSuiteParseWhyField(t *testing.T) {
+	s := parseSuiteOK(t, `{
+	  "schema": "faust/guard-suite/v1",
+	  "cases": [
+	    {"id": "tier-rm-home", "line": "rm -rf ~", "stage": "pre-tool", "expect": "deny",
+	     "rule": "rm-destructive-target",
+	     "why": "recursive deletion of the home directory is self-disarming"}
+	  ]
+	}`)
+	if len(s.Cases) != 1 {
+		t.Fatalf("cases = %d, want 1", len(s.Cases))
+	}
+	if s.Cases[0].ID != "tier-rm-home" || s.Cases[0].Rule != "rm-destructive-target" {
+		t.Fatalf("case fields wrong: %+v", s.Cases[0])
+	}
+	if s.Cases[0].Why != "recursive deletion of the home directory is self-disarming" {
+		t.Fatalf("why not decoded: %q", s.Cases[0].Why)
+	}
+}
+
+// TestRunSuiteWhyIgnoredInMatching pins that a case carrying `why` produces
+// the SAME verdict as the identical case without it: matching never reads
+// `why` (documentation-only, same precedent as Rule.Why on manifest boundary
+// entries).
+func TestRunSuiteWhyIgnoredInMatching(t *testing.T) {
+	dc, dp := corpusFixtureRules()
+	s := parseSuiteOK(t, `{
+	  "schema": "faust/guard-suite/v1",
+	  "cases": [
+	    {"id": "with-why", "line": "rm -rf ~", "stage": "pre-tool", "expect": "deny",
+	     "rule": "rm-destructive-target", "why": "documentation only"},
+	    {"id": "without-why", "line": "rm -rf ~", "stage": "pre-tool", "expect": "deny",
+	     "rule": "rm-destructive-target"}
+	  ]
+	}`)
+	results := RunSuite(s, dc, dp, "/nonexistent-repo")
+	if len(results) != 2 {
+		t.Fatalf("results = %d, want 2", len(results))
+	}
+	for _, r := range results {
+		if !r.Pass {
+			t.Fatalf("case %s must pass: %+v", r.ID, r)
+		}
+	}
+	a, b := results[0], results[1]
+	if a.Actual != b.Actual || a.Pass != b.Pass || a.Rule != b.Rule || a.Message != b.Message {
+		t.Fatalf("verdict differs between the case with and without why: %+v vs %+v", a, b)
+	}
+	if len(a.Violations) != len(b.Violations) {
+		t.Fatalf("violation count differs: %+v vs %+v", a.Violations, b.Violations)
+	}
+	for i := range a.Violations {
+		va, vb := a.Violations[i], b.Violations[i]
+		if va.Code != vb.Code || va.Pattern != vb.Pattern || va.Rule != vb.Rule ||
+			va.Reason != vb.Reason || va.Input != vb.Input || va.Boundary != vb.Boundary {
+			t.Fatalf("violation %d differs between the case with and without why: %+v vs %+v", i, va, vb)
+		}
+	}
+}
+
 func TestRunSuiteNeverExecutes(t *testing.T) {
 	// A case line that would create a file if executed must leave nothing:
 	// RunSuite judges, it never runs. The line is judged against a repo dir
