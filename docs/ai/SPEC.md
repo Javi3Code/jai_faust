@@ -1689,8 +1689,7 @@ under the machine-grant trust model — the repo requests, the machine grants
   the invocation — its process group is killed (SIGKILL) and it is reaped
   when the invocation ends, on every outcome (success, timeout, protocol
   error, spawn death), so a connector that forked a background descendant
-  leaves nothing resident (provided the descendant has not escaped the
-  process group with `setsid()` — see below): the success path kills the
+  inside its group leaves nothing resident: the success path kills the
   group exactly like the timeout path. The invocation itself does the reaping
   — there is no SIGKILL waiter, no detached child and no resident process
   after exit — and the reap is bounded: it kills the group, then waits for
@@ -1698,13 +1697,27 @@ under the machine-grant trust model — the repo requests, the machine grants
   `internal/acp/acp.go`) and proceeds regardless, so a descendant that
   escaped the process group (`setsid`) and keeps the stderr pipe open cannot
   hang the invocation. The bound is a block-prevention guarantee, not a kill
-  guarantee: an escaped `setsid()` child CAN survive the invocation — the
-  group kill reaches only the child's own process group, and an escaped
-  descendant is the connector's own doing. OS-level isolation is the stronger
-  guarantee and is deferred: pursuing it would require a SPEC revision — SPEC
-  changes go through a SPEC-revision feature document under `odd/tasks/`
-  plus explicit human approval, following the faust skill stage order (as
-  `odd/tasks/faust-spec-revision-execution.md` did).
+  guarantee. On top of the group kill, the reap CONTAINS the child's
+  descendants (unix): ONE process-tree snapshot (a single `ps -axo pid=,ppid=`
+  invocation — no daemon, nothing resident), a BFS of the descendant set over
+  the ppid tree (the walk follows the ppid chain, not the process group, so a
+  descendant that escaped the group with `setsid()` — and one that is not a
+  direct child — is found too), SIGTERM to the descendants, the group kill of
+  the child, the bounded reap, SIGKILL on the descendants that survived, then
+  a verification re-snapshot (bounded) that no descendant of the original
+  child survives; the outcome is reported by `acp.ContainmentOutcome`
+  (`ExchangeStdioWithContainment`). This containment NARROWS, but does not
+  close, the setsid escape: the residual race is a descendant that
+  double-forks and reparents to init BETWEEN the snapshot and the kill — it
+  leaves the ppid chain and is not found, and CAN still survive the
+  invocation. On non-unix platforms no descendant containment runs: the reap
+  keeps the process-group kill and bounded reap only, and the outcome reports
+  `supported: false` with the limitation — never a silent no-op claim. Full
+  containment would need an OS sandbox (seatbelt/sandbox-exec/cgroup); it
+  remains a separate human decision — pursuing it would require a SPEC
+  revision — SPEC changes go through a SPEC-revision feature document under
+  `odd/tasks/` plus explicit human approval, following the faust skill stage
+  order (as `odd/tasks/faust-spec-revision-execution.md` did).
   The child's stderr
   never rides the JSON-RPC stream: it is discarded, so the protocol stream
   is stdout only. The timeout rule: the `--timeout` context deadline bounds

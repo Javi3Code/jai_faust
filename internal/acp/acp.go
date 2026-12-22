@@ -245,6 +245,43 @@ func parseRPCResponse(raw []byte, endpoint string) (json.RawMessage, error) {
 	return raw, nil
 }
 
+// ContainmentOutcome reports the descendant-containment result of one stdio
+// invocation's reap (SPEC §10.16, SECURITY.md "ACP stdio connector risk
+// model"). At the reap point the invocation takes ONE process-tree snapshot
+// (a single `ps -axo pid=,ppid=` invocation — no daemon, nothing resident,
+// invariant 11), BFS's the descendant set of the connector child over the
+// ppid tree (the walk follows the ppid chain, not the process group, so a
+// descendant that escaped the group with setsid() is found too), terminates
+// the descendants (SIGTERM, then SIGKILL on the survivors after the direct
+// child's group kill and bounded reap), and re-snapshots to verify that no
+// descendant of the original child survives.
+//
+// This containment NARROWS, but does not close, the setsid escape: a
+// descendant that double-forks and reparents to init between the snapshot and
+// the kill leaves the ppid chain and is not found here. Full containment would
+// need an OS sandbox (seatbelt/sandbox-exec/cgroup) — a separate human
+// decision (SECURITY.md, SPEC §10.16).
+type ContainmentOutcome struct {
+	// Supported is false on non-unix platforms: no descendant containment
+	// runs there — the reap keeps the process-group kill and bounded reap
+	// only. This is a documented limitation, never a silent no-op claim.
+	Supported bool `json:"supported"`
+	// Descendants are the pids the snapshot BFS found as descendants of the
+	// connector child (sorted).
+	Descendants []int `json:"descendants,omitempty"`
+	// Survivors are the descendant pids still present in the verification
+	// re-snapshot after the terminate sequence (empty when containment was
+	// clean).
+	Survivors []int `json:"survivors,omitempty"`
+	// Verified is true when the verification re-snapshot confirmed that no
+	// descendant of the original child survives (trivially true when the
+	// descendant set was empty).
+	Verified bool `json:"verified"`
+	// Note carries a non-fatal caveat: a snapshot failure, or the non-unix
+	// limitation. Never a verdict on the exchange itself.
+	Note string `json:"note,omitempty"`
+}
+
 // ExchangeStdio performs the single bounded exchange over a stdio connector
 // (SPEC §10.16): spawn the declared child (the canonical stdio endpoint form —
 // the command MUST be an absolute path, parsed by the one suite.ACPStdioTarget
@@ -254,10 +291,15 @@ func parseRPCResponse(raw []byte, endpoint string) (json.RawMessage, error) {
 // and reap the child before returning — nothing is resident after the
 // invocation ends (invariant 11). The child runs in its own process group, and
 // the group kill applies on every outcome — success, timeout, protocol error
-// or spawn death — so a connector that forked a background descendant leaves
-// nothing resident; the invocation itself does the reaping (bounded, so an
-// escaped descendant cannot hang it), there is no SIGKILL waiter and no
-// detached child. The child's environment follows the declared env_policy (the
+// or spawn death; on top of it the reap CONTAINS the child's descendants
+// (one process-tree snapshot, a BFS over the ppid tree, SIGTERM/SIGKILL on
+// the descendants, a verification re-snapshot — see ContainmentOutcome), so a
+// connector that forked a background descendant — even one that escaped the
+// process group with setsid() — is contained, narrowing (not closing: the
+// double-fork/reparent residual race is documented in SECURITY.md and
+// SPEC §10.16) the setsid escape; the invocation itself does the reaping
+// (bounded, so an escaped descendant cannot hang it), there is no SIGKILL
+// waiter and no detached child. The child's environment follows the declared env_policy (the
 // 2026-12-22 decision): manifest.ACPEnvPolicyMinimal gives the child ONLY PATH
 // and HOME, nothing else from the parent environment; any other value
 // ("inherit", the default, and the byte-identical behavior of an absent
@@ -267,15 +309,38 @@ func parseRPCResponse(raw []byte, endpoint string) (json.RawMessage, error) {
 // validated exactly like the HTTP transport's response (parseRPCResponse): a
 // deadline is ErrTimeout, a spawn or read failure is ErrUnreachable, a
 // non-JSON-RPC line is ErrProtocolError, an error object is ErrRPCError. It
-// never retries — a failure is returned as a named *Error.
+// never retries — a failure is returned as a named *Error. On every outcome
+// the reap contains the child's descendants (see ContainmentOutcome):
+// ExchangeStdio discards the outcome; ExchangeStdioWithContainment reports it.
 func ExchangeStdio(ctx context.Context, endpoint string, request Request, envPolicy string) (json.RawMessage, error) {
+	resp, _, err := exchangeStdio(ctx, endpoint, request, envPolicy)
+	return resp, err
+}
+
+// ExchangeStdioWithContainment is the additive reporting face of
+// ExchangeStdio: the identical single bounded exchange, plus the
+// descendant-containment outcome of the reap (ContainmentOutcome). The
+// outcome is reported on every invocation end — success, timeout, protocol
+// error or spawn death — because the containment runs at the reap point on
+// every outcome. The envelope data and the execution audit live in
+// internal/cli; surfacing the outcome there is a follow-up outside this
+// package.
+func ExchangeStdioWithContainment(ctx context.Context, endpoint string, request Request, envPolicy string) (json.RawMessage, ContainmentOutcome, error) {
+	return exchangeStdio(ctx, endpoint, request, envPolicy)
+}
+
+// exchangeStdio is the shared body of ExchangeStdio and
+// ExchangeStdioWithContainment: the single bounded exchange plus the reap
+// with descendant containment. The containment outcome is returned on every
+// path (the reap runs on every outcome).
+func exchangeStdio(ctx context.Context, endpoint string, request Request, envPolicy string) (json.RawMessage, ContainmentOutcome, error) {
 	name, args, ok := suite.ACPStdioTarget(endpoint)
 	if !ok {
-		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("the acp endpoint %s declares no runnable stdio command: the command must be an absolute path", endpoint)}
+		return nil, ContainmentOutcome{}, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("the acp endpoint %s declares no runnable stdio command: the command must be an absolute path", endpoint)}
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
-		return nil, &Error{Code: ErrProtocolError, Msg: fmt.Sprintf("cannot encode the request: %v", err)}
+		return nil, ContainmentOutcome{}, &Error{Code: ErrProtocolError, Msg: fmt.Sprintf("cannot encode the request: %v", err)}
 	}
 	cmd := exec.Command(name, args...)
 	// The environment-inheritance policy (SPEC §10.16): "minimal" gives the
@@ -291,17 +356,17 @@ func ExchangeStdio(ctx context.Context, endpoint string, request Request, envPol
 	cmd.Stderr = io.Discard
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("cannot spawn the acp stdio connector %q: %v", name, err)}
+		return nil, ContainmentOutcome{}, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("cannot spawn the acp stdio connector %q: %v", name, err)}
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("cannot spawn the acp stdio connector %q: %v", name, err)}
+		return nil, ContainmentOutcome{}, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("cannot spawn the acp stdio connector %q: %v", name, err)}
 	}
 	// Its own process group, so a timeout kills the child and everything it
 	// started instead of leaking grandchildren (the baseline check precedent).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
-		return nil, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("cannot spawn the acp stdio connector %q: %v", name, err)}
+		return nil, ContainmentOutcome{}, &Error{Code: ErrUnreachable, Msg: fmt.Sprintf("cannot spawn the acp stdio connector %q: %v", name, err)}
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -318,12 +383,15 @@ func ExchangeStdio(ctx context.Context, endpoint string, request Request, envPol
 	raw, perr := readStdioResponse(ctx, stdout, endpoint)
 	// The exchange is decided: reap the child now so nothing is resident
 	// after the invocation (invariant 11), on every outcome — success,
-	// timeout, protocol error or spawn death.
-	reapStdioChild(cmd, done)
+	// timeout, protocol error or spawn death. The reap contains the child's
+	// descendants too (snapshot → BFS → SIGTERM descendants → group kill the
+	// child → bounded reap → SIGKILL survivors → verify re-snapshot).
+	reapOutcome := reapStdioChild(cmd, done)
 	if perr != nil {
-		return nil, perr
+		return nil, reapOutcome, perr
 	}
-	return parseRPCResponse(raw, endpoint)
+	resp, err := parseRPCResponse(raw, endpoint)
+	return resp, reapOutcome, err
 }
 
 // minimalChildEnv builds the environment of a stdio connector child under the
@@ -351,15 +419,33 @@ func minimalChildEnv() []string {
 const reapDeadline = 3 * time.Second
 
 // reapStdioChild reaps the child on EVERY outcome — success, timeout,
-// protocol error or spawn death. It kills the child's process group
-// (SIGKILL — the invocation itself does the reaping, there is no resident
-// SIGKILL waiter) so a connector that forked a background descendant leaves
-// nothing resident after the invocation (invariant 11): the success path kills
-// the group exactly like the timeout path. It then waits for the Wait goroutine
-// with a bound (reapDeadline), so the reap never blocks indefinitely. The kill
-// is prompt, so the window for the child's pid to be recycled is negligible,
-// and killing an already-empty group is a harmless ESRCH.
-func reapStdioChild(cmd *exec.Cmd, done <-chan error) {
+// protocol error or spawn death — and contains the child's DESCENDANTS
+// (SPEC §10.16, SECURITY.md "ACP stdio connector risk model"):
+//
+//  1. phase 1 (unix): ONE process-tree snapshot (`ps -axo pid=,ppid=`), the
+//     BFS descendant set of the child, SIGTERM to every descendant; on
+//     non-unix the branch reports Supported=false and nothing changes
+//     (documented limitation, not a silent no-op);
+//  2. the existing child kill: the process group (SIGKILL — the invocation
+//     itself does the reaping, there is no resident SIGKILL waiter) so a
+//     connector that forked a background descendant leaves nothing resident
+//     after the invocation (invariant 11), followed by the bounded wait for
+//     the Wait goroutine (reapDeadline);
+//  3. phase 2 (unix): SIGKILL the descendants that survived the SIGTERM, then
+//     re-snapshot (bounded) and verify that no descendant of the original
+//     child survives.
+//
+// It returns the containment outcome. The kill of the child itself is
+// prompt, so the window for the child's pid to be recycled is negligible, and
+// killing an already-empty group is a harmless ESRCH. The containment
+// narrows but does not close the setsid escape: a descendant that double-
+// forks and reparents to init between the snapshot and the kill is not found
+// (residual race, documented in SECURITY.md and SPEC §10.16).
+func reapStdioChild(cmd *exec.Cmd, done <-chan error) ContainmentOutcome {
+	var outcome ContainmentOutcome
+	if cmd.Process != nil {
+		outcome = containStdioDescendants(cmd.Process.Pid)
+	}
 	if cmd.Process != nil {
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
@@ -367,6 +453,10 @@ func reapStdioChild(cmd *exec.Cmd, done <-chan error) {
 	case <-done:
 	case <-time.After(reapDeadline):
 	}
+	if cmd.Process != nil {
+		outcome = finishContainment(cmd.Process.Pid, outcome)
+	}
+	return outcome
 }
 
 // errResponseBound is the sentinel for a response line over the read bound.

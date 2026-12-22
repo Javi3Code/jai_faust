@@ -135,15 +135,27 @@ exchange. The risk model of that spawn:
   the invocation kills the group (SIGKILL) and reaps the child, with a
   bounded wait (`reapDeadline` = 3 seconds, `internal/acp/acp.go`) so the
   invocation never blocks indefinitely. Nothing started inside the child's
-  own process group stays resident, provided the child and its descendants
-  do not call `setsid()` (see the next bullet).
-- **The `setsid()` limit.** A child that calls `setsid()` escapes the process
-  group and CAN survive the invocation: the group kill reaches only the
-  child's own group, and the bounded reap prevents the invocation from
-  hanging on an escaped descendant — it does not kill it. An escaped
-  descendant is the connector's own doing. OS-level isolation (namespace,
-  container) is the stronger guarantee; it is deferred, and no runtime
-  isolation exists today (see *What guard is NOT*).
+  own process group stays resident.
+- **Descendant containment (narrows, does not close, the `setsid()` escape).**
+  At the same reap point, on unix, the invocation takes ONE process-tree
+  snapshot (a single `ps -axo pid=,ppid=` invocation — no daemon, nothing
+  resident), BFS's the descendant set of the connector child over the ppid
+  tree — the walk follows the ppid chain, not the process group, so a
+  descendant that escaped the group with `setsid()`, and one that is not a
+  direct child, are found too — terminates the descendants (SIGTERM, then
+  SIGKILL on the survivors after the child's group kill and bounded reap),
+  and re-snapshots (bounded) to verify that no descendant of the original
+  child survives (`acp.ContainmentOutcome`, reported by
+  `ExchangeStdioWithContainment`). This containment NARROWS the `setsid()`
+  escape but does NOT close it. The residual race: a descendant that
+  double-forks and reparents to init BETWEEN the snapshot and the kill leaves
+  the ppid chain and is not found — it CAN still survive the invocation. On
+  non-unix platforms no descendant containment runs: the reap keeps the
+  process-group kill and bounded reap only, and the outcome reports
+  `supported: false` with the limitation — never a silent no-op claim. Full
+  containment would need an OS sandbox (seatbelt/sandbox-exec/cgroup); that
+  remains a separate human decision, and no runtime isolation exists today
+  (see *What guard is NOT*).
 ## Audit log guarantees
 
 The audit log is observability, never a gate — but it is the run-receipt of
@@ -189,8 +201,10 @@ Does NOT defend against:
 
 - a harness that bypasses the gate entirely;
 - malicious binaries executed outside the gate;
-- a stdio connector child that escapes its process group with `setsid()` and
-  survives the invocation (see the ACP stdio connector risk model);
+- a stdio connector descendant that double-forks and reparents to init
+  between the containment snapshot and the kill, and so survives the
+  invocation despite descendant containment (see the ACP stdio connector
+  risk model);
 - OS/kernel-level attacks;
 - side channels.
 
