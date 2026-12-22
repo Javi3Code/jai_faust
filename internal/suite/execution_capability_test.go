@@ -335,10 +335,14 @@ func docEqualArgs(a, b []string) bool {
 }
 
 // TestResolveStdioACPCapabilityEnvPolicy: the additive acp.env_policy member
-// (2026-12-22 decision) rides in the canonical capability document when
-// declared, so the acp/<endpoint-hash> fingerprint pins the policy; an absent
-// member leaves the document byte-identical to before the member existed
-// (the preservation floor: existing grants never stale on an absent member).
+// (2026-12-22 decision) rides in the canonical capability document only when
+// it is the non-default policy on a stdio endpoint, so the
+// acp/<endpoint-hash> fingerprint pins the policy; an absent member leaves
+// the document byte-identical to before the member existed (the preservation
+// floor: existing grants never stale on an absent member), and — the 2026-12-22
+// follow-up advisory — an EXPLICIT `env_policy: inherit` produces the SAME
+// document and fingerprint as omitting the member: the preservation floor
+// covers the explicit equivalent, and only `minimal` changes the document.
 func TestResolveStdioACPCapabilityEnvPolicy(t *testing.T) {
 	const endpoint = "stdio:///usr/bin/connector?arg=--stdio"
 
@@ -386,6 +390,83 @@ acp:
 	}
 	if _, ok := a2.Doc["env_policy"]; ok {
 		t.Fatalf("an absent env_policy must leave the document byte-identical, got %v", a2.Doc)
+	}
+
+	// Explicit inherit: the preservation floor covers the explicit equivalent
+	// (the 2026-12-22 follow-up advisory): declaring env_policy: inherit must
+	// produce the SAME canonical document — and therefore the same fingerprint
+	// — as omitting the member. Only minimal changes the document.
+	m3 := parseExecManifest(t, `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+acp:
+  enabled: true
+  endpoint: "`+endpoint+`"
+  env_policy: inherit
+`)
+	caps3 := suite.Resolve(m3, t.TempDir())
+	a3 := findCap(t, caps3, "acp/"+acpEndpointHash(endpoint))
+	if a3 == nil {
+		t.Fatalf("acp capability missing: %v", capIDs(caps3))
+	}
+	if _, ok := a3.Doc["env_policy"]; ok {
+		t.Fatalf("explicit env_policy: inherit must produce the byte-identical document of an absent member, got %v", a3.Doc)
+	}
+	if !docEqual(a3.Doc, a2.Doc) {
+		t.Fatalf("explicit inherit doc %v != absent doc %v", a3.Doc, a2.Doc)
+	}
+	if a3.Fingerprint != a2.Fingerprint {
+		t.Fatalf("explicit env_policy: inherit fingerprint %q != absent fingerprint %q", a3.Fingerprint, a2.Fingerprint)
+	}
+	if gate := acp.Capability(m3.ACP); a3.Fingerprint != gate.Fingerprint {
+		t.Fatalf("explicit inherit fingerprint %q != the gate capability %q", a3.Fingerprint, gate.Fingerprint)
+	}
+}
+
+// TestResolveACPCapabilityNeverFingerprintsEnvPolicyOnHTTP: env_policy on an
+// http(s) endpoint is never fingerprinted (the 2026-12-22 follow-up
+// advisory): `acp connect` refuses it with exit 2 ("env_policy applies to
+// stdio connectors only"), and the canonical capability document of an http
+// endpoint carries no env_policy key for ANY declared value — the http
+// capability is byte-identical with and without the member, so the member is
+// never silently ignored into a fingerprint the http transport cannot act on.
+func TestResolveACPCapabilityNeverFingerprintsEnvPolicyOnHTTP(t *testing.T) {
+	const httpEndpoint = "http://127.0.0.1:9000/acp"
+
+	fpOf := func(t *testing.T, envPolicyLine string) *suite.Capability {
+		t.Helper()
+		body := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+acp:
+  enabled: true
+  endpoint: "` + httpEndpoint + `"
+` + envPolicyLine
+		m := parseExecManifest(t, body)
+		caps := suite.Resolve(m, t.TempDir())
+		c := findCap(t, caps, "acp/"+acpEndpointHash(httpEndpoint))
+		if c == nil {
+			t.Fatalf("acp capability missing for %q: %v", envPolicyLine, capIDs(caps))
+		}
+		return c
+	}
+
+	absent := fpOf(t, "")
+	for _, line := range []string{"  env_policy: minimal\n", "  env_policy: inherit\n"} {
+		c := fpOf(t, line)
+		if _, ok := c.Doc["env_policy"]; ok {
+			t.Fatalf("%q: an http endpoint must never fingerprint env_policy, got %v", line, c.Doc)
+		}
+		if !docEqual(c.Doc, absent.Doc) {
+			t.Fatalf("%q: http doc %v != the absent-member doc %v", line, c.Doc, absent.Doc)
+		}
+		if c.Fingerprint != absent.Fingerprint {
+			t.Fatalf("%q: http fingerprint %q != the absent-member fingerprint %q", line, c.Fingerprint, absent.Fingerprint)
+		}
 	}
 }
 

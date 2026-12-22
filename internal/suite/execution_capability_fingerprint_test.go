@@ -176,12 +176,17 @@ func TestResolveACPFingerprintDriftsOnStdioArgs(t *testing.T) {
 }
 
 // TestResolveACPFingerprintDriftsOnEnvPolicy: the additive acp.env_policy
-// member (2026-12-22 decision) rides in the canonical capability document,
-// so changing the policy changes the resolved acp fingerprint and the gate
-// identity drifts in lockstep — the environment-inheritance strategy of a
-// granted stdio surface cannot be re-targeted silently (fail-closed drift,
-// the agents/<name> rule). The preservation floor: an absent member leaves
-// the fingerprint byte-identical, so existing grants never stale on it.
+// member (2026-12-22 decision) rides in the canonical capability document
+// only when it is the non-default policy, so changing it to `minimal`
+// changes the resolved acp fingerprint and the gate identity drifts in
+// lockstep — the environment-inheritance strategy of a granted stdio surface
+// cannot be re-targeted silently (fail-closed drift, the agents/<name> rule).
+// The preservation floor covers the explicit equivalent (the 2026-12-22
+// follow-up advisory): an explicit `env_policy: inherit` produces the SAME
+// document and fingerprint as an absent member — only `minimal` changes the
+// document — while the capability id stays endpoint-derived and stable
+// across every env_policy value (the id carries no policy, the fingerprint
+// does).
 func TestResolveACPFingerprintDriftsOnEnvPolicy(t *testing.T) {
 	const stdioEndpoint = "stdio:///usr/bin/connector?arg=--stdio"
 
@@ -205,20 +210,42 @@ acp:
 		return c.Fingerprint, c
 	}
 
-	absentFP, _ := fpOf(t, "")
-	inheritFP, _ := fpOf(t, "  env_policy: inherit\n")
+	absentFP, absentCap := fpOf(t, "")
+	inheritFP, inheritCap := fpOf(t, "  env_policy: inherit\n")
 	minimalFP, minimalCap := fpOf(t, "  env_policy: minimal\n")
 
-	// Changing the policy changes the fingerprint: absent→minimal, absent→
-	// inherit (the declared member rides the document), inherit→minimal.
+	// The id is endpoint-derived and stable across every env_policy value:
+	// the capability name carries no policy, the fingerprint does.
+	wantID := "acp/" + acpEndpointHash(stdioEndpoint)
+	for _, c := range []*suite.Capability{absentCap, inheritCap, minimalCap} {
+		if c.ID != wantID {
+			t.Fatalf("acp id %q must be the endpoint-derived %q across env_policy values", c.ID, wantID)
+		}
+	}
+
+	// The preservation floor covers the explicit equivalent: declaring
+	// env_policy: inherit produces the SAME document and fingerprint as
+	// omitting the member. Only minimal changes the document.
+	if absentFP != inheritFP {
+		t.Fatalf("explicit env_policy: inherit must equal the absent member, fingerprints %q != %q", inheritFP, absentFP)
+	}
+	if _, ok := inheritCap.Doc["env_policy"]; ok {
+		t.Fatalf("explicit env_policy: inherit must leave the document byte-identical, got %v", inheritCap.Doc)
+	}
+	if !docEqual(inheritCap.Doc, absentCap.Doc) {
+		t.Fatalf("explicit inherit doc %v != absent doc %v", inheritCap.Doc, absentCap.Doc)
+	}
+
+	// Changing the policy to minimal changes the fingerprint: absent→minimal,
+	// inherit→minimal.
 	if absentFP == minimalFP {
 		t.Fatalf("env_policy minimal must change the acp fingerprint, both are %q", absentFP)
 	}
-	if absentFP == inheritFP {
-		t.Fatalf("a declared env_policy: inherit must change the acp fingerprint, both are %q", absentFP)
-	}
 	if inheritFP == minimalFP {
 		t.Fatalf("inherit and minimal must differ, both are %q", inheritFP)
+	}
+	if v, ok := minimalCap.Doc["env_policy"]; !ok || v != "minimal" {
+		t.Fatalf("env_policy: minimal must ride the canonical document, got %v", minimalCap.Doc)
 	}
 	// The gate identity drifts in lockstep: the gate capability of the minimal
 	// manifest equals the newly resolved one.

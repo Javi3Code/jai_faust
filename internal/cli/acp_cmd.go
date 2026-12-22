@@ -34,8 +34,13 @@ package cli
 //     environment follows the declared acp.env_policy (the 2026-12-22
 //     decision): "inherit" (the default, byte-identical to an absent member)
 //     inherits the parent environment; "minimal" gives the child ONLY PATH
-//     and HOME. The member rides in the canonical capability document, so
-//     changing it changes the fingerprint and needs a new grant.
+//     and HOME. env_policy applies to stdio connectors only: declaring it on
+//     an http(s) endpoint is refused exit 2 ("env_policy applies to stdio
+//     connectors only"), never silently ignored. The member rides in the
+//     canonical capability document only when it is the non-default policy on
+//     a stdio endpoint — an explicit "inherit" is byte-identical to an absent
+//     member (the preservation floor covers the explicit equivalent) — so
+//     changing it to "minimal" changes the fingerprint and needs a new grant.
 //   - request body: --request <file> supplies the JSON-RPC payload
 //     ({method, params?, id?}); without it the documented default — a minimal
 //     ACP v1 initialize announcing protocolVersion 1 — is sent.
@@ -179,6 +184,15 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 	} else if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return acpConfigInvalid(f, cmd,
 			fmt.Sprintf("acp endpoint %q is not an http(s) URL or a stdio endpoint with a runnable command: the v1 transports are HTTP and stdio (SPEC §10.16)", m.ACP.Endpoint), stdout)
+	}
+	// env_policy applies to stdio connectors only (SPEC §10.16, the 2026-12-22
+	// follow-up advisory): declaring it on an http(s) endpoint is refused
+	// fail-closed with the distinct diagnostic — it is never silently ignored
+	// (the exchange never runs) and never fingerprinted for http (the
+	// canonical document drops the member there, the suite-level pin).
+	if !stdioEndpoint && m.ACP.EnvPolicy != "" {
+		return acpConfigInvalid(f, cmd,
+			fmt.Sprintf("acp endpoint %q is an http(s) endpoint: env_policy applies to stdio connectors only — remove acp.env_policy or declare a stdio endpoint (SPEC §10.16)", m.ACP.Endpoint), stdout)
 	}
 	// Request payload: --request <file> or the documented default.
 	req, code := loadAcpRequest(f, cmd, f.AcpRequest, stdout)

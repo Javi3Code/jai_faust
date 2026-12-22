@@ -349,13 +349,18 @@ func EndpointHash(endpoint string) string {
 
 // ACPDocument builds the canonical document of the acp/<endpoint-hash>
 // capability (SPEC §10.16): the declared forms only — the endpoint-hash name,
-// and endpoint/protocol/capabilities/env_policy when declared — so a change to
-// any declared member produces a new fingerprint and therefore needs a new
-// grant (fail-closed drift). env_policy rides the document only when declared:
-// an absent member leaves the document byte-identical to before the member
-// existed, so existing grants never stale on it (the 2026-12-22 decision's
-// preservation floor). internal/acp.Capability delegates here so the gate, the
-// grant paths and suite.Resolve share one builder.
+// and endpoint/protocol/capabilities when declared — so a change to any
+// declared member produces a new fingerprint and therefore needs a new grant
+// (fail-closed drift). env_policy rides the document only when it is the
+// non-default policy on a stdio endpoint: an absent member AND an explicit
+// `env_policy: inherit` both leave the document byte-identical to before the
+// member existed (the preservation floor covers the explicit equivalent —
+// only `minimal` changes the document), and an http(s) endpoint never
+// fingerprints it at all (`acp connect` refuses env_policy on http with
+// exit 2, "env_policy applies to stdio connectors only", so the member is
+// never silently ignored into a fingerprint the HTTP transport cannot act
+// on). internal/acp.Capability delegates here so the gate, the grant paths
+// and suite.Resolve share one builder.
 func ACPDocument(a *manifest.ACP) map[string]any {
 	doc := map[string]any{"type": "acp", "name": EndpointHash(a.Endpoint)}
 	if a.Endpoint != "" {
@@ -367,7 +372,7 @@ func ACPDocument(a *manifest.ACP) map[string]any {
 	if len(a.Capabilities) > 0 {
 		doc["capabilities"] = a.Capabilities
 	}
-	if a.EnvPolicy != "" {
+	if a.EnvPolicy == manifest.ACPEnvPolicyMinimal && acpEndpointStdio(a.Endpoint) {
 		doc["env_policy"] = a.EnvPolicy
 	}
 	return doc

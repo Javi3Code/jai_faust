@@ -66,8 +66,12 @@ type ACP struct {
 	// child inherits the parent environment — the byte-identical behavior of an
 	// absent member) or ACPEnvPolicyMinimal (the child receives ONLY PATH and
 	// HOME). The member rides in the canonical acp/<endpoint-hash> capability
-	// document, so changing it changes the fingerprint and needs a new grant
-	// (fail-closed drift).
+	// document only when it is the non-default policy on a stdio endpoint: an
+	// explicit "inherit" is byte-identical to an absent member (the
+	// preservation floor covers the explicit equivalent), so only "minimal"
+	// changes the fingerprint and needs a new grant (fail-closed drift). On an
+	// http(s) endpoint the member is never fingerprinted and `acp connect`
+	// refuses it with exit 2 ("env_policy applies to stdio connectors only").
 	EnvPolicy string `yaml:"env_policy,omitempty"`
 }
 

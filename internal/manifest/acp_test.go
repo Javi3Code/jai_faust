@@ -235,11 +235,59 @@ func TestACPEnvPolicyDecode(t *testing.T) {
 			t.Fatalf("env_policy: %s: message = %q, want it to name the allowed values", bad, iss.Message)
 		}
 	}
-	// A non-string env_policy is a decode_error, like every other member.
-	_, issues = Parse([]byte(strings.Replace(acpEnvPolicyManifest,
-		"  env_policy: minimal\n", "  env_policy: 5\n", 1)))
-	if len(issues) != 1 || issues[0].Code != "decode_error" {
-		t.Fatalf("env_policy non-string: issues = %v, want exactly one decode_error", issues)
+	// A non-string env_policy — the int 5 and the bool true (the verifier
+	// probe) — is a decode_error saying "must be a string", like every other
+	// member: the node tag is the authority, never a silent coercion.
+	for _, bad := range []string{"5", "true"} {
+		_, issues = Parse([]byte(strings.Replace(acpEnvPolicyManifest,
+			"  env_policy: minimal\n", "  env_policy: "+bad+"\n", 1)))
+		if len(issues) != 1 || issues[0].Code != "decode_error" {
+			t.Fatalf("env_policy: %s: issues = %v, want exactly one decode_error", bad, issues)
+		}
+		if issues[0].Field != "acp.env_policy" {
+			t.Fatalf("env_policy: %s: field = %q, want acp.env_policy", bad, issues[0].Field)
+		}
+		if !strings.Contains(issues[0].Message, "must be a string") {
+			t.Fatalf("env_policy: %s: message = %q, want it to say \"must be a string\"", bad, issues[0].Message)
+		}
+	}
+}
+
+// TestACPEnvPolicyYAMLPlainScalarTrim: the YAML plain-scalar trim semantics
+// of the member (the verifier probe, recorded in SPEC §10.16): an unquoted
+// plain scalar trims its trailing whitespace, so `env_policy: minimal ` (a
+// trailing space) still decodes to the valid value "minimal"; a quoted form
+// preserves the space, so `env_policy: "minimal "` decodes to "minimal " —
+// not one of the two values — and is refused as a decode_error naming the
+// allowed values.
+func TestACPEnvPolicyYAMLPlainScalarTrim(t *testing.T) {
+	// Unquoted plain scalars: the trailing space trims to the valid value.
+	for _, tc := range []struct{ raw, want string }{
+		{"minimal ", "minimal"},
+		{"inherit ", "inherit"},
+	} {
+		m, issues := Parse([]byte(strings.Replace(acpEnvPolicyManifest,
+			"  env_policy: minimal\n", "  env_policy: "+tc.raw+"\n", 1)))
+		if len(issues) != 0 {
+			t.Fatalf("env_policy: %q must decode clean (the plain scalar trims): %v", tc.raw, issues)
+		}
+		if m.ACP == nil || m.ACP.EnvPolicy != tc.want {
+			t.Fatalf("env_policy: %q decoded to %q, want %q", tc.raw, m.ACP.EnvPolicy, tc.want)
+		}
+	}
+	// Quoted forms preserve the space: "minimal " is not a valid value.
+	for _, raw := range []string{`"minimal "`, `'minimal '`, `"inherit "`} {
+		_, issues := Parse([]byte(strings.Replace(acpEnvPolicyManifest,
+			"  env_policy: minimal\n", "  env_policy: "+raw+"\n", 1)))
+		if len(issues) != 1 || issues[0].Code != "decode_error" {
+			t.Fatalf("env_policy: %s: issues = %v, want exactly one decode_error", raw, issues)
+		}
+		if issues[0].Field != "acp.env_policy" {
+			t.Fatalf("env_policy: %s: field = %q, want acp.env_policy", raw, issues[0].Field)
+		}
+		if !strings.Contains(issues[0].Message, "must be one of") {
+			t.Fatalf("env_policy: %s: message = %q, want it to name the allowed values", raw, issues[0].Message)
+		}
 	}
 }
 

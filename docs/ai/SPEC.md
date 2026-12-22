@@ -121,7 +121,7 @@ silently drop a boundary.
 | `procedures` | []object | no | auto-injectable procedures: `{id, triggers, match, when, path}` (§10.8). |
 | `hooks` | object | no | declarative hooks surface: `pre_commit`, `pre_push`, `ci` — each a repo-relative script path or `{cmd}` inline command (§10.9). Never executed by jai_faust; `hooks emit` renders installable artifacts. |
 | `harness` | []object | no | declarative harness composition: `{kind, gate?, stage?, when?}` — deterministic + probabilistic stages as config (§10.11). Never executed; a probabilistic stage is DECLARED ONLY. |
-| `acp` | object | no | declarative ACP connector surface: `{enabled?, endpoint?, protocol?, capabilities?, env_policy?}` — declares how a connector would speak ACP (Agent Client Protocol, JSON-RPC editor↔agent, protocol v1) (§10.12). DECLARED ONLY at the surface: the declaration is inert knowledge; the execution half (§10.16) performs one bounded JSON-RPC 2.0 exchange through the declared endpoint under the `acp/<endpoint-hash>` machine grant — no surface or `enabled: false` is a config error. The endpoint is an http(s) URL or a canonical `stdio://` endpoint carrying the connector command — an ABSOLUTE path (§10.16); the stdio transport spawns the connector child for the single exchange and reaps it before returning — nothing stays resident. `env_policy` pins the child's environment inheritance (`inherit` default | `minimal` = PATH+HOME only) and rides in the capability fingerprint (§10.16). |
+| `acp` | object | no | declarative ACP connector surface: `{enabled?, endpoint?, protocol?, capabilities?, env_policy?}` — declares how a connector would speak ACP (Agent Client Protocol, JSON-RPC editor↔agent, protocol v1) (§10.12). DECLARED ONLY at the surface: the declaration is inert knowledge; the execution half (§10.16) performs one bounded JSON-RPC 2.0 exchange through the declared endpoint under the `acp/<endpoint-hash>` machine grant — no surface or `enabled: false` is a config error. The endpoint is an http(s) URL or a canonical `stdio://` endpoint carrying the connector command — an ABSOLUTE path (§10.16); the stdio transport spawns the connector child for the single exchange and reaps it before returning — nothing stays resident. `env_policy` pins the child's environment inheritance (`inherit` default | `minimal` = PATH+HOME only) and rides in the capability fingerprint when `minimal` — an explicit `inherit` is byte-identical to absent, and on an http endpoint the member is refused (§10.16). |
 | `memory` | object | no | declarative memory protocol surface: `{backend, endpoint?, scope?, ttl_seconds?}` — declares how a memory protocol would be reached ("especie de hermes" pointed at from the faust YAML) (§10.13). The surface declaration is inert knowledge; the execution half (§10.15) reads and writes memory through the declared endpoint under the `memory/<backend>` machine grant — backend `none` is a documented no-op, an unimplemented backend is a config error. |
 | `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
 | `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
@@ -1609,11 +1609,27 @@ under the machine-grant trust model — the repo requests, the machine grants
   absent member): the child inherits the parent environment exactly as
   before. `minimal`: the child receives ONLY `PATH` and `HOME`, nothing else
   from the parent environment. Only the two values decode; any other value
-  is a decode_error (exit 2, fail-closed at decode). The member rides in the
-  canonical capability document, so the `acp/<endpoint-hash>` fingerprint
-  pins the policy: changing `env_policy` changes the fingerprint and needs a
-  new grant (fail-closed drift); an absent member leaves the document
-  byte-identical, so existing grants never stale on it.
+  is a decode_error (exit 2, fail-closed at decode), and a non-string member
+  (the int `5`, the bool `true`) is a decode_error "must be a string" — the
+  node tag is the authority, never a silent coercion. The member rides in
+  the canonical capability document only when it is the non-default policy on
+  a stdio endpoint: an absent member AND an explicit `inherit` both leave the
+  document byte-identical to before the member existed (the preservation
+  floor covers the explicit equivalent), so only `minimal` changes the
+  `acp/<endpoint-hash>` fingerprint and needs a new grant (fail-closed
+  drift); existing grants never stale on an absent or explicit-`inherit`
+  member. The capability id stays endpoint-derived and stable across every
+  `env_policy` value — the id carries no policy, the fingerprint does.
+  `env_policy` applies to stdio connectors only: declaring it on an http(s)
+  endpoint is refused fail-closed with exit 2 and the distinct diagnostic
+  "env_policy applies to stdio connectors only" — it is never silently
+  ignored (the exchange never runs) and never fingerprinted for http (the
+  canonical document drops the member there). YAML plain-scalar trim
+  semantics: an unquoted plain scalar trims its trailing whitespace, so
+  `env_policy: minimal ` (a trailing space) still decodes to the valid value
+  `minimal`; a quoted form preserves the space, so `env_policy: "minimal "`
+  decodes to `"minimal "` — not one of the two values — and is refused as a
+  decode_error.
 - **Grant gate**: the capability `acp/<endpoint-hash>` is checked through the
   existing grant machinery before any network call and before any spawn —
   the same fingerprint function (`suite.Fingerprint` over the canonical
@@ -1627,9 +1643,10 @@ under the machine-grant trust model — the repo requests, the machine grants
   child started — the golden suite pins that the test server never receives
   a call and the connector child is never spawned. `--dry-run` needs no
   grant (the launch/up/memory precedent) and sends nothing, and spawns
-  nothing. A changed declared member (endpoint, protocol, capabilities,
-  env_policy) — including a changed stdio command, argument or environment
-  inheritance policy — changes the fingerprint and is refused until
+  nothing. A changed declared member (endpoint, protocol, capabilities, or
+  `env_policy` when it changes the document — `minimal` vs absent/`inherit`)
+  — including a changed stdio command, argument or environment inheritance
+  policy — changes the fingerprint and is refused until
   re-granted (fail-closed drift, the agents/<name> rule).
 - **Transport v1 — HTTP and stdio, single bounded exchange (S3)**: both
   transports are hand-rolled JSON-RPC 2.0 clients (no new dependency; the
@@ -1696,7 +1713,8 @@ under the machine-grant trust model — the repo requests, the machine grants
   wrong arity, invalid `--timeout`), 2 config_invalid (no surface, disabled,
   no endpoint, an endpoint neither transport can serve — a non-http(s) URL or
   a stdio endpoint that does not declare an absolute command path (bare-name
-  authority form, no command, or malformed) — invalid manifest, unusable
+  authority form, no command, or malformed) — `env_policy` declared on an
+  http(s) endpoint, invalid manifest, unusable
   grants file, malformed `--request` document), 3 not_found (missing
   manifest, missing `--request` file), 4 external_failure (the named
   transport failures above), 5 capability_not_granted / grant_expired. No

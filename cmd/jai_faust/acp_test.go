@@ -1570,6 +1570,150 @@ func TestAcpInvalidEnvPolicyExit2(t *testing.T) {
 	}
 }
 
+// ---- env_policy on an http(s) endpoint: refused fail-closed (exit 2) ---------
+//
+// The 2026-12-22 follow-up advisory: env_policy applies to stdio connectors
+// only. Declaring it on an http(s) endpoint is refused fail-closed with exit
+// 2 and the distinct diagnostic "env_policy applies to stdio connectors
+// only" — it is never silently ignored (the exchange never runs) and never
+// fingerprinted for http (the canonical document drops the member there, the
+// suite-level pin TestResolveACPCapabilityNeverFingerprintsEnvPolicyOnHTTP).
+// The refusal precedes the grant gate, the dry-run branch and any network
+// call of any kind.
+func TestAcpHttpEnvPolicyRefusedExit2(t *testing.T) {
+	bin := faustBin(t)
+	cap := &acpCapture{}
+	srv := httptest.NewServer(cap.handler(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`))
+	defer srv.Close()
+
+	for _, policy := range []string{"minimal", "inherit"} {
+		t.Run(policy, func(t *testing.T) {
+			repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n  env_policy: %s\n", srv.URL, policy)))
+			env := runtimeEnv(t)
+			// Grant first: the only obstacle left is the refusal itself.
+			acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(srv.URL))
+
+			r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+			if r.exit != 2 {
+				t.Fatalf("acp connect (http + env_policy: %s) exit = %d, want 2 (stdout: %q stderr: %q)", policy, r.exit, r.stdout, r.stderr)
+			}
+			errObj := acpErrorFrom(t, r)
+			if errObj["code"] != "config_invalid" {
+				t.Fatalf("error.code wrong: %v", errObj)
+			}
+			msg, _ := errObj["message"].(string)
+			if !strings.Contains(msg, "env_policy applies to stdio connectors only") {
+				t.Fatalf("message must carry the distinct diagnostic: %q", msg)
+			}
+			// Never silently ignored: no request was sent.
+			if hits, _, _, _ := cap.snapshot(); hits != 0 {
+				t.Fatalf("the refused run sent %d request(s) to the endpoint", hits)
+			}
+		})
+	}
+
+	// The refusal precedes the dry-run branch too: --dry-run is a config
+	// error as well, and sends nothing.
+	dryRepo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n  env_policy: minimal\n", srv.URL)))
+	r := runIn(t, bin, dryRepo, runtimeEnv(t), "acp", "connect", "--dry-run", "--json")
+	if r.exit != 2 {
+		t.Fatalf("acp connect --dry-run (http + env_policy) exit = %d, want 2 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	if hits, _, _, _ := cap.snapshot(); hits != 0 {
+		t.Fatalf("the refused dry-run sent %d request(s) to the endpoint", hits)
+	}
+}
+
+// ---- non-string env_policy: exit 2 "must be a string" -------------------------
+//
+// The verifier probe (2026-12-22 follow-up): a non-string env_policy — the
+// int 5 and the bool true — is a decode_error at the manifest (the node tag
+// is the authority, like every other member of the surface): exit 2,
+// config_invalid, the violation field acp.env_policy and the message
+// "must be a string". Never a silent coercion.
+func TestAcpNonStringEnvPolicyExit2(t *testing.T) {
+	bin := faustBin(t)
+	for _, raw := range []string{"5", "true"} {
+		t.Run(raw, func(t *testing.T) {
+			repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: \"http://127.0.0.1:9000/acp\"\n  env_policy: %s\n", raw)))
+			env := runtimeEnv(t)
+
+			r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+			if r.exit != 2 {
+				t.Fatalf("acp connect with env_policy: %s exit = %d, want 2 (stdout: %q stderr: %q)", raw, r.exit, r.stdout, r.stderr)
+			}
+			errObj := acpErrorFrom(t, r)
+			if errObj["code"] != "config_invalid" {
+				t.Fatalf("error.code wrong: %v", errObj)
+			}
+			violations, _ := errObj["violations"].([]any)
+			if len(violations) != 1 {
+				t.Fatalf("violations = %v, want exactly one decode_error", violations)
+			}
+			v, _ := violations[0].(map[string]any)
+			if v["code"] != "decode_error" {
+				t.Fatalf("violation.code = %v, want decode_error", v["code"])
+			}
+			if v["field"] != "acp.env_policy" {
+				t.Fatalf("violation.field = %v, want acp.env_policy", v["field"])
+			}
+			msg, _ := v["message"].(string)
+			if !strings.Contains(msg, "must be a string") {
+				t.Fatalf("violation.message = %q, want it to say \"must be a string\"", msg)
+			}
+		})
+	}
+}
+
+// ---- stdio arg plumbing: percent-decode + declaration order (golden) ---------
+//
+// The verifier probe (2026-12-22 follow-up): the non-empty stdio arguments
+// ride the endpoint as repeated percent-encoded `arg` query members and
+// reach the spawned child EXACTLY as declared — percent-decoded (%2D → -,
+// %20 → space, %26 → &) and in declaration order. The golden pin spawns a
+// connector that records its own argv and answers, so the plumbing is pinned
+// end to end through the binary, not just at the parser.
+func TestAcpStdioArgPlumbingGolden(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args.log")
+	body := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$@" > %s
+read -r req || true
+printf '%%s\n' '{"jsonrpc":"2.0","id":1,"result":{"ok":true,"connector":"stdio"}}'
+`, argsFile)
+	script := filepath.Join(dir, "connector.sh")
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Percent-encoded args in declaration order: %2D%2Dverbose → --verbose,
+	// hello%20world → "hello world", a%26b → "a&b".
+	endpoint := "stdio://" + script + "?arg=--stdio&arg=%2D%2Dverbose&arg=hello%20world&arg=a%26b"
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+	env := runtimeEnv(t)
+	acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+	if r.exit != 0 {
+		t.Fatalf("acp connect (stdio args) exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("the connector never recorded its argv: %v", err)
+	}
+	got := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	want := []string{"--stdio", "--verbose", "hello world", "a&b"}
+	if len(got) != len(want) {
+		t.Fatalf("the child received argv %q, want %q (percent-decode + declaration order)", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("the child received argv %q, want %q (percent-decode + declaration order)", got, want)
+		}
+	}
+}
+
 // capabilityIDs collects the capability ids of a plan/session envelope.
 func capabilityIDs(t *testing.T, r runResult) map[string]bool {
 	t.Helper()
