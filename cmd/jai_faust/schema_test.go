@@ -1090,6 +1090,49 @@ func TestSchemaServesGuardModeSection(t *testing.T) {
 	}
 }
 
+// TestSchemaServesCompositionSection: the served JSON Schema describes the
+// additive composition member the strict decoder implements
+// (faust-composition-resolver T1/S4): a closed object {refs} whose refs is an
+// array of strings — paths to other Faust manifests, relative to the referring
+// manifest's directory (SPEC §13 principle 5: declarative composition). The
+// root required list is unchanged: the section is optional.
+func TestSchemaServesCompositionSection(t *testing.T) {
+	_, env := schemaEnvelope(t)
+	data, _ := env["data"].(map[string]any)
+	ms, _ := data["manifest_schema"].(map[string]any)
+	props, _ := ms["properties"].(map[string]any)
+
+	compSec, ok := props["composition"].(map[string]any)
+	if !ok {
+		t.Fatalf("manifest_schema must describe composition: %v", props["composition"])
+	}
+	if compSec["type"] != "object" {
+		t.Fatalf("composition must be an object: %v", compSec)
+	}
+	if compSec["additionalProperties"] != false {
+		t.Fatalf("composition must be a closed object (additionalProperties false): %v", compSec)
+	}
+	// The section is optional: not in the root required list.
+	required, _ := ms["required"].([]any)
+	for _, r := range required {
+		if s, _ := r.(string); s == "composition" {
+			t.Fatalf("composition must stay optional at the root: %v", required)
+		}
+	}
+	cProps, _ := compSec["properties"].(map[string]any)
+	refs, ok := cProps["refs"].(map[string]any)
+	if !ok {
+		t.Fatalf("composition must describe refs: %v", cProps)
+	}
+	if refs["type"] != "array" {
+		t.Fatalf("refs must be an array: %v", refs)
+	}
+	items, _ := refs["items"].(map[string]any)
+	if items["type"] != "string" {
+		t.Fatalf("refs items must be strings: %v", items)
+	}
+}
+
 // TestSchemaServesHarnessInvocationMembers: the served JSON Schema describes
 // the harness-side invocation contract (faust-open-loops T6/S6, E3): the
 // harness stage items carry the optional invocation-plan members endpoint

@@ -877,6 +877,29 @@ func manifestSchema() map[string]any {
 		"description": "Optional guard enforcement section (faust-open-loops T3/S3): {mode} — enforce (the default) or observe. The guard verdict paths (SPEC §4.3) judge the manifest boundaries and the hardcoded always-blocked tier; this member decides whether a boundary deny is served as exit 5 (enforce) or annotated would_deny with exit 0 (observe). A manifest without the section behaves byte-identically everywhere.",
 	}
 
+	// compositionSchema (faust-composition-resolver T1/S4): the additive
+	// composition member. Closed object {refs}: an ordered list of paths to
+	// other Faust manifests, relative to the referring manifest's directory
+	// (SPEC §13 principle 5: declarative composition). The resolver composes
+	// them into the effective config the session faces compute from: later
+	// refs override earlier refs, the referring manifest's own members
+	// override all refs (nearest wins), and LIST members are REPLACED by the
+	// nearest layer that sets them, never concatenated. A cycle is
+	// composition_cycle and a chain beyond the depth limit (8) is
+	// composition_depth — both exit 2, fail closed, like an invalid ref.
+	compositionSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"refs": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Ordered list of paths to other Faust manifests, relative to the referring manifest's directory (`..` segments are allowed — monorepo composition). The resolver loads, parses and validates each ref in order (fail closed, exit 2, on any issue) and composes them: later refs override earlier refs, the referring manifest's own members override all refs (nearest wins), and LIST members — boundaries' deny lists, prompts, jobs, procedures, harness stages, tooling lists, services, stack — are REPLACED by the nearest layer that sets them, never concatenated. A ref resolving to a path already in the resolution chain is composition_cycle (exit 2); a chain beyond the depth limit of 8 is composition_depth (exit 2). A non-list refs is decode_error (exit 2); an empty ref is decode_error (exit 2). Declarative knowledge: composition never grants, never activates — no capability, no fingerprint beyond the manifest document, no new exit code.",
+			},
+		},
+		"description": "Optional composition section (faust-composition-resolver T1/S1): {refs} — an ordered list of paths to other Faust manifests this manifest composes with, relative to the referring manifest's directory (SPEC §13 principle 5: declarative composition). The composed effective manifest is what the session faces compute from: later refs override earlier refs, the referring manifest's own members override all refs (nearest wins), and LIST members are REPLACED by the nearest layer that sets them, never concatenated. Cycle (composition_cycle) and depth (composition_depth, limit 8) fail closed with exit 2, like every composition failure. A manifest without the section behaves byte-identically everywhere.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "jai_faust.yml",
@@ -912,6 +935,7 @@ func manifestSchema() map[string]any {
 			"agent_profile": agentProfileSchema,
 			"audit":         auditSchema,
 			"guard":         guardSchema,
+			"composition":   compositionSchema,
 			"registry_signature": map[string]any{
 				"type":        "string",
 				"pattern":     "^sha256:[0-9a-f]{64}$",

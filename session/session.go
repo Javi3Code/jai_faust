@@ -236,6 +236,30 @@ func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// faust-composition-resolver T1/S3: the composed effective manifest. When
+	// the nearest manifest declares composition.refs, the refs are resolved
+	// and merged into the effective manifest BEFORE any section is computed,
+	// so the resolved session document — the face `jai_faust session` serves
+	// — reflects the composed config with no new face and no new command
+	// (SPEC §13 principle 5). The merge rule is the resolver's (S2): later
+	// refs override earlier refs, the referring manifest's own members
+	// override all refs (nearest wins), LIST members are REPLACED by the
+	// nearest layer that sets them, never concatenated. Every composition
+	// failure (an unreadable or invalid ref, composition_cycle,
+	// composition_depth) fails the resolve closed — the caller serves
+	// config_invalid, exit 2 — like an invalid manifest does. A manifest
+	// without the section is untouched: the resolver returns it unchanged.
+	if nearest.m.Composition != nil && len(nearest.m.Composition.Refs) > 0 {
+		composed, iss := manifest.ResolveComposition(nearest.m, nearest.path)
+		if len(iss) > 0 {
+			msgs := make([]string, 0, len(iss))
+			for _, i := range iss {
+				msgs = append(msgs, i.Code+": "+i.Message)
+			}
+			return nil, nil, fmt.Errorf("session: manifest %s composition: %s", nearest.path, strings.Join(msgs, "; "))
+		}
+		nearest.m = composed
+	}
 	var parent *loadedManifest
 	if opts.ParentRoot != "" {
 		parent, err = loadManifest(opts.ParentRoot, "parent")
