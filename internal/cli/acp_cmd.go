@@ -1,0 +1,401 @@
+package cli
+
+// acp implements `jai_faust acp connect` (E1 of
+// odd/tasks/faust-execution-halves.md, S2+S3): the second EXECUTION half of
+// the declared acp surface, under the machine-grant trust model.
+//
+// The contract (SPEC §10.16):
+//
+//   - the declared `acp` surface ({enabled?, endpoint?, protocol?,
+//     capabilities?}) is read from the validated manifest. No surface → exit 2
+//     (config: not declared). `enabled: false` → exit 2 (config: disabled).
+//     No endpoint → exit 2. A non-http(s) endpoint → exit 2: the v1 transport
+//     is HTTP only.
+//   - grant gate: the capability `acp/<endpoint-hash>` is checked through the
+//     existing grant machinery (the launch/memory precedent: the same
+//     fingerprint function and the same store) BEFORE any network call. No
+//     matching grant → exit 5 and NO request sent. --dry-run needs no grant
+//     (the launch/up/memory precedent).
+//   - transport v1: HTTP only. A hand-rolled JSON-RPC 2.0 client over
+//     net/http (no new dependency): ONE POST with a single JSON-RPC request,
+//     ONE response read back, bounded by a context timeout (--timeout <s>,
+//     default 10). No child process of any kind — no SIGKILL waiter, no
+//     detached child, no resident process (invariant 11: v1 has no child at
+//     all); stdio connector spawning is an explicit open loop (SPEC §10.16).
+//   - request body: --request <file> supplies the JSON-RPC payload
+//     ({method, params?, id?}); without it the documented default — a minimal
+//     ACP v1 initialize announcing protocolVersion 1 — is sent.
+//   - the response is wrapped into a faust/v1 envelope on stdout (--json
+//     face); the text face prints a compact summary.
+//   - unreachable endpoint / timeout / protocol error → exit 4 with the named
+//     error code (acp_unreachable, acp_timeout, acp_protocol_error,
+//     acp_rpc_error).
+//
+// Exit codes (SPEC §4.4): 0 ok, 1 usage, 2 config_invalid (no surface,
+// disabled, no endpoint, non-http endpoint, invalid manifest, unusable grants
+// file, malformed --request document), 3 not_found (missing manifest, missing
+// --request file), 4 external_failure (the named acp transport failures),
+// 5 capability_not_granted / grant_expired. No new codes.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"sort"
+	"strconv"
+	"time"
+
+	"github.com/Javi3Code/jai_faust/internal/acp"
+	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/internal/validate"
+)
+
+// acpDefaultTimeout is the documented default exchange timeout: the single
+// bounded exchange never waits longer than this unless --timeout <s> says
+// otherwise. A timeout is exit 4 (acp_timeout), never a hang.
+const acpDefaultTimeout = 10 * time.Second
+
+// ── data shapes ───────────────────────────────────────────────────────────
+
+// acpConnectData is the envelope data of `acp connect`. Action is exchanged
+// (the exchange happened and the peer answered a result) or would_connect
+// (dry-run: nothing was sent). Request is the exact JSON-RPC request that was
+// sent (or would be); Response is the exact JSON-RPC response received
+// (omitted under dry-run).
+type acpConnectData struct {
+	Endpoint string          `json:"endpoint"`
+	Protocol string          `json:"protocol"`
+	Method   string          `json:"method"`
+	Request  json.RawMessage `json:"request"`
+	Response json.RawMessage `json:"response,omitempty"`
+	Action   string          `json:"action"`
+	DryRun   bool            `json:"dry_run,omitempty"`
+}
+
+// acpRequestFile is the --request document: the JSON-RPC params/method
+// payload. Method is required; Params and ID are optional (the client
+// supplies the documented default id 1).
+type acpRequestFile struct {
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params,omitempty"`
+	ID     json.RawMessage `json:"id,omitempty"`
+}
+
+// ── runAcp ─────────────────────────────────────────────────────────────────
+
+func runAcp(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
+	if len(positional) < 2 {
+		return usageError(prog, f, "acp requires a verb: jai_faust acp connect", "acp", stdout, stderr)
+	}
+	switch positional[1] {
+	case "connect":
+		return runAcpConnect(f, prog, stdout, stderr, positional)
+	default:
+		return usageError(prog, f, fmt.Sprintf("unknown acp verb %q: jai_faust acp connect", positional[1]), "acp", stdout, stderr)
+	}
+}
+
+func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
+	const cmd = "acp connect"
+	if len(positional) != 2 {
+		return usageError(prog, f, "acp connect takes no arguments: jai_faust acp connect [--request <file>] [--timeout <s>] [--dry-run]", cmd, stdout, stderr)
+	}
+	timeout, code := acpTimeout(f, prog, stdout, stderr)
+	if code != 0 {
+		return code
+	}
+	// Manifest load: the surface is read from the validated manifest.
+	mp := resolveManifestPath(f, nil)
+	res := validate.Run(validate.Options{ManifestPath: mp, ConfigPath: f.Config})
+	if code := manifestFailure(cmd, f, res, stdout); code != 0 {
+		return code
+	}
+	m := res.Manifest
+	// Surface resolution: the three refused states are config errors, served
+	// before the grant gate and before any network call of any kind.
+	if m.ACP == nil {
+		return acpConfigInvalid(f, cmd,
+			"no acp surface declared: the manifest declares no acp connector surface; add an `acp` section to declare one (SPEC §10.12)", stdout)
+	}
+	if m.ACP.Enabled != nil && !*m.ACP.Enabled {
+		return acpConfigInvalid(f, cmd,
+			"acp surface disabled: the manifest declares acp.enabled: false; set it to true (or remove it) to connect (SPEC §10.12)", stdout)
+	}
+	if m.ACP.Endpoint == "" {
+		return acpConfigInvalid(f, cmd,
+			"acp surface declares no endpoint: the v1 transport is HTTP and needs an endpoint; declare acp.endpoint (SPEC §10.12)", stdout)
+	}
+	if u, err := url.Parse(m.ACP.Endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return acpConfigInvalid(f, cmd,
+			fmt.Sprintf("acp endpoint %q is not an http(s) URL: the v1 transport is HTTP only (SPEC §10.16)", m.ACP.Endpoint), stdout)
+	}
+	// Request payload: --request <file> or the documented default.
+	req, code := loadAcpRequest(f, cmd, f.AcpRequest, stdout)
+	if code != 0 {
+		return code
+	}
+	reqRaw, err := json.Marshal(req)
+	if err != nil {
+		return acpFailureExit(f, cmd, &acp.Error{Code: acp.ErrProtocolError, Msg: fmt.Sprintf("cannot encode the request: %v", err)}, stdout)
+	}
+	protocol := m.ACP.Protocol
+	if protocol == "" {
+		protocol = manifest.ACPDefaultProtocol
+	}
+	// --dry-run: no grant needed (the launch/up/memory precedent), no network
+	// call of any kind — the exchange it reports is exactly the one that would
+	// run.
+	if f.DryRun {
+		writeAcpConnect(f, cmd, acpConnectData{
+			Endpoint: m.ACP.Endpoint, Protocol: protocol, Method: req.Method,
+			Request: reqRaw, Action: "would_connect", DryRun: true,
+		}, stdout)
+		return 0
+	}
+	// Grant gate BEFORE any network call (invariant 7, the launch/memory
+	// precedent): an absent, stale or expired grant exits 5 with no request
+	// sent.
+	c := acp.Capability(m.ACP)
+	if code := checkAcpGrant(f, cmd, c, stdout); code != 0 {
+		return code
+	}
+	// The single bounded exchange (S3): one POST, one response, bounded by a
+	// context timeout. No child process of any kind (invariant 11).
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	respRaw, err := acp.Exchange(ctx, m.ACP.Endpoint, req)
+	if err != nil {
+		var acpErr *acp.Error
+		if errors.As(err, &acpErr) {
+			return acpFailureExit(f, cmd, acpErr, stdout)
+		}
+		return acpFailureExit(f, cmd, &acp.Error{Code: acp.ErrUnreachable, Msg: err.Error()}, stdout)
+	}
+	writeAcpConnect(f, cmd, acpConnectData{
+		Endpoint: m.ACP.Endpoint, Protocol: protocol, Method: req.Method,
+		Request: reqRaw, Response: respRaw, Action: "exchanged",
+	}, stdout)
+	return 0
+}
+
+// acpTimeout parses the --timeout <s> flag: a positive number of seconds, or
+// the documented default. An invalid value is a usage error (exit 1).
+func acpTimeout(f flags, prog string, stdout, stderr io.Writer) (time.Duration, int) {
+	if f.AcpTimeout == "" {
+		return acpDefaultTimeout, 0
+	}
+	n, err := strconv.Atoi(f.AcpTimeout)
+	if err != nil || n <= 0 {
+		return 0, usageError(prog, f, "acp connect --timeout must be a positive number of seconds", "acp", stdout, stderr)
+	}
+	return time.Duration(n) * time.Second, 0
+}
+
+// loadAcpRequest resolves the request payload: the documented default when
+// --request is absent, or the --request <file> document. A missing file is
+// not_found (exit 3); an unreadable, malformed or method-less document is
+// config_invalid (exit 2) — the payload is input data, and a bad one is
+// refused before the grant gate, never sent.
+func loadAcpRequest(f flags, cmdName, path string, stdout io.Writer) (acp.Request, int) {
+	if path == "" {
+		return acp.DefaultRequest(), 0
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return acp.Request{}, notFoundErrorExit(f, cmdName, fmt.Sprintf("request file not found: %s", path), stdout)
+		}
+		return acp.Request{}, acpConfigInvalid(f, cmdName, fmt.Sprintf("cannot read the request file %s: %v", path, err), stdout)
+	}
+	var rf acpRequestFile
+	if err := json.Unmarshal(data, &rf); err != nil {
+		return acp.Request{}, acpConfigInvalid(f, cmdName, fmt.Sprintf("the request file %s is not a valid JSON request document: %v", path, err), stdout)
+	}
+	if rf.Method == "" {
+		return acp.Request{}, acpConfigInvalid(f, cmdName, fmt.Sprintf("the request file %s carries no method: the request document must carry a method string", path), stdout)
+	}
+	id := rf.ID
+	if len(id) == 0 || string(id) == "null" {
+		id = json.RawMessage("1")
+	}
+	params := rf.Params
+	if string(params) == "null" {
+		params = nil
+	}
+	return acp.Request{JSONRPC: "2.0", ID: id, Method: rf.Method, Params: params}, 0
+}
+
+// ── capability resolution shared with the grant paths ─────────────────────
+
+// resolveAcpCapability resolves the acp/<endpoint-hash> capability for the
+// manifest's declared acp surface, or nil when the surface is absent,
+// disabled or declares no endpoint (the states `acp connect` refuses with
+// exit 2 before the gate, so no capability exists for them). Both the acp
+// command's grant gate and the grant command paths
+// (--allow/--all/--add/--propose) resolve the capability through the one
+// acp.Capability function, so the gate and the grant path can never disagree
+// on the fingerprint.
+func resolveAcpCapability(m *manifest.Manifest) *suite.Capability {
+	if m == nil || !acp.Resolvable(m.ACP) {
+		return nil
+	}
+	c := acp.Capability(m.ACP)
+	return &c
+}
+
+// withAcpCapability appends the manifest's acp/<endpoint-hash> capability
+// (when declared, enabled and with an endpoint) to a resolved capability set,
+// keeping the id-sorted order suite.Resolve guarantees. It is idempotent:
+// suite.Resolve already emits the execution capabilities, so the wrapper
+// never duplicates one — it exists so the grant paths resolve the execution
+// capabilities through the same one function the gate uses, whatever Resolve
+// emits.
+func withAcpCapability(caps []suite.Capability, m *manifest.Manifest) []suite.Capability {
+	c := resolveAcpCapability(m)
+	if c == nil {
+		return caps
+	}
+	for _, existing := range caps {
+		if existing.ID == c.ID {
+			return caps
+		}
+	}
+	caps = append(caps, *c)
+	sort.Slice(caps, func(i, j int) bool { return caps[i].ID < caps[j].ID })
+	return caps
+}
+
+// ── grant gate ────────────────────────────────────────────────────────────
+
+// checkAcpGrant verifies the acp/<endpoint-hash> capability is granted before
+// any network call (invariant 7, the launch/memory precedent): the capability
+// fingerprint is computed by the one acp.Capability function and compared
+// against the grant store exactly the way the agents/<name> grant is. Exit 0
+// when the grant is active; exit 5 (capability_not_granted, or grant_expired)
+// otherwise, with no request sent. The refusal names the capability and asks
+// a human — never a runnable grant command in next (S28.1).
+func checkAcpGrant(f flags, cmdName string, cap suite.Capability, stdout io.Writer) int {
+	store := grant.NewStore(grant.GrantsPath())
+	if err := store.Load(); err != nil {
+		var modeErr *grant.ErrGrantsMode
+		if errors.As(err, &modeErr) {
+			return grantsModeError(f, cmdName, modeErr, nil, stdout)
+		}
+		// A missing grants file is OK: no grants → exit 5 below.
+	}
+	switch store.State(cap.Fingerprint) {
+	case grant.GrantActive:
+		return 0
+	case grant.GrantExpired:
+		return grantExpiredExit(f, cmdName, []expiredGrantItem{
+			{id: cap.ID, fingerprint: cap.Fingerprint, expiresAt: store.Expiry(cap.Fingerprint)},
+		}, stdout)
+	default: // GrantMissing
+		return acpNotGrantedExit(f, cmdName, cap, stdout)
+	}
+}
+
+// acpNotGrantedExit is the exit-5 refusal for an ungranted acp capability
+// (invariant 7, S28.1): the JSON refusal asks a human with the capability
+// named and no runnable command; the human text carries the narrow grant
+// command. The full fingerprint travels in error.details.fingerprint
+// (S27.3).
+func acpNotGrantedExit(f flags, cmdName string, cap suite.Capability, stdout io.Writer) int {
+	msg := fmt.Sprintf("ungranted capability: %s; no request was sent", cap.ID)
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: cmdName, OK: false,
+			// The envelope shape never varies (cli.go): a refusal carries an
+			// empty warnings array, never null.
+			Warnings: []string{},
+			Error: &EnvelopeError{
+				Code: "capability_not_granted", Message: msg, Retryable: false,
+				Details: map[string]any{"fingerprint": cap.Fingerprint},
+			},
+			Meta: Meta{ExitCode: 5},
+			Next: []NextEntry{{
+				By:          "user",
+				Command:     nil,
+				Description: "a human has to grant " + cap.ID + " on this machine before `jai_faust acp connect` can use it",
+			}},
+		})
+	} else {
+		fmt.Fprintf(stdout, "%s: %s\n", cmdName, msg)
+		fmt.Fprintf(stdout, "run 'jai_faust grant --allow %s' to grant it\n", cap.ID)
+	}
+	return 5
+}
+
+// ── reporting ─────────────────────────────────────────────────────────────
+
+// acpConfigInvalid is exit 2 for an acp configuration refusal: no surface
+// declared, a disabled surface, no endpoint, a non-http(s) endpoint, or a
+// malformed --request document. It is never a silent success.
+func acpConfigInvalid(f flags, cmdName, msg string, stdout io.Writer) int {
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: cmdName, OK: false,
+			Warnings: []string{},
+			Error:    &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
+			Meta:     Meta{ExitCode: 2},
+			Next: []NextEntry{{
+				By:          "user",
+				Command:     nil,
+				Description: "fix the acp declaration in jai_faust.yml, then re-run jai_faust acp connect",
+			}},
+		})
+	} else {
+		fmt.Fprintf(stdout, "%s: %s\n", cmdName, msg)
+	}
+	return 2
+}
+
+// acpFailureExit is exit 4 for a named transport failure: the error.code is
+// the named acp code (acp_unreachable, acp_timeout, acp_protocol_error,
+// acp_rpc_error — all served by the envelope error-code registry), never a
+// generic external failure. Unreachable and timeout are retryable while the
+// failure is transient; a protocol or RPC error is not retryable as-is.
+func acpFailureExit(f flags, cmdName string, err *acp.Error, stdout io.Writer) int {
+	retryable := err.Code == acp.ErrUnreachable || err.Code == acp.ErrTimeout
+	if f.JSON {
+		var details map[string]any
+		if err.RPC != nil {
+			details = map[string]any{"rpc_code": err.RPC.Code}
+		}
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: cmdName, OK: false,
+			Warnings: []string{},
+			Error: &EnvelopeError{
+				Code: err.Code, Message: err.Msg, Retryable: retryable, Details: details,
+			},
+			Meta: Meta{ExitCode: 4},
+			Next: []NextEntry{},
+		})
+		return 4
+	}
+	fmt.Fprintf(stdout, "%s: EXTERNAL FAILURE (%s)\n%s\n", cmdName, err.Code, err.Msg)
+	return 4
+}
+
+// writeAcpConnect serves the exchange result: the faust/v1 envelope on the
+// --json face, a compact one-line summary on the text face.
+func writeAcpConnect(f flags, cmdName string, data acpConnectData, stdout io.Writer) {
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: cmdName, OK: true,
+			Data: data, Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
+		})
+		return
+	}
+	if data.DryRun {
+		fmt.Fprintf(stdout, "%s: would connect method=%s endpoint=%s (no request sent)\n", cmdName, data.Method, data.Endpoint)
+		return
+	}
+	fmt.Fprintf(stdout, "%s: exchanged method=%s endpoint=%s\n", cmdName, data.Method, data.Endpoint)
+}

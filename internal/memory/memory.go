@@ -47,8 +47,9 @@ import (
 // success.
 const (
 	// BackendNone is the documented no-op backend: every verb exits 0 with
-	// no I/O of any kind.
-	BackendNone = "none"
+	// no I/O of any kind. It aliases suite.MemoryBackendNone so the skip rule
+	// in suite.MemorySet and this package share one source.
+	BackendNone = suite.MemoryBackendNone
 	// BackendFile is the only storage backend v1 ships (S3).
 	BackendFile = "file"
 	// CapType is the capability type of the memory surface.
@@ -67,22 +68,15 @@ type Record struct {
 }
 
 // Capability resolves the memory/<backend> capability of the declared memory
-// surface: the canonical document carries the declared forms only (backend,
-// and endpoint/scope/ttl_seconds when declared), so a change to any declared
-// member produces a new fingerprint and therefore needs a new grant
+// surface: the canonical document is built by the one suite.MemoryCapabilityDoc
+// function (the same builder suite.Resolve uses, so the gate, the grant paths
+// and the display faces can never disagree), carrying the declared forms only
+// (backend, and endpoint/scope/ttl_seconds when declared), so a change to any
+// declared member produces a new fingerprint and therefore needs a new grant
 // (fail-closed drift, the agents/<name> precedent). The fingerprint is the
 // one suite.Fingerprint computes for every other capability.
 func Capability(mem *manifest.Memory) suite.Capability {
-	doc := map[string]any{"type": CapType, "name": mem.Backend}
-	if mem.Endpoint != "" {
-		doc["endpoint"] = mem.Endpoint
-	}
-	if mem.Scope != "" {
-		doc["scope"] = mem.Scope
-	}
-	if mem.TTLSeconds != nil {
-		doc["ttl_seconds"] = *mem.TTLSeconds
-	}
+	doc := suite.MemoryCapabilityDoc(mem)
 	return suite.Capability{
 		ID:          "memory/" + mem.Backend,
 		Type:        CapType,

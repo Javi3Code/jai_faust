@@ -121,7 +121,7 @@ silently drop a boundary.
 | `procedures` | []object | no | auto-injectable procedures: `{id, triggers, match, when, path}` (§10.8). |
 | `hooks` | object | no | declarative hooks surface: `pre_commit`, `pre_push`, `ci` — each a repo-relative script path or `{cmd}` inline command (§10.9). Never executed by jai_faust; `hooks emit` renders installable artifacts. |
 | `harness` | []object | no | declarative harness composition: `{kind, gate?, stage?, when?}` — deterministic + probabilistic stages as config (§10.11). Never executed; a probabilistic stage is DECLARED ONLY. |
-| `acp` | object | no | declarative ACP connector surface: `{enabled?, endpoint?, protocol?, capabilities?}` — declares how a connector would speak ACP (Agent Client Protocol, JSON-RPC editor↔agent, protocol v1) (§10.12). DECLARED ONLY: never connects, no socket, no LLM call. |
+| `acp` | object | no | declarative ACP connector surface: `{enabled?, endpoint?, protocol?, capabilities?}` — declares how a connector would speak ACP (Agent Client Protocol, JSON-RPC editor↔agent, protocol v1) (§10.12). DECLARED ONLY at the surface: the declaration is inert knowledge; the execution half (§10.16) performs one bounded JSON-RPC 2.0 exchange through the declared endpoint under the `acp/<endpoint-hash>` machine grant — no surface or `enabled: false` is a config error, and v1 has no child process. |
 | `memory` | object | no | declarative memory protocol surface: `{backend, endpoint?, scope?, ttl_seconds?}` — declares how a memory protocol would be reached ("especie de hermes" pointed at from the faust YAML) (§10.13). The surface declaration is inert knowledge; the execution half (§10.15) reads and writes memory through the declared endpoint under the `memory/<backend>` machine grant — backend `none` is a documented no-op, an unimplemented backend is a config error. |
 | `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
 | `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
@@ -458,6 +458,7 @@ produce; the idempotency statement is what the second run does.
 | `memory put <key> <value>` | write | `--json`, `--dry-run` | 0, 1, 2, 3, 4, 5 | Writes one memory record under the `memory/<backend>` grant (§10.15): the declared `file` backend stores one record per key atomically (temp+validate+rename) at the declared endpoint, else `<state dir>/memory/`; `ttl_seconds` rides as advisory data, never a reaper. Idempotent: an identical put writes nothing (`changed:false`, exit 0). No `memory` surface: exit 2; backend `none`: documented no-op, exit 0, no I/O; an unimplemented backend: exit 2. Grant checked before any storage I/O: absent grant exits 5, no file created. `--dry-run` performs no write and needs no grant. |
 | `memory get <key>` | read | `--json` | 0, 1, 2, 3, 4, 5 | Reads one memory record under the `memory/<backend>` grant; `--json` serves the record (key, value, backend, advisory `ttl_seconds`). Missing key: exit 3. Backend `none`: documented no-op, exit 0, no I/O. |
 | `memory list` | read | `--json` | 0, 1, 2, 3, 4, 5 | Lists the store keys (sorted) + count under the `memory/<backend>` grant; an empty store is an empty array, never null. Backend `none`: documented no-op, exit 0, no I/O. |
+| `acp connect` | write | `--json`, `--dry-run`, `--request <file>`, `--timeout <s>` | 0, 1, 2, 3, 4, 5 | Performs one bounded JSON-RPC 2.0 exchange against the declared `acp` endpoint under the `acp/<endpoint-hash>` grant (§10.16): without `--request` a minimal ACP v1 `initialize` is sent; the response is wrapped into a `faust/v1` envelope. No `acp` surface or `enabled: false`: exit 2; absent grant: exit 5 with no request sent; unreachable / timeout / protocol error: exit 4 with the named error code. `--dry-run` sends nothing and needs no grant. v1 has no child process. |
 | `mcp` | read / serve | `--list`, `--serve`, `--json` | 0, 2, 5 | `--list` is read-only. `--serve` is a long-lived stdio server that exposes exactly the granted capabilities; a tool call for an ungranted capability returns an MCP error rather than spawning it. |
 
 Every command that reads has `--json`. Every command that writes accepts
@@ -1318,11 +1319,13 @@ boolean, `endpoint` string, `protocol` string (documented default `"1"`,
 `manifest.ACPDefaultProtocol`, when absent — the default is documented, never
 materialized in the declaration faces), `capabilities` list of strings. Every
 member is optional; the surface itself is optional.
-- **DECLARED ONLY**: jai_faust never connects, never opens a socket, never
-starts a connector and never calls an LLM (execution is a later unit). The
-surface is config/knowledge, never an activation surface: no capability, no
-fingerprint, no grant interaction, no exit-code change, no spawn behavior
-(invariant 9).
+- **DECLARED ONLY at the surface**: the surface itself is config/knowledge —
+  `show` and `session` render it and nothing else reads it at the declaration
+  face. The EXECUTION half ships in §10.16 (`jai_faust acp connect`): one
+  bounded JSON-RPC 2.0 exchange through the declared endpoint, gated by the
+  `acp/<endpoint-hash>` machine grant. The declaration alone remains inert:
+  declaring the surface creates no grant and enables nothing, and nothing
+  executes without the grant (invariants 6-7, 9).
 - **Strict decode** like the rest of the document: an unknown member under
 `acp` is `unknown_field` (exit 2); a non-boolean `enabled`, a non-string
 `endpoint`/`protocol` or a non-string `capabilities` entry is `decode_error`
@@ -1493,6 +1496,90 @@ requests, the machine grants (invariants 6-7).
   grants the capability the gate checks — the grant paths resolve the memory
   capability through the same one function the gate uses, so they can never
   disagree on the fingerprint.
+
+### 10.16 The acp execution surface (E1)
+
+`jai_faust acp connect [--request <file>]` (E1 of
+`odd/tasks/faust-execution-halves.md`, S2+S3) is the second EXECUTION half of
+the declared `acp` surface (§10.12): the surface stops being declaration-only
+knowledge and becomes a grant-gated, single bounded exchange command. It ships
+under the machine-grant trust model — the repo requests, the machine grants
+(invariants 6-7).
+
+- **Surface resolution**: the command reads the declared `acp` surface
+  (`{enabled?, endpoint?, protocol?, capabilities?}`) from the validated
+  manifest. No `acp` surface → exit 2 (config: "no acp surface declared").
+  `enabled: false` → exit 2 (config: "acp surface disabled"). No `endpoint`
+  → exit 2 (config: the v1 transport is HTTP and needs an endpoint). A
+  non-http(s) endpoint → exit 2: the v1 transport is HTTP only.
+- **Grant gate**: the capability `acp/<endpoint-hash>` is checked through the
+  existing grant machinery before any network call — the same fingerprint
+  function (`suite.Fingerprint` over the canonical declared-surface document,
+  built by the one `suite.ACPDocument` function `suite.Resolve` also uses) and
+  the same store the v5 `agents/<name>` / `jobs/<name>` and `memory/<backend>`
+  capabilities use (the `launch`/`memory` precedent). The capability name is
+  the first 16 hex chars of the sha256 of the declared endpoint: stable for a
+  given endpoint, carrying no URL structure. No matching grant → exit 5
+  (capability_not_granted, or grant_expired) and NO request sent — the golden
+  suite pins that the test server never receives a call. `--dry-run` needs no
+  grant (the launch/up/memory precedent) and sends nothing. A changed declared
+  member (endpoint, protocol, capabilities) changes the fingerprint and is
+  refused until re-granted (fail-closed drift, the agents/<name> rule).
+- **Transport v1 — HTTP only, single bounded exchange (S3)**: a hand-rolled
+  JSON-RPC 2.0 client over `net/http` (no new dependency; the dependency count
+  stays at two): ONE POST with a single JSON-RPC request, ONE response read
+  back (bounded at 1 MiB), bounded by a context timeout (`--timeout <s>`,
+  default 10). There is no multi-turn session and no state carried between
+  invocations. **v1 has no child process at all** — no SIGKILL waiter, no
+  detached child, no resident process (invariant 11): the exchange is a
+  request/response over a connection the invocation owns. Spawning a stdio
+  connector (the child-process shape `up`/`launch` use) is an explicit OPEN
+  LOOP for a later unit: it would need its own pidfile/fingerprint tracking
+  and grant story, and v1 deliberately does not attempt it.
+- **Request body**: `--request <file>` supplies the JSON-RPC payload — a JSON
+  document `{method, params?, id?}`; `method` is required, `id` defaults to 1.
+  A missing file is exit 3; an unreadable, malformed or method-less document
+  is exit 2 (refused before the grant gate, never sent). Without `--request`
+  the documented default request is sent: a minimal ACP v1 `initialize`
+  announcing `protocolVersion: 1` with empty client capabilities — the v1
+  transport speaks ACP protocol v1, so the default always announces
+  protocolVersion 1; the declared `protocol` member identifies the surface
+  (it rides in the capability document and the envelope data) and `--request`
+  replaces the whole payload.
+- **Response**: the response is validated as JSON-RPC 2.0 and wrapped into a
+  `faust/v1` envelope on stdout (`--json` face: `data.endpoint`,
+  `data.protocol` (the declared protocol, or the documented default `"1"`),
+  `data.method`, `data.request` (the exact request sent), `data.response`
+  (the exact response received), `data.action: "exchanged"`). The text face
+  prints a compact one-line summary. `--dry-run` serves the same shape with
+  `data.action: "would_connect"`, `data.dry_run: true` and no `data.response`.
+- **Failure modes** (all exit 4, each with a named error code served by the
+  envelope registry): endpoint unreachable → `acp_unreachable` (retryable
+  while transient); the context timeout fires → `acp_timeout` (retryable
+  while transient); a response that is not JSON-RPC 2.0 (non-JSON body, wrong
+  `jsonrpc` version, neither result nor error, over the 1 MiB bound) →
+  `acp_protocol_error`; a well-formed JSON-RPC response carrying an error
+  object → `acp_rpc_error` (the message names the RPC error code and message,
+  `error.details.rpc_code` carries the code). No new exit code: every failure
+  is exit 4 (external_failure) with the named code.
+- **Exit codes** (the fixed six, §4.4): 0 ok, 1 usage (missing/unknown verb,
+  wrong arity, invalid `--timeout`), 2 config_invalid (no surface, disabled,
+  no endpoint, non-http(s) endpoint, invalid manifest, unusable grants file,
+  malformed `--request` document), 3 not_found (missing manifest, missing
+  `--request` file), 4 external_failure (the named transport failures above),
+  5 capability_not_granted / grant_expired. No new codes.
+- **Display-gap closure**: `suite.Resolve` emits BOTH execution capabilities —
+  `memory/<backend>` (§10.15) and `acp/<endpoint-hash>` — in the capability
+  lists consumed by `plan`, `suite plan`, `mcp --list` and `session`, so the
+  gate/grant capability and the displayed capability are the same identity.
+  An unusable surface (absent, `none` no-op backend, disabled acp, acp
+  without endpoint) emits nothing. The grant command paths
+  (`--allow`/`--all`/`--add`/`--propose`) resolve the execution capabilities
+  through the same one functions the gate uses (`withMemoryCapability` /
+  `withAcpCapability`, idempotent over what `suite.Resolve` emits), so they
+  can never disagree on the fingerprint.
+- **Granting**: `jai_faust grant --allow acp/<endpoint-hash>` (the owner's
+  act) grants the capability the gate checks.
 
 ---
 

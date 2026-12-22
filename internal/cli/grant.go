@@ -129,7 +129,7 @@ func runGrantAdd(f flags, prog string, stdout, stderr io.Writer, positional []st
 		return code
 	}
 	repoRoot := filepath.Dir(res.ManifestPath)
-	caps := withMemoryCapability(suite.Resolve(res.Manifest, repoRoot), res.Manifest)
+	caps := withAcpCapability(withMemoryCapability(suite.Resolve(res.Manifest, repoRoot), res.Manifest), res.Manifest)
 
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
@@ -236,7 +236,7 @@ func runGrantAllow(f flags, prog string, stdout, stderr io.Writer, positional []
 		return code
 	}
 	repoRoot := filepath.Dir(res.ManifestPath)
-	caps := withMemoryCapability(suite.Resolve(res.Manifest, repoRoot), res.Manifest)
+	caps := withAcpCapability(withMemoryCapability(suite.Resolve(res.Manifest, repoRoot), res.Manifest), res.Manifest)
 	capMap := make(map[string]suite.Capability)
 	for _, cap := range caps {
 		capMap[cap.ID] = cap
@@ -339,7 +339,7 @@ func runGrantPropose(f flags, prog string, stdout, stderr io.Writer, positional 
 		return code
 	}
 	repoRoot := filepath.Dir(res.ManifestPath)
-	caps := withMemoryCapability(suite.Resolve(res.Manifest, repoRoot), res.Manifest)
+	caps := withAcpCapability(withMemoryCapability(suite.Resolve(res.Manifest, repoRoot), res.Manifest), res.Manifest)
 	capMap := make(map[string]suite.Capability)
 	for _, cap := range caps {
 		capMap[cap.ID] = cap
@@ -474,7 +474,7 @@ func runGrantAll(f flags, prog string, stdout, stderr io.Writer, positional []st
 		return code
 	}
 	repoRoot := filepath.Dir(res.ManifestPath)
-	caps := withMemoryCapability(suite.Resolve(res.Manifest, repoRoot), res.Manifest)
+	caps := withAcpCapability(withMemoryCapability(suite.Resolve(res.Manifest, repoRoot), res.Manifest), res.Manifest)
 
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {

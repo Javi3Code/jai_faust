@@ -174,6 +174,10 @@ type flags struct {
 
 	// session-only flag (rejected by every other command, SPEC §4.3)
 	Parent string // --parent <dir>: optional parent repository root (session)
+
+	// acp-only flags (rejected by every other command, SPEC §4.3)
+	AcpRequest string // --request <file>: the JSON-RPC request document (acp connect)
+	AcpTimeout string // --timeout <s>: the exchange timeout in seconds (acp connect)
 }
 
 // contractCommands is the SPEC §4.3 tree; commands not implemented in this
@@ -190,6 +194,7 @@ var contractCommands = map[string]bool{
 	"hooks":   true,
 	"agent":   true,
 	"memory":  true,
+	"acp":     true,
 }
 
 const helpText = `jai_faust — the pact between a repo and your agent
@@ -214,6 +219,7 @@ Commands:
   launch <name>                spawn a declared agent (tooling.agents[].name == <name>) under its agents/<name> grant: assembles the provisioning document (tools allowlist, context docs, launch-time prompt selection) and spawns the declared cmd via sh -c; --task <s> selects the task_match prompts, --dry-run renders the document without spawning (v5 provisioning)
   job <id>                     run a declared job (jobs[].id == <id>) under its jobs/<id> grant: runs the declared cmd via sh -c in the declared cwd with the whitelisted env, the depends_on closure first in dependency order, on demand with no resident scheduler; --dry-run renders the job commands without spawning (v5 provisioning)
   memory put|get|list          read/write the declared memory backend under its memory/<backend> grant (the execution half of the memory surface): put <key> <value> writes one record per key through the file backend (atomic temp+validate+rename, idempotent — an identical put is a no-op; --dry-run writes nothing and needs no grant); get <key> reads a record (missing key exit 3); list serves keys + count (an empty store is an empty array, never null); backend none is a documented no-op (exit 0, no I/O); an unimplemented backend is a config error (exit 2), never a silent success; ttl_seconds is advisory data stored with the record, never a reaper; --json on every read verb
+  acp connect [--request <f>]  perform one bounded JSON-RPC 2.0 exchange against the declared acp endpoint under its acp/<endpoint-hash> grant (the execution half of the acp surface, SPEC §10.16): without --request a minimal ACP v1 initialize is sent; --request <file> supplies the {method, params?, id?} payload; the response is wrapped into a faust/v1 envelope (--json) or a compact summary (text); no acp surface or enabled: false is exit 2 (config), an absent grant is exit 5 with no request sent; an unreachable endpoint, a timeout or a protocol error is exit 4 with the named error code (acp_unreachable, acp_timeout, acp_protocol_error, acp_rpc_error); --timeout <s> bounds the exchange (default 10); --dry-run sends nothing and needs no grant; v1 has no child process — stdio connector spawning is an explicit open loop
   plan                         resolved environment plan an agent consumes on landing (capabilities with a one-line what-they-are summary + grant state + the owner-only grant path, commands, checks, boundaries, context docs/links, manifest version, the additive orientation object; --task <s> embeds the task-routed contract slice, compact digest included, under data.task_slice; read-only)
   session [path]               resolve the session document for the repo at [path] (default cwd) over the session/ integration layer: rules, tools, subagents and prompts composed with the optional --parent <dir> manifest (per section the nearest wins, absent sections fall back to the parent, every section carrying its provenance), capabilities with the store-computed grant status, the additive budgets group, hooks surface, harness surface, acp connector surface, memory protocol surface and restrict-only agent profile surface from the nearest manifest when declared (per-manifest declarations, never composed across --parent; the harness surface is the declarative composition of deterministic and probabilistic stages — config/knowledge that never executes, a probabilistic stage is DECLARED ONLY; the acp connector surface declares how a connector would speak ACP — DECLARED ONLY, never connects, no socket, no LLM call; the memory protocol surface declares how a memory protocol would be reached — DECLARED ONLY, never reads or writes memory, no socket, nothing started; the restrict-only agent profile surface adds restrictions on top of the manifest's own boundaries and never grants — no capability, no fingerprint, no grant interaction, no spawn), and contract_generation; --json serves the resolved document as one faust/v1 envelope (the additive budgets, hooks, harness, acp, memory and agent_profile keys ride when the nearest manifest declares them); text mode prints a compact deterministic summary (session/parent/rules/tools/budgets/hooks/harness/acp/memory/agent_profile/subagents/prompts/capabilities/contract_generation lines, "-" for an empty section, the budgets, hooks, harness, acp, memory and agent_profile lines only when the nearest manifest declares them); --task <s> embeds the additive data.task_slice: the session sections the context.tasks route maps (boundaries→rules, tools→tools, tooling→subagents, context→prompts), capabilities and contract_generation always retained because they are authorization facts, unmatched sections empty arrays, selected through the same route rule, budget and truncation show --task uses; without the flag the output is byte-identical; read-only: no writes, no spawns, no network, byte-identical on repeat; exit 0 ok, 1 usage, 2 config_invalid (invalid manifest, unusable grants file, or a --parent whose manifest is missing or invalid), 3 not_found (no jai_faust.yml at [path])
   guard                        check boundaries (advisory; --hook git|ci emits pre-commit/CI integration scripts)
@@ -308,6 +314,16 @@ Session flags:
                    compact deterministic summary of the slice; without the
                    flag the output is byte-identical; read-only, no new exit
                    or error code
+
+Acp flags:
+  --request <file>  acp connect: the JSON-RPC request document to send —
+                   {method, params?, id?}; without it a minimal ACP v1
+                   initialize announcing protocolVersion 1 is sent. A missing
+                   file is exit 3; a malformed or method-less document is
+                   exit 2. The flag belongs to acp alone.
+  --timeout <s>     acp connect: the exchange timeout in seconds (default 10);
+                   a timeout is exit 4 acp_timeout. The flag belongs to acp
+                   (and up/down/status, where it means something else).
 
 Scan flags:
   --root <dir>       workspace root to scan (repeatable; default: configured roots, then $HOME)
@@ -590,6 +606,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runAgent(f, prog, positional[1:], stdout, stderr)
 	case "memory":
 		return runMemory(f, prog, stdout, stderr, positional)
+	case "acp":
+		return runAcp(f, prog, stdout, stderr, positional)
 	case "baseline":
 		return runBaseline(f, prog, stdout, stderr, positional)
 	case "check":
@@ -662,7 +680,7 @@ var valueFlagNames = map[string]bool{
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
 	"--stage": true, "--lock": true, "--allow": true, "--revoke": true,
 	"--hook": true, "--ref": true, "--only": true, "--task": true, "--mode": true,
-	"--parent": true,
+	"--parent": true, "--request": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -759,6 +777,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	planCmd := cmdName == "plan"
 	launchCmd := cmdName == "launch"
 	sessionCmd := cmdName == "session"
+	acpCmd := cmdName == "acp"
 	suiteSub := suiteSubcommand(args)
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
@@ -785,6 +804,10 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	}
 	if sessionCmd {
 		valueFlags["--parent"] = &f.Parent
+	}
+	if acpCmd {
+		valueFlags["--request"] = &f.AcpRequest
+		valueFlags["--timeout"] = &f.AcpTimeout
 	}
 	if downCmd {
 		valueFlags["--signal"] = &f.RtSignal

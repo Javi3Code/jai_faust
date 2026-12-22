@@ -155,11 +155,20 @@ func resolveMemoryCapability(m *manifest.Manifest) *suite.Capability {
 // (when declared and not the "none" no-op) to a resolved capability set,
 // keeping the id-sorted order suite.Resolve guarantees. The grant command
 // paths use it so `jai_faust grant --allow memory/<backend>` grants exactly
-// the capability the memory command's gate checks.
+// the capability the memory command's gate checks. It is idempotent:
+// suite.Resolve already emits the execution capabilities, so the wrapper never
+// duplicates one — it exists so the grant paths resolve the execution
+// capabilities through the same one function the gate uses, whatever Resolve
+// emits.
 func withMemoryCapability(caps []suite.Capability, m *manifest.Manifest) []suite.Capability {
 	c := resolveMemoryCapability(m)
 	if c == nil {
 		return caps
+	}
+	for _, existing := range caps {
+		if existing.ID == c.ID {
+			return caps
+		}
 	}
 	caps = append(caps, *c)
 	sort.Slice(caps, func(i, j int) bool { return caps[i].ID < caps[j].ID })

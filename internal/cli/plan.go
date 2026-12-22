@@ -63,13 +63,15 @@ type planCapability struct {
 }
 
 // capabilitySummary is the one-line statement of what a capability is, for
-// exactly the capability types suite.Resolve emits (faust-completion-pass S2):
-// checks, services, setup, agents and jobs are invocations jai_faust performs only
-// once granted; mcp, skills, subagents, permissions and model are declarations
-// jai_faust never loads — the harness loads them, once granted. Every summary
-// states the grant gate, so no ungranted capability is ever presented as
-// usable, and none names a runnable grant command (never `jai_faust grant --allow
-// ...`, never `jai_faust grant --all`).
+// exactly the capability types suite.Resolve emits (faust-completion-pass S2,
+// E1 display-gap closure): checks, services, setup, agents, jobs and memory
+// are invocations jai_faust performs only once granted; acp is a bounded
+// exchange jai_faust performs only once granted; mcp, skills, subagents,
+// permissions and model are declarations jai_faust never loads — the harness
+// loads them, once granted. Every summary states the grant gate, so no
+// ungranted capability is ever presented as usable, and none names a runnable
+// grant command (never `jai_faust grant --allow ...`, never `jai_faust
+// grant --all`).
 func capabilitySummary(typ string) string {
 	switch typ {
 	case "checks":
@@ -82,6 +84,10 @@ func capabilitySummary(typ string) string {
 		return "a declared agent: jai_faust launches it (jai_faust launch <name>) only when this capability is granted"
 	case "jobs":
 		return "a declared job: jai_faust runs it (jai_faust job <id>) only when this capability is granted"
+	case "memory":
+		return "the declared memory backend: jai_faust reads and writes it (jai_faust memory put|get|list) only when this capability is granted"
+	case "acp":
+		return "the declared ACP connector surface: jai_faust performs one bounded JSON-RPC exchange against it (jai_faust acp connect) only when this capability is granted"
 	case "mcp":
 		return "a declared MCP server: jai_faust never loads it; the harness loads it when this capability is granted"
 	case "skills":
@@ -93,7 +99,7 @@ func capabilitySummary(typ string) string {
 	case "model":
 		return "a declared model hint: jai_faust never loads models; the harness selects one only when this capability is granted"
 	}
-	// suite.Resolve emits only the ten types above; the fallback keeps the
+	// suite.Resolve emits only the twelve types above; the fallback keeps the
 	// additive member non-empty for any future type instead of shipping a hole.
 	return "a declared capability: jai_faust states the declaration and never loads or invokes it; it is effective only once granted"
 }
@@ -101,7 +107,8 @@ func capabilitySummary(typ string) string {
 // capabilityHow names the jai_faust invocation that exercises a granted
 // capability (S3), for exactly the capability types suite.Resolve emits:
 // checks → jai_faust check, services → jai_faust up <name>, setup → jai_faust up,
-// agents → jai_faust launch <name>, jobs → jai_faust job <id>. Every other type
+// agents → jai_faust launch <name>, jobs → jai_faust job <id>, memory →
+// jai_faust memory list, acp → jai_faust acp connect. Every other type
 // (mcp, skills, subagents, permissions, model) is loaded by the harness —
 // jai_faust has no loader semantics — so those carry no invocation and no `how`
 // key.
@@ -117,6 +124,10 @@ func capabilityHow(typ, name string) (string, bool) {
 		return "jai_faust launch " + name, true
 	case "jobs":
 		return "jai_faust job " + name, true
+	case "memory":
+		return "jai_faust memory list", true
+	case "acp":
+		return "jai_faust acp connect", true
 	}
 	return "", false
 }

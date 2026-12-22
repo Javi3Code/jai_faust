@@ -184,6 +184,21 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 		caps = append(caps, *setupSet)
 	}
 
+	// memory/<backend> and acp/<endpoint-hash> (the execution halves, SPEC
+	// §10.15/§10.16): the declared execution surfaces are capabilities like
+	// every other one — the grant gate, the grant command paths and the
+	// display faces (plan, suite plan, mcp --list, session) all read the
+	// identity from here, so they can never disagree (the display-gap closure
+	// of E1). An unusable surface emits nothing: no memory surface, an empty
+	// or `none` no-op backend, a disabled acp surface, an acp surface without
+	// an endpoint.
+	if c := MemorySet(m); c != nil {
+		caps = append(caps, *c)
+	}
+	if c := ACPCapability(m); c != nil {
+		caps = append(caps, *c)
+	}
+
 	sort.Slice(caps, func(i, j int) bool { return caps[i].ID < caps[j].ID })
 	return caps
 }
@@ -263,6 +278,111 @@ func SetupSet(m *manifest.Manifest) *Capability {
 	return &Capability{
 		ID: SetupCapID, Type: SetupCapType, Name: SetupCapName,
 		Fingerprint: Fingerprint(doc), Doc: doc,
+	}
+}
+
+// ── the execution halves as capabilities (E1/E2, SPEC §10.15/§10.16) ────────
+
+// MemoryBackendNone is the documented no-op memory backend (SPEC §10.15):
+// the memory surface with this backend needs no grant and performs no I/O.
+// memory.BackendNone aliases this constant, so the skip rule in MemorySet and
+// the memory command share one source.
+const MemoryBackendNone = "none"
+
+// MemoryCapabilityDoc builds the canonical document of the memory/<backend>
+// capability: the declared forms only (backend, and endpoint/scope/ttl_seconds
+// when declared), so a change to any declared member produces a new
+// fingerprint and therefore needs a new grant (fail-closed drift, the
+// agents/<name> rule). internal/memory.Capability delegates here so the gate,
+// the grant paths and suite.Resolve share one builder.
+func MemoryCapabilityDoc(mem *manifest.Memory) map[string]any {
+	doc := map[string]any{"type": "memory", "name": mem.Backend}
+	if mem.Endpoint != "" {
+		doc["endpoint"] = mem.Endpoint
+	}
+	if mem.Scope != "" {
+		doc["scope"] = mem.Scope
+	}
+	if mem.TTLSeconds != nil {
+		doc["ttl_seconds"] = *mem.TTLSeconds
+	}
+	return doc
+}
+
+// MemorySet resolves the declared memory surface as a capability (SPEC
+// §10.15), or nil when the surface is absent, the backend is empty, or the
+// backend is the documented no-op "none" (which needs no grant and performs
+// no I/O). The type is "memory" — the same type internal/memory.CapType
+// carries.
+func MemorySet(m *manifest.Manifest) *Capability {
+	if m == nil || m.Memory == nil {
+		return nil
+	}
+	if m.Memory.Backend == "" || m.Memory.Backend == MemoryBackendNone {
+		return nil
+	}
+	doc := MemoryCapabilityDoc(m.Memory)
+	return &Capability{
+		ID:          "memory/" + m.Memory.Backend,
+		Type:        "memory",
+		Name:        m.Memory.Backend,
+		Fingerprint: Fingerprint(doc),
+		Doc:         doc,
+	}
+}
+
+// EndpointHash is the capability name of the acp surface: the first 16 hex
+// chars of the sha256 of the declared endpoint. The id is stable for a given
+// endpoint and carries no URL structure; the full declared surface rides in
+// the canonical document and its fingerprint. internal/acp.EndpointHash
+// aliases this function so the gate, the grant paths and suite.Resolve share
+// one source.
+func EndpointHash(endpoint string) string {
+	sum := sha256.Sum256([]byte(endpoint))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// ACPDocument builds the canonical document of the acp/<endpoint-hash>
+// capability (SPEC §10.16): the declared forms only — the endpoint-hash name,
+// and endpoint/protocol/capabilities when declared — so a change to any
+// declared member produces a new fingerprint and therefore needs a new grant
+// (fail-closed drift). internal/acp.Capability delegates here so the gate,
+// the grant paths and suite.Resolve share one builder.
+func ACPDocument(a *manifest.ACP) map[string]any {
+	doc := map[string]any{"type": "acp", "name": EndpointHash(a.Endpoint)}
+	if a.Endpoint != "" {
+		doc["endpoint"] = a.Endpoint
+	}
+	if a.Protocol != "" {
+		doc["protocol"] = a.Protocol
+	}
+	if len(a.Capabilities) > 0 {
+		doc["capabilities"] = a.Capabilities
+	}
+	return doc
+}
+
+// ACPCapability resolves the declared acp surface as a capability (SPEC
+// §10.16), or nil when the surface is absent, disabled (enabled: false), or
+// declares no endpoint — the three states `jai_faust acp connect` refuses
+// with exit 2 before the grant gate, so no capability exists for them.
+func ACPCapability(m *manifest.Manifest) *Capability {
+	if m == nil || m.ACP == nil {
+		return nil
+	}
+	if m.ACP.Enabled != nil && !*m.ACP.Enabled {
+		return nil
+	}
+	if m.ACP.Endpoint == "" {
+		return nil
+	}
+	doc := ACPDocument(m.ACP)
+	return &Capability{
+		ID:          "acp/" + EndpointHash(m.ACP.Endpoint),
+		Type:        "acp",
+		Name:        EndpointHash(m.ACP.Endpoint),
+		Fingerprint: Fingerprint(doc),
+		Doc:         doc,
 	}
 }
 
