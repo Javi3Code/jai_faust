@@ -132,8 +132,9 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	cap, code := resolveAgentCapability(f, ctx, m, name, stdout)
 	if code != 0 {
 		// Fail-safe exit-5 refusal: audit it too (U6, SPEC §8.7) with the
-		// capability id — dry-run performs no write of any kind, so it stays
-		// silent.
+		// capability id — no capability document resolved, so the event omits
+		// the fingerprint (omitempty). Dry-run performs no write of any kind,
+		// so it stays silent.
 		if !f.DryRun {
 			appendExecutionAudit(f, stderr, "launch", suite.Capability{ID: "agents/" + name}, code, gateStateNone)
 		}

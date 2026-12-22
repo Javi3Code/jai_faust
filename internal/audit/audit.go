@@ -99,13 +99,16 @@ func Fingerprint(cmdline string) string {
 // otherwise the exit code the command served as a decimal string. GrantState
 // is "granted", "expired" or "none" when the grant gate ran, and omitted
 // (omitempty) when it did not (a grants-mode refusal, where no state was
-// decided).
+// decided). Fingerprint is likewise omitempty: the launch fail-safe path
+// (resolveAgentCapability failure) resolves no capability document, so that
+// event omits the field instead of writing an empty string; every other
+// event carries its fingerprint.
 type ExecutionEvent struct {
 	Kind        string `json:"kind"`
 	Timestamp   string `json:"ts"`
 	Command     string `json:"command"`
 	Capability  string `json:"capability"`
-	Fingerprint string `json:"fingerprint"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 	Verdict     string `json:"verdict"`
 	GrantState  string `json:"grant_state,omitempty"`
 }

@@ -27,6 +27,10 @@ package cli
 //     nothing and exits 0 (changed:false). --dry-run performs no write.
 //   - get <key> reads a record; a missing key is exit 3. list serves keys +
 //     count; an empty store is exit 0 with an empty array, never null.
+//   - get/list --dry-run follow the put pattern exactly: they print a
+//     would_read faust/v1 envelope (the key, or "list"), exit 0 and perform
+//     NO grant check, NO read and NO audit append (SPEC §8.7: --dry-run
+//     performs no write of any kind — the audit event included).
 //   - ttl_seconds is advisory data stored with the record, NEVER a reaper
 //     (invariant 11: no daemon, no watcher, no background expiry).
 //
@@ -71,6 +75,17 @@ type memoryGetData struct {
 	Value      string `json:"value"`
 	Backend    string `json:"backend"`
 	TTLSeconds *int   `json:"ttl_seconds,omitempty"`
+}
+
+// memoryReadData is the envelope data of a dry-run read (get/list): action
+// would_read, the target the read would serve (the key for get, "list" for
+// list), the backend and the dry_run marker. A dry-run read performs no grant
+// check, no read and no audit append (SPEC §8.7).
+type memoryReadData struct {
+	Key     string `json:"key"`
+	Backend string `json:"backend"`
+	Action  string `json:"action"`
+	DryRun  bool   `json:"dry_run,omitempty"`
 }
 
 // memoryListData is the envelope data of a list: the store keys sorted, the
@@ -261,6 +276,16 @@ func memoryGet(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	if plan.noop {
 		return memoryNoop(f, cmd, plan.mem, stdout)
 	}
+	// --dry-run: the would_read report, exactly like the put would_write — no
+	// grant check, no read and no audit append (SPEC §8.7: --dry-run performs
+	// no write of any kind, the audit event included).
+	if f.DryRun {
+		writeMemoryRead(f, cmd, memoryReadData{
+			Key: key, Backend: plan.mem.Backend,
+			Action: "would_read", DryRun: true,
+		}, stdout)
+		return 0
+	}
 	code, gs := checkMemoryGrant(f, cmd, plan.cap, stdout)
 	if code != 0 {
 		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gs)
@@ -304,6 +329,16 @@ func memoryList(f flags, prog string, stdout, stderr io.Writer, positional []str
 	}
 	if plan.noop {
 		return memoryNoop(f, cmd, plan.mem, stdout)
+	}
+	// --dry-run: the would_read report, exactly like the put would_write — no
+	// grant check, no read and no audit append (SPEC §8.7: --dry-run performs
+	// no write of any kind, the audit event included).
+	if f.DryRun {
+		writeMemoryRead(f, cmd, memoryReadData{
+			Key: "list", Backend: plan.mem.Backend,
+			Action: "would_read", DryRun: true,
+		}, stdout)
+		return 0
 	}
 	code, gs := checkMemoryGrant(f, cmd, plan.cap, stdout)
 	if code != 0 {
@@ -454,5 +489,19 @@ func writeMemoryPut(f flags, cmdName string, data memoryPutData, stdout io.Write
 		fmt.Fprintf(stdout, "memory put: unchanged %s\n", data.Key)
 	case "would_write":
 		fmt.Fprintf(stdout, "memory put: would write %s -> %s\n", data.Key, data.Path)
+	}
+}
+
+func writeMemoryRead(f flags, cmdName string, data memoryReadData, stdout io.Writer) {
+	if f.JSON {
+		writeJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: cmdName, OK: true,
+			Data: data, Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
+		})
+		return
+	}
+	switch data.Action {
+	case "would_read":
+		fmt.Fprintf(stdout, "%s: would read %s\n", cmdName, data.Key)
 	}
 }

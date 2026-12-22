@@ -21,7 +21,9 @@ package main
 //   - fail-open: an audit-write failure (unwritable state dir) never changes
 //     the command's verdict or exit code — the command still prints its
 //     envelope and exits with its own code, warning on stderr;
-//   - --dry-run performs no write of any kind: no audit event;
+//   - --dry-run performs no write of any kind: no audit event — put serves
+//     would_write, get/list serve would_read (no grant check, no read, no
+//     event);
 //   - the audit stream is a side file, never stdout (--json faces unchanged:
 //     stdout stays exactly one faust/v1 envelope);
 //   - the U3 pre-commit shorthand pin (no audit events) is untouched — it
@@ -293,6 +295,52 @@ func TestExecutionAuditNotWrittenForDryRun(t *testing.T) {
 		t.Fatalf("dry-run put exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
 	}
 	if _, err := os.Stat(filepath.Join(stateDirOf(env), "audit.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("--dry-run performs no write of any kind, the audit event included: %v", err)
+	}
+}
+
+// ---- --dry-run on get/list: would_read, no grant check, no audit event ------
+//
+// F1 of the 61c6eab verification: get and list must follow the put dry-run
+// pattern exactly — an ungranted `memory get k --dry-run` exits 0 with the
+// would_read envelope (no exit-5 refusal, no audit event), and a granted
+// `memory list --dry-run` likewise performs no read and appends no event.
+
+func TestExecutionAuditNotWrittenForDryRunGetList(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, memoryManifest(t, "memory:\n  backend: file\n"))
+
+	// Ungranted `memory get k --dry-run`: exit 0 with the would_read envelope
+	// — no grant check (no exit-5 refusal), no read and no audit event.
+	envA := runtimeEnv(t)
+	r := runIn(t, bin, repo, envA, "memory", "get", "k", "--dry-run", "--json")
+	if r.exit != 0 {
+		t.Fatalf("ungranted dry-run get exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	data := envelopeData(t, r)
+	if data["action"] != "would_read" || data["key"] != "k" || data["dry_run"] != true {
+		t.Fatalf("dry-run get data wrong: %v", data)
+	}
+	if _, err := os.Stat(filepath.Join(stateDirOf(envA), "audit.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("--dry-run performs no write of any kind, the audit event included: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDirOf(envA), "memory")); !os.IsNotExist(err) {
+		t.Errorf("--dry-run get must perform no read: the store must not exist: %v", err)
+	}
+
+	// Granted `memory list --dry-run`: exit 0 with the would_read envelope
+	// and no audit event.
+	envB := envWithStateDir(envA, filepath.Join(t.TempDir(), "state"))
+	memoryGrant(t, bin, repo, envB, "memory/file")
+	r = runIn(t, bin, repo, envB, "memory", "list", "--dry-run", "--json")
+	if r.exit != 0 {
+		t.Fatalf("granted dry-run list exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	data = envelopeData(t, r)
+	if data["action"] != "would_read" || data["key"] != "list" || data["dry_run"] != true {
+		t.Fatalf("dry-run list data wrong: %v", data)
+	}
+	if _, err := os.Stat(filepath.Join(stateDirOf(envB), "audit.jsonl")); !os.IsNotExist(err) {
 		t.Errorf("--dry-run performs no write of any kind, the audit event included: %v", err)
 	}
 }

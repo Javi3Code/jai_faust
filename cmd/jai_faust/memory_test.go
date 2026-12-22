@@ -16,6 +16,8 @@ package main
 //   - `put <key> <value>` writes one record per key through the file backend
 //     (atomic temp+validate+rename); --dry-run performs no write; the same
 //     put twice leaves byte-identical state and exits 0 the second time;
+//   - `get <key>`/`list` --dry-run serve the would_read envelope (the key,
+//     or "list"), need no grant and perform no read and no write;
 //   - `get <key>` reads a record; --json serves the faust/v1 envelope; a
 //     missing key is exit 3;
 //   - `list` serves keys + count; an empty store is exit 0 with an empty
@@ -350,6 +352,37 @@ func TestMemoryPutDryRunWritesNothing(t *testing.T) {
 	if data["action"] != "would_write" || data["changed"] != false || data["dry_run"] != true {
 		t.Fatalf("dry-run data wrong: %v", data)
 	}
+	if _, err := os.Stat(filepath.Join(stateDirOf(env), "memory")); !os.IsNotExist(err) {
+		t.Fatalf("dry-run must write nothing: %v", err)
+	}
+}
+
+// ---- get/list --dry-run: would_read, needs no grant, writes nothing --------
+
+func TestMemoryGetListDryRunWouldRead(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, memoryManifest(t, "memory:\n  backend: file\n"))
+	env := runtimeEnv(t)
+	// No grant: --dry-run needs no grant (the launch/up/put precedent).
+
+	r := runIn(t, bin, repo, env, "memory", "get", "k", "--dry-run", "--json")
+	if r.exit != 0 {
+		t.Fatalf("dry-run get exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	data := envelopeData(t, r)
+	if data["action"] != "would_read" || data["key"] != "k" || data["backend"] != "file" || data["dry_run"] != true {
+		t.Fatalf("dry-run get data wrong: %v", data)
+	}
+
+	r = runIn(t, bin, repo, env, "memory", "list", "--dry-run", "--json")
+	if r.exit != 0 {
+		t.Fatalf("dry-run list exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	data = envelopeData(t, r)
+	if data["action"] != "would_read" || data["key"] != "list" || data["backend"] != "file" || data["dry_run"] != true {
+		t.Fatalf("dry-run list data wrong: %v", data)
+	}
+	// No I/O of any kind: neither the store nor the state dir was created.
 	if _, err := os.Stat(filepath.Join(stateDirOf(env), "memory")); !os.IsNotExist(err) {
 		t.Fatalf("dry-run must write nothing: %v", err)
 	}

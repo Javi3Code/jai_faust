@@ -294,6 +294,48 @@ func TestAppendExecutionWritesOneEventWithStableFieldOrder(t *testing.T) {
 	}
 }
 
+// ---- F2: an empty fingerprint is omitted, never an empty string ------------
+//
+// The launch fail-safe path (resolveAgentCapability failure) appends an
+// execution event with no capability document resolved: the fingerprint field
+// is omitempty, so that event omits it instead of writing "". Every other
+// event keeps its fingerprint.
+
+func TestAppendExecutionOmitsEmptyFingerprint(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	noFP := testExecutionEvent()
+	noFP.Fingerprint = ""
+	if err := a.AppendExecution(noFP); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AppendExecution(testExecutionEvent()); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("audit file has %d lines, want 2:\n%s", len(lines), raw)
+	}
+	var first, second map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &second); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := first["fingerprint"]; ok {
+		t.Errorf("fingerprint must be omitted when no capability document resolved, never an empty string: %v", first)
+	}
+	if second["fingerprint"] != "sha256:"+shaGoTest {
+		t.Errorf("every other event keeps its fingerprint: %v", second)
+	}
+}
+
 func TestExecutionAndPreToolEventsShareOneFileAndRotation(t *testing.T) {
 	dir := t.TempDir()
 	a := New(dir)

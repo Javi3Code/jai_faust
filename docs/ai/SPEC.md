@@ -956,8 +956,11 @@ are distinguished by the `kind` field: execution events carry
 runs, exit-5 refusals and exit-4 execution failures included. Invocations
 refused before capability resolution (usage, config, the `none` no-op
 backend) append nothing, and `--dry-run` performs no write of any kind —
-the audit event included. The pre-tool shorthand scope above is untouched:
-`--stdin`/`--paths`/`pre-commit`/`pre-push` still write no events.
+the audit event included: `memory put --dry-run` serves `would_write` and
+`memory get|list --dry-run` serves `would_read` (no grant check, no read),
+and none of them append an event. The pre-tool shorthand scope above is
+untouched: `--stdin`/`--paths`/`pre-commit`/`pre-push` still write no
+events.
 
 **Execution event schema** (stable wire order, one JSON object per line):
 
@@ -967,7 +970,7 @@ the audit event included. The pre-tool shorthand scope above is untouched:
 | `ts` | UTC timestamp, RFC3339 |
 | `command` | the command that ran: `memory put`, `memory get`, `memory list`, `acp connect`, `launch` |
 | `capability` | the capability id: `memory/<backend>`, `acp/<endpoint-hash>` or `agents/<name>` |
-| `fingerprint` | the sha256 fingerprint of the canonical capability document — the same `suite.Fingerprint` the grant gate uses |
+| `fingerprint` | the sha256 fingerprint of the canonical capability document — the same `suite.Fingerprint` the grant gate uses; omitted when no capability document resolved (the launch fail-safe path), never an empty string |
 | `verdict` | `not_granted` or `grant_expired` on an exit-5 refusal; otherwise the exit code the command served, as a decimal string |
 | `grant_state` | `granted`, `expired` or `none` when the grant gate ran; omitted when it did not (a grants-mode refusal, where no state was decided) |
 
@@ -1521,9 +1524,12 @@ requests, the machine grants (invariants 6-7).
     needs no grant (action `would_write`).
   - `memory get <key>` — read. `--json` serves the faust/v1 envelope with
     the record (key, value, backend, advisory ttl_seconds). Missing key →
-    exit 3.
+    exit 3. `--dry-run` serves `would_read` (the key) and needs no grant:
+    no grant check, no read, no audit event.
   - `memory list` — read. `--json` serves keys (sorted) + count. An empty
-    store → exit 0 with an empty array, never null.
+    store → exit 0 with an empty array, never null. `--dry-run` serves
+    `would_read` ("list") and needs no grant: no grant check, no read, no
+    audit event.
 - **Exit codes** (the fixed six, §4.4): 0 ok (including the `none` no-op and
   the idempotent put), 1 usage, 2 config_invalid (no surface, unimplemented
   backend, invalid manifest, unusable grants file), 3 not_found (missing
@@ -1538,7 +1544,8 @@ requests, the machine grants (invariants 6-7).
   decided — capability id, capability fingerprint, the real verdict and grant
   state, exit-5 refusals included. The memory value is never logged
   (fingerprint and ids only); an audit-write failure warns on stderr and
-  never changes the verdict or exit code; `--dry-run` writes no event.
+  never changes the verdict or exit code; `--dry-run` writes no event —
+  put serves `would_write`, get/list serve `would_read`.
 
 ### 10.16 The acp execution surface (E1)
 
