@@ -320,6 +320,26 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	if code := manifestFailure("show", f, res, stdout); code != 0 {
 		return code
 	}
+	// faust-composition-resolver L3(a): the show face computes from the
+	// EFFECTIVE composed config, exactly like the session faces
+	// (session.resolveSession): when the nearest manifest declares
+	// composition.refs, the refs are resolved and merged through the one
+	// resolver — manifest.ResolveComposition (later refs override earlier
+	// refs, the referring manifest's own members override all, LIST members
+	// replaced, never concatenated) — BEFORE any face renders, so show and
+	// session agree. Every composition failure (unreadable or invalid ref,
+	// composition_cycle, composition_depth) fails closed through the same
+	// manifestFailure path: the named config_invalid, exit 2, no new exit
+	// code. A manifest without the section is untouched — ResolveComposition
+	// returns it unchanged — so its render stays byte-identical.
+	if res.Manifest.Composition != nil && len(res.Manifest.Composition.Refs) > 0 {
+		composed, iss := manifest.ResolveComposition(res.Manifest, res.ManifestPath)
+		if len(iss) > 0 {
+			res.Violations = append(res.Violations, iss...)
+			return manifestFailure("show", f, res, stdout)
+		}
+		res.Manifest = composed
+	}
 	m := res.Manifest
 	// faust-audit-round2 S2: --routes lists the manifest's declared
 	// context.tasks routes deterministically — route id, sections, budget,
