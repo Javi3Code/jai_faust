@@ -220,12 +220,23 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 	// boundaries for one command line and serves the verdict only. --batch is
 	// the JSONL surface of the same verdict (U2): one input line in, one
 	// byte-identical envelope out, aggregated exit.
+	//
+	// The boundary rules are compiled ONCE per invocation (S2, the
+	// faust-scalability-pass): the batch loop judges every line through this
+	// single compiled rule set — tokenized deny_commands entries,
+	// pre-parsed deny_paths patterns and the limits captured once — instead
+	// of rebuilding them for every JSONL line. Verdicts and envelopes are
+	// byte-identical to the per-line rebuild (the existing guard suite, the
+	// 87-case corpus and the redteam pins pass unedited).
 	if inputMode == "pre-tool" {
 		policy := auditPolicyOf(m)
+		compiled := guard.Compile(
+			boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys),
+			boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys))
 		if f.GuardBatch {
-			return runGuardPreToolBatch(f, prog, mp, boundaries, policy, stdout, stderr)
+			return runGuardPreToolBatch(f, prog, mp, compiled, policy, stdout, stderr)
 		}
-		return runGuardPreTool(f, prog, mp, boundaries, policy, stdout, stderr)
+		return runGuardPreTool(f, prog, mp, compiled, policy, stdout, stderr)
 	}
 
 	// Read input.
@@ -308,7 +319,7 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 // exit 4 (external_failure) and no verdict reaches stdout; under fail_open
 // (the default) the warning on stderr is the only signal and the verdict is
 // served as before.
-func runGuardPreTool(f flags, prog string, manifestPath string, boundaries *manifest.Boundaries, policy string, stdout, stderr io.Writer) int {
+func runGuardPreTool(f flags, prog string, manifestPath string, compiled *guard.Compiled, policy string, stdout, stderr io.Writer) int {
 	cmdline, err := readPreToolLine(os.Stdin)
 	if err != nil {
 		// Fail closed: over the scanner cap, a CRLF edge or a read error —
@@ -321,15 +332,15 @@ func runGuardPreTool(f flags, prog string, manifestPath string, boundaries *mani
 			Stage:      "pre-tool",
 			Decision:   "deny",
 			Violations: []guard.Violation{},
-			Limits:     guard.PreToolLimits(),
+			Limits:     compiled.Limits(),
 		}
 		if werr := writeAuditEvent(f, preToolAuditEvent("", unreadable, 5, "guard_unreadable_input"), policy, stderr); werr != nil {
 			return auditAbortExit
 		}
-		code := writePreToolUnreadable(f, err, stdout)
+		code := writePreToolUnreadable(f, err, compiled.Limits(), stdout)
 		return code
 	}
-	data, code := judgePreToolLine(cmdline, boundaries, manifestPath)
+	data, code := judgePreToolLine(cmdline, compiled, manifestPath)
 	if werr := writeAuditEvent(f, preToolAuditEvent(cmdline, data, code, preToolVerdictErrorCode(data)), policy, stderr); werr != nil {
 		return auditAbortExit
 	}
@@ -412,9 +423,11 @@ func writeAuditEvent(f flags, ev audit.Event, policy string, stderr io.Writer) e
 // (0 allow, 5 deny). Shared by `--stage pre-tool` and `--stage pre-tool
 // --batch` (U2) so a batch line is byte-identical to the single-mode verdict
 // for the same command line: the verdict semantics never change between the
-// two surfaces.
-func judgePreToolLine(cmdline string, boundaries *manifest.Boundaries, manifestPath string) (preToolData, int) {
-	limits := guard.PreToolLimits()
+// two surfaces. The boundary rules arrive precompiled (compiled, S2): the
+// batch surface builds it once before its loop and every line judges through
+// it; the limits ride on the same capture.
+func judgePreToolLine(cmdline string, compiled *guard.Compiled, manifestPath string) (preToolData, int) {
+	limits := compiled.Limits()
 	if cmdline == "" {
 		// Empty input: nothing to judge, allow (same reading as --stdin).
 		return preToolData{
@@ -424,10 +437,7 @@ func judgePreToolLine(cmdline string, boundaries *manifest.Boundaries, manifestP
 			Limits:     limits,
 		}, 0
 	}
-	violations := guard.CheckCommandLine(cmdline,
-		boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys),
-		boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys),
-		filepath.Dir(manifestPath))
+	violations := compiled.CheckCommandLine(cmdline, filepath.Dir(manifestPath))
 	if len(violations) > 0 {
 		return preToolData{
 			Stage:      "pre-tool",
@@ -471,7 +481,7 @@ func judgePreToolLine(cmdline string, boundaries *manifest.Boundaries, manifestP
 // fail_closed a failed audit write aborts the batch at the failing line with
 // exit 4 (external_failure): the audit event is written BEFORE the line's
 // envelope, so the abort leaves no envelope for that line or any later one.
-func runGuardPreToolBatch(f flags, prog string, manifestPath string, boundaries *manifest.Boundaries, policy string, stdout, stderr io.Writer) int {
+func runGuardPreToolBatch(f flags, prog string, manifestPath string, compiled *guard.Compiled, policy string, stdout, stderr io.Writer) int {
 	exit := 0
 	reader := bufio.NewReader(os.Stdin)
 	for {
@@ -479,7 +489,7 @@ func runGuardPreToolBatch(f flags, prog string, manifestPath string, boundaries 
 		switch {
 		case err == nil:
 			// A complete line (trailing newline included): judge it.
-			if code := judgeBatchLine(f, strings.TrimSuffix(line, "\n"), boundaries, manifestPath, policy, stdout, stderr); code != 0 {
+			if code := judgeBatchLine(f, strings.TrimSuffix(line, "\n"), compiled, manifestPath, policy, stdout, stderr); code != 0 {
 				if code == auditAbortExit {
 					// fail_closed: the audit write failed; abort the batch.
 					return auditAbortExit
@@ -490,7 +500,7 @@ func runGuardPreToolBatch(f flags, prog string, manifestPath string, boundaries 
 			// End of stream: a final line without a trailing newline is still
 			// a line; an empty tail is not.
 			if line != "" {
-				if code := judgeBatchLine(f, line, boundaries, manifestPath, policy, stdout, stderr); code != 0 {
+				if code := judgeBatchLine(f, line, compiled, manifestPath, policy, stdout, stderr); code != 0 {
 					if code == auditAbortExit {
 						return auditAbortExit
 					}
@@ -502,7 +512,7 @@ func runGuardPreToolBatch(f flags, prog string, manifestPath string, boundaries 
 			// Read error: the remainder of the stream is unreadable. Fail
 			// closed with one verdict line naming the error, then stop —
 			// unknown never looks clean.
-			writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("stdin read error: %v", err)))
+			writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("stdin read error: %v", err), compiled.Limits()))
 			return 5
 		}
 	}
@@ -522,43 +532,43 @@ func runGuardPreToolBatch(f flags, prog string, manifestPath string, boundaries 
 // changes the line's verdict or the aggregate exit; under fail_closed the
 // failed write aborts the batch (the caller serves exit 4) with no envelope
 // for this line.
-func judgeBatchLine(f flags, line string, boundaries *manifest.Boundaries, manifestPath string, policy string, stdout, stderr io.Writer) int {
+func judgeBatchLine(f flags, line string, compiled *guard.Compiled, manifestPath string, policy string, stdout, stderr io.Writer) int {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		// Empty or whitespace-only line: not a JSON string — fail closed.
-		if werr := writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(), 5, "guard_unreadable_input"), policy, stderr); werr != nil {
+		if werr := writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(compiled.Limits()), 5, "guard_unreadable_input"), policy, stderr); werr != nil {
 			return auditAbortExit
 		}
-		writeJSON(stdout, preToolUnreadableEnvelope(f, errors.New("input line is empty: a batch line must be one JSON string, the command line to judge")))
+		writeJSON(stdout, preToolUnreadableEnvelope(f, errors.New("input line is empty: a batch line must be one JSON string, the command line to judge"), compiled.Limits()))
 		return 5
 	}
 	if len(line) > preToolScannerCap {
 		// Over the documented reader limit: unreadable, fail closed.
-		if werr := writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(), 5, "guard_unreadable_input"), policy, stderr); werr != nil {
+		if werr := writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(compiled.Limits()), 5, "guard_unreadable_input"), policy, stderr); werr != nil {
 			return auditAbortExit
 		}
-		writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("input line exceeds the %d-byte reader limit", preToolScannerCap)))
+		writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("input line exceeds the %d-byte reader limit", preToolScannerCap), compiled.Limits()))
 		return 5
 	}
 	var doc any
 	if err := json.Unmarshal([]byte(line), &doc); err != nil {
-		if werr := writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(), 5, "guard_unreadable_input"), policy, stderr); werr != nil {
+		if werr := writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(compiled.Limits()), 5, "guard_unreadable_input"), policy, stderr); werr != nil {
 			return auditAbortExit
 		}
-		writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("input line is not valid JSON (%v)", err)))
+		writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("input line is not valid JSON (%v)", err), compiled.Limits()))
 		return 5
 	}
 	cmdline, ok := doc.(string)
 	if !ok {
 		// Valid JSON but not a string (number, object, array, null): the
 		// batch input is JSONL of command lines, so this fails closed.
-		if werr := writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(), 5, "guard_unreadable_input"), policy, stderr); werr != nil {
+		if werr := writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(compiled.Limits()), 5, "guard_unreadable_input"), policy, stderr); werr != nil {
 			return auditAbortExit
 		}
-		writeJSON(stdout, preToolUnreadableEnvelope(f, errors.New("input line is not a JSON string: a batch line must be one JSON string, the command line to judge")))
+		writeJSON(stdout, preToolUnreadableEnvelope(f, errors.New("input line is not a JSON string: a batch line must be one JSON string, the command line to judge"), compiled.Limits()))
 		return 5
 	}
-	data, code := judgePreToolLine(strings.TrimSpace(cmdline), boundaries, manifestPath)
+	data, code := judgePreToolLine(strings.TrimSpace(cmdline), compiled, manifestPath)
 	if werr := writeAuditEvent(f, preToolAuditEvent(strings.TrimSpace(cmdline), data, code, preToolVerdictErrorCode(data)), policy, stderr); werr != nil {
 		return auditAbortExit
 	}
@@ -568,12 +578,14 @@ func judgeBatchLine(f flags, line string, boundaries *manifest.Boundaries, manif
 
 // preToolBatchUnreadableData is the verdict data of a fail-closed batch
 // line: the same deny shape the guard_unreadable_input envelope serves.
-func preToolBatchUnreadableData() preToolData {
+// The limits ride on the invocation's single capture (S2) instead of being
+// rebuilt per malformed line.
+func preToolBatchUnreadableData(limits []string) preToolData {
 	return preToolData{
 		Stage:      "pre-tool",
 		Decision:   "deny",
 		Violations: []guard.Violation{},
-		Limits:     guard.PreToolLimits(),
+		Limits:     limits,
 	}
 }
 
@@ -605,9 +617,9 @@ func readPreToolLine(r io.Reader) (string, error) {
 // that could not be read (S51 shape, exit 5): one faust/v1 document with
 // data.decision "deny" under error code guard_unreadable_input naming the
 // reason, or one text line saying deny and why. Unknown never looks clean.
-func writePreToolUnreadable(f flags, reason error, stdout io.Writer) int {
+func writePreToolUnreadable(f flags, reason error, limits []string, stdout io.Writer) int {
 	if f.JSON {
-		writeJSON(stdout, preToolUnreadableEnvelope(f, reason))
+		writeJSON(stdout, preToolUnreadableEnvelope(f, reason, limits))
 		return 5
 	}
 	fmt.Fprintf(stdout, "guard pre-tool: deny (unreadable input: %v)\n", reason)
@@ -618,12 +630,12 @@ func writePreToolUnreadable(f flags, reason error, stdout io.Writer) int {
 // that could not be read (error code guard_unreadable_input, exit 5). Shared
 // by the single-line surface and the batch surface (U2): a malformed batch
 // line carries the same named verdict the single-line unreadable path serves.
-func preToolUnreadableEnvelope(f flags, reason error) Envelope {
+func preToolUnreadableEnvelope(f flags, reason error, limits []string) Envelope {
 	data := preToolData{
 		Stage:      "pre-tool",
 		Decision:   "deny",
 		Violations: []guard.Violation{},
-		Limits:     guard.PreToolLimits(),
+		Limits:     limits,
 		Provenance: provenanceDeclared,
 	}
 	return Envelope{

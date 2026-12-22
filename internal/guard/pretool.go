@@ -116,15 +116,17 @@ func refusalViolation(ruleName, pattern, input string) Violation {
 // the chaining split, then every segment through judgeSegment. depth counts
 // sh -c unwrap levels; at depth >= maxUnwrapDepth the line's segments are
 // judged WITHOUT further unwrapping, and a segment that still begins with a
-// carrier is refused fail-closed (T10a, S5).
-func judgePreToolLine(line string, denyCommands, denyPaths []Rule, repoRoot string, depth int) []Violation {
+// carrier is refused fail-closed (T10a, S5). The boundary rules arrive
+// precompiled (c, S2): the same rules the old per-line rebuild produced,
+// judged once per invocation instead of once per line.
+func judgePreToolLine(line string, c *Compiled, repoRoot string, depth int) []Violation {
 	var vs []Violation
 	for _, seg := range splitChaining(line) {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
 			continue
 		}
-		vs = append(vs, judgeSegment(seg, denyCommands, denyPaths, repoRoot, depth)...)
+		vs = append(vs, judgeSegment(seg, c, repoRoot, depth)...)
 	}
 	return vs
 }
@@ -137,7 +139,7 @@ func judgePreToolLine(line string, denyCommands, denyPaths []Rule, repoRoot stri
 // refusals apply but its own sh -c carriers are not unwrapped again; when the
 // depth bound is exhausted and the segment still begins with a carrier the
 // gate cannot unwrap further, the segment is refused fail-closed (T10a, S5).
-func judgeSegment(seg string, denyCommands, denyPaths []Rule, repoRoot string, depth int) []Violation {
+func judgeSegment(seg string, c *Compiled, repoRoot string, depth int) []Violation {
 	// The always-blocked tier fires FIRST on every judged line and deny-wins
 	// (T3): a tier segment short-circuits this segment's boundaries.
 	if tv := CheckAlwaysBlockedCommand(seg, repoRoot); len(tv) > 0 {
@@ -153,11 +155,11 @@ func judgeSegment(seg string, denyCommands, denyPaths []Rule, repoRoot string, d
 		}
 	}
 	vs = append(vs, checkRefusals(seg)...)
-	vs = append(vs, CheckCommands(seg, denyCommands)...)
-	vs = append(vs, CheckPaths(CommandLinePaths(seg, repoRoot), denyPaths)...)
+	vs = append(vs, c.CheckCommands(seg)...)
+	vs = append(vs, c.CheckPaths(c.commandLinePaths(seg, repoRoot))...)
 	if inner, ok := unwrapWrapper(seg); ok {
 		if depth < maxUnwrapDepth {
-			vs = append(vs, judgePreToolLine(inner, denyCommands, denyPaths, repoRoot, depth+1)...)
+			vs = append(vs, judgePreToolLine(inner, c, repoRoot, depth+1)...)
 		} else {
 			// T10a (S5): the unwrap depth is exhausted and the segment still
 			// begins with a carrier (a carrier in the table or a wrapper in

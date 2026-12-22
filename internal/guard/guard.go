@@ -25,9 +25,6 @@ package guard
 
 import (
 	"fmt"
-	"os"
-	"path"
-	"path/filepath"
 	"strings"
 )
 
@@ -97,27 +94,7 @@ func pathReason(boundary, why string) string {
 // advisory against accidents and agent mistakes, not against a malicious
 // manifest author (SPEC §10, risk 2).
 func CheckCommands(cmdline string, denyCommands []Rule) []Violation {
-	normalized := normalizeCommand(cmdline)
-	cmdTokens := strings.Fields(normalized)
-	var violations []Violation
-	for i, rule := range denyCommands {
-		entryTokens := strings.Fields(normalizeCommand(rule.Pattern))
-		if len(entryTokens) == 0 {
-			continue
-		}
-		if tokenPrefixMatch(cmdTokens, entryTokens) {
-			boundary := fmt.Sprintf("boundaries.deny_commands[%d]", i)
-			violations = append(violations, Violation{
-				Code:     "deny_command",
-				Pattern:  rule.Pattern,
-				Input:    cmdline,
-				Boundary: boundary,
-				Rule:     fmt.Sprintf("deny_commands[%d]", i),
-				Reason:   commandReason(boundary, rule.Why),
-			})
-		}
-	}
-	return violations
+	return Compile(denyCommands, nil).CheckCommands(cmdline)
 }
 
 // CheckPaths checks file paths (repo-relative) against deny_paths entries.
@@ -125,23 +102,7 @@ func CheckCommands(cmdline string, denyCommands []Rule) []Violation {
 // glob syntax: * matches within a path component, ** matches across
 // components, ? matches one character.
 func CheckPaths(paths []string, denyPaths []Rule) []Violation {
-	var violations []Violation
-	for _, p := range paths {
-		for j, rule := range denyPaths {
-			if globMatch(rule.Pattern, p) {
-				boundary := fmt.Sprintf("boundaries.deny_paths[%d]", j)
-				violations = append(violations, Violation{
-					Code:     "deny_path",
-					Pattern:  rule.Pattern,
-					Input:    p,
-					Boundary: boundary,
-					Rule:     fmt.Sprintf("deny_paths[%d]", j),
-					Reason:   pathReason(boundary, rule.Why),
-				})
-			}
-		}
-	}
-	return violations
+	return Compile(nil, denyPaths).CheckPaths(paths)
 }
 
 // CheckCommandLine judges ONE command line against both sides of
@@ -174,10 +135,7 @@ func CheckPaths(paths []string, denyPaths []Rule) []Violation {
 // as repo-relative paths, and absolute tokens are judged only when they
 // fall inside repoRoot (outside the repo is not the repo's boundary).
 func CheckCommandLine(cmdline string, denyCommands, denyPaths []Rule, repoRoot string) []Violation {
-	if tv := CheckAlwaysBlockedCommand(cmdline, repoRoot); len(tv) > 0 {
-		return tv
-	}
-	return judgePreToolLine(cmdline, denyCommands, denyPaths, repoRoot, 0)
+	return Compile(denyCommands, denyPaths).CheckCommandLine(cmdline, repoRoot)
 }
 
 // CommandLinePaths extracts the lexical path tokens a command line names
@@ -229,106 +187,7 @@ func CheckCommandLine(cmdline string, denyCommands, denyPaths []Rule, repoRoot s
 // taken literally. Every entry names a concrete class of miss — none is
 // vague hedging, and none states a miss that has been closed.
 func CommandLinePaths(cmdline, repoRoot string) []string {
-	tokens := tokenizeCommandLine(cmdline)
-	var paths []string
-	for i := 0; i < len(tokens); i++ {
-		tok := tokens[i]
-		if strings.HasPrefix(tok.raw, "-") {
-			continue
-		}
-		if target, hasTarget, isRedirect := redirectTarget(tok.raw); isRedirect {
-			if !hasTarget {
-				// Detached operator (> file): the target is the next token.
-				if i+1 >= len(tokens) {
-					continue
-				}
-				i++
-				tgt := tokens[i]
-				if harmlessRedirectTarget(unquoteToken(tgt.raw)) {
-					continue
-				}
-				// A `> file` / `>> file` target is a WRITE of that path:
-				// judged exactly like any path token the line names.
-				paths = append(paths, judgePathToken(tgt, repoRoot)...)
-				continue
-			}
-			if harmlessRedirectTarget(target) {
-				continue
-			}
-			// An attached target (>file) is not a standalone token: judge
-			// it as the write path it is.
-			paths = append(paths, judgeRawPath(target, strings.ContainsAny(unquoteToken(target), " \t\n"), repoRoot)...)
-			continue
-		}
-		paths = append(paths, judgePathToken(tok, repoRoot)...)
-	}
-	return paths
-}
-
-// judgePathToken judges one command-line token as a path token: the rules
-// documented on CommandLinePaths (unquote run by run, strip a leading ./,
-// a quoted token containing whitespace is judged as BOTH the whole token and
-// its inner whitespace-separated pieces). A `-`-prefixed token is not a path.
-func judgePathToken(tok token, repoRoot string) []string {
-	if strings.HasPrefix(tok.raw, "-") {
-		return nil
-	}
-	return judgeRawPath(tok.raw, tok.quotedSpace, repoRoot)
-}
-
-// judgeRawPath judges one path string (a command-line token or an attached
-// redirect target): the quoted runs are unquoted run by run, a leading `./`
-// is stripped, a quoted string containing whitespace is judged as BOTH the
-// whole string and its inner whitespace-separated pieces, and every candidate
-// is reduced through judgeToken (home expansion, lexical cleaning, symlink
-// resolution, inside-repo check).
-func judgeRawPath(raw string, quotedSpace bool, repoRoot string) []string {
-	t := unquoteToken(raw)
-	t = strings.TrimPrefix(t, "./")
-	if t == "" {
-		return nil
-	}
-	candidates := []string{t}
-	if quotedSpace {
-		candidates = append(candidates, strings.Fields(t)...)
-	}
-	var paths []string
-	for _, cand := range candidates {
-		if cand == "" {
-			continue
-		}
-		if rel, ok := judgeToken(cand, repoRoot); ok {
-			paths = append(paths, rel)
-		}
-	}
-	return paths
-}
-
-// judgeToken reduces one candidate path token to the repo-relative form the
-// gate judges, or reports that the token is not the repo's boundary: a
-// leading `~/` is expanded through the user's home directory (unresolvable
-// home: the token stays unjudged), relative tokens are lexically cleaned
-// (`..` and `.` collapse) and joined with the repo root, absolute tokens
-// (including the expanded form) are taken as written, and both are then
-// judged through insideRepo (symlink resolution included).
-func judgeToken(cand, repoRoot string) (string, bool) {
-	if strings.HasPrefix(cand, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			// Home unresolvable: the token stays unjudged, as today.
-			return "", false
-		}
-		cand = filepath.Join(home, cand[2:])
-	}
-	if !filepath.IsAbs(cand) {
-		cand = filepath.Clean(cand)
-		rootAbs, err := filepath.Abs(repoRoot)
-		if err != nil {
-			return "", false
-		}
-		cand = filepath.Join(rootAbs, cand)
-	}
-	return insideRepo(cand, repoRoot)
+	return Compile(nil, nil).commandLinePaths(cmdline, repoRoot)
 }
 
 // token is one whitespace-delimited command-line token after quote-aware
@@ -428,63 +287,6 @@ func unquoteToken(tok string) string {
 	return b.String()
 }
 
-// insideRepo reports whether a path falls inside repoRoot and, when it
-// does, returns its repo-relative form. Both the raw and the symlink-
-// resolved repo root are considered. The form the path RESOLVES to is
-// judged when it resolves elsewhere: a symlinked alias — into a denied
-// directory, or a /var -> /private/var style temp-dir alias — is judged as
-// what it points at. A token that does not exist yet behaves as before:
-// resolveExistingPath only rewrites symlinked components, so nothing fails
-// and nothing is falsely denied. When the resolved form leaves the repo
-// while the token as written stays inside, the written form is judged.
-func insideRepo(absPath, repoRoot string) (string, bool) {
-	abs := filepath.Clean(absPath)
-	rootAbs, err := filepath.Abs(repoRoot)
-	if err != nil {
-		return "", false
-	}
-	roots := []string{filepath.Clean(rootAbs)}
-	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
-		roots = append(roots, filepath.Clean(resolved))
-	}
-	if resolved := resolveExistingPath(abs); resolved != abs {
-		if rel, ok := relInside(roots, resolved); ok {
-			return rel, true
-		}
-	}
-	if rel, ok := relInside(roots, abs); ok {
-		return rel, true
-	}
-	return "", false
-}
-
-// relInside returns the path of p relative to the first root that contains
-// it; the root itself (".") and anything escaping it ("..") are not inside.
-func relInside(roots []string, p string) (string, bool) {
-	for _, root := range roots {
-		rel, err := filepath.Rel(root, p)
-		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-			continue
-		}
-		return rel, true
-	}
-	return "", false
-}
-
-// resolveExistingPath resolves symlinks along a path that may not exist
-// yet: it resolves the deepest existing ancestor and re-appends the
-// remaining components. A path with no existing ancestor is cleaned only.
-func resolveExistingPath(p string) string {
-	if resolved, err := filepath.EvalSymlinks(p); err == nil {
-		return resolved
-	}
-	dir := filepath.Dir(p)
-	if dir == p || dir == "." || dir == string(filepath.Separator) {
-		return filepath.Clean(p)
-	}
-	return filepath.Join(resolveExistingPath(dir), filepath.Base(p))
-}
-
 // PreToolLimits returns the limits the pre-tool verdict declares in its
 // `limits` field (S50/S51, updated by T4). Every entry states only what is
 // still true after the T4 normalization — wrappers are unwrapped one level,
@@ -529,76 +331,4 @@ func tokenPrefixMatch(full, prefix []string) bool {
 		}
 	}
 	return true
-}
-
-// globMatch implements standard glob matching for deny_paths entries:
-//
-//   - * matches any sequence of non-separator characters within a path
-//     component (matches "foo" but not "foo/bar")
-//   - ** matches any sequence of characters including path separators
-//     (matches "foo/bar/baz")
-//   - ? matches exactly one non-separator character
-//   - All other characters match literally
-//
-// This is the same glob semantics as path.Match but with ** support.
-func globMatch(pattern, name string) bool {
-	if pattern == "**" {
-		return true
-	}
-	// Fast paths.
-	if pattern == "*" {
-		return true
-	}
-	// Handle patterns with ** (cross-component wildcard).
-	if strings.Contains(pattern, "**") {
-		return globMatchDoubleStar(pattern, name)
-	}
-	// Standard glob match (no ** in pattern).
-	matched, err := path.Match(pattern, name)
-	if err != nil {
-		// Malformed pattern: treat as no match (the pattern is a
-		// string from the manifest, which is data, not an error
-		// source).
-		return false
-	}
-	return matched
-}
-
-// globMatchDoubleStar handles patterns containing **. Splits the pattern
-// on ** and tries to match the segments in order, allowing ** to absorb
-// any sequence of characters including path separators.
-func globMatchDoubleStar(pattern, name string) bool {
-	parts := strings.Split(pattern, "**")
-	// Must start with a literal segment (may be empty).
-	if len(parts) == 0 {
-		return false
-	}
-	// Handle the prefix before the first **.
-	if parts[0] != "" {
-		if !strings.HasPrefix(name, parts[0]) {
-			return false
-		}
-		name = name[len(parts[0]):]
-	}
-	// For a single ** at the end, everything matches.
-	if len(parts) == 2 && parts[1] == "" {
-		return true
-	}
-	// Middle segment after ** must be a path.Match-compatible suffix.
-	// Try each possible split point.
-	for i := 0; i <= len(name); i++ {
-		if globMatchSingle(parts[len(parts)-1], name[i:]) {
-			return true
-		}
-	}
-	return false
-}
-
-// globMatchSingle is path.Match with error treated as false.
-func globMatchSingle(pattern, name string) bool {
-	matched, err := path.Match(pattern, name)
-	if err != nil {
-		return false
-	}
-	return matched
 }
