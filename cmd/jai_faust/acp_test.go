@@ -36,6 +36,7 @@ package main
 // is reaped when the invocation ends.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -45,6 +46,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -220,6 +222,11 @@ func TestAcpNoEndpointExit2(t *testing.T) {
 	if !strings.Contains(msg, "no endpoint") {
 		t.Fatalf("message must name the missing endpoint: %q", msg)
 	}
+	// The v1 transports are HTTP and stdio: the message must not claim the
+	// transport is HTTP-only.
+	if !strings.Contains(msg, "stdio") {
+		t.Fatalf("the no-endpoint message must name both v1 transports (HTTP and stdio), not claim HTTP-only: %q", msg)
+	}
 }
 
 // ---- non-http(s), non-stdio endpoint: exit 2 --------------------------------
@@ -266,6 +273,11 @@ func TestAcpStdioWithoutCommandExit2(t *testing.T) {
 	msg, _ := errObj["message"].(string)
 	if !strings.Contains(msg, "no runnable command") {
 		t.Fatalf("message must name the missing stdio command: %q", msg)
+	}
+	// The bare stdio:// refusal is the "no runnable command" diagnostic, kept
+	// distinct from the "malformed stdio endpoint" one.
+	if strings.Contains(msg, "malformed") {
+		t.Fatalf("the bare stdio:// refusal must be distinct from the malformed diagnostic: %q", msg)
 	}
 }
 
@@ -1100,6 +1112,248 @@ func TestAcpStdioDryRunNoSpawn(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "child.pid")); !os.IsNotExist(err) {
 		t.Fatalf("dry-run started the stdio connector child (%v)", err)
+	}
+}
+
+// ---- success-path group kill (invariant 11): nothing resident ------------
+//
+// The stdio transport runs the child in its own process group so a timeout
+// kills the child and everything it started. The same group kill applies on
+// the SUCCESS path: a connector that forks a background descendant and exits
+// after answering must not leave the descendant resident once `acp connect`
+// returns (invariant 11: no daemon, no resident child).
+
+// stdioForkingConnectorFixture writes a test connector script into dir that
+// forks a background grandchild FIRST, records its pid, then answers the
+// request and exits. The grandchild redirects its own stderr and stdout
+// (2>/dev/null, the daemon pattern: a detached descendant keeps none of the
+// connector's pipes open) and stays resident (sleep 30).
+//
+// The ordering is what makes the pin honest: the grandchild exists before the
+// response is written, and the direct child exits right after answering, so by
+// the time the invocation reaps, cmd.Wait() has returned (the grandchild holds
+// none of the pipes, so nothing blocks it) and the grandchild is resident.
+// The ONLY thing that can kill it is then the success-path group kill
+// (SPEC §10.16, invariant 11) — a pre-fix reap that only kills while the
+// child is still running leaves it resident.
+// It returns the script path; the pid files are child.pid and
+// grandchild.pid beside it.
+func stdioForkingConnectorFixture(t *testing.T, dir, response string) string {
+	t.Helper()
+	pidFile := filepath.Join(dir, "child.pid")
+	gpidFile := filepath.Join(dir, "grandchild.pid")
+	logFile := filepath.Join(dir, "request.log")
+	body := fmt.Sprintf(`#!/bin/sh
+echo $$ > %s
+read -r req || true
+printf '%%s\n' "$req" > %s
+(
+  sleep 30
+) 2>/dev/null &
+echo $! > %s
+printf '%%s\n' '%s'
+`, pidFile, logFile, gpidFile, response)
+	script := filepath.Join(dir, "connector.sh")
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// stdioGrandchildPid reads the pid the forking connector recorded for its
+// background grandchild. The connector writes grandchild.pid BEFORE it answers,
+// so by the time the invocation has read the response the file exists; the
+// brief wait only absorbs filesystem scheduling.
+func stdioGrandchildPid(t *testing.T, dir string) int {
+	t.Helper()
+	var pid int
+	waitFor(t, func() bool {
+		data, err := os.ReadFile(filepath.Join(dir, "grandchild.pid"))
+		if err != nil {
+			return false
+		}
+		_, err = fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid)
+		return err == nil && pid > 0
+	}, "the forking connector never recorded its grandchild pid")
+	return pid
+}
+
+// TestAcpStdioSuccessPathKillsProcessGroup: the success-path group kill.
+// A connector that forks a background descendant, answers and exits must not
+// leave the descendant resident: after the invocation returns (exit 0), the
+// child's whole process group — the direct child and its forked grandchild —
+// is dead (invariant 11: nothing resident after exit).
+func TestAcpStdioSuccessPathKillsProcessGroup(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	script := stdioForkingConnectorFixture(t, dir,
+		`{"jsonrpc":"2.0","id":1,"result":{"ok":true,"connector":"stdio"}}`)
+	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+	env := runtimeEnv(t)
+	acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+	if r.exit != 0 {
+		t.Fatalf("acp connect (stdio, forking connector) exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	// The exchange happened (exit 0). The forked background grandchild must be
+	// dead: the success-path group kill left nothing resident (invariant 11).
+	gpid := stdioGrandchildPid(t, dir)
+	waitFor(t, func() bool { return !pidAlive(gpid) },
+		"the forked background grandchild is still resident after the invocation ended")
+}
+
+// ---- bounded reap: the invocation always returns ---------------------------
+//
+// A descendant that escapes the child's process group (setsid) and keeps the
+// inherited stderr pipe open blocks the stderr copier, so cmd.Wait() never
+// returns and the done channel stays empty. A reap that kills the group and
+// then waits on done WITHOUT a bound blocks forever: the invocation hangs even
+// though the exchange already succeeded. The bounded reap (SPEC §10.16) selects
+// on done with a short deadline and proceeds regardless, so the invocation
+// always returns.
+
+// stdioSetsidConnectorFixture writes a connector script into dir whose child
+// forks a grandchild that calls setsid() — escaping the child's process group —
+// then keeps the inherited stderr pipe open and sleeps. The child waits until
+// the grandchild has detached (setsid.done) before answering, so the descendant
+// is already outside the group when the reap kills it. The grandchild records
+// its pid in setsid.pid so the test can clean it up. Returns the script path.
+func stdioSetsidConnectorFixture(t *testing.T, dir string) string {
+	t.Helper()
+	body := fmt.Sprintf(`#!/bin/sh
+read -r req || true
+python3 -c 'import os,time; os.setsid(); open(%q,"w").write(str(os.getpid())); open(%q,"w").write("1"); time.sleep(60)' &
+while [ ! -f %q ]; do sleep 0.01; done
+printf '%%s\n' '{"jsonrpc":"2.0","id":1,"result":{"ok":true,"connector":"stdio"}}'
+`, filepath.Join(dir, "setsid.pid"), filepath.Join(dir, "setsid.done"), filepath.Join(dir, "setsid.done"))
+	script := filepath.Join(dir, "connector.sh")
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// TestAcpStdioBoundedReapReturns: the bounded reap. A connector whose
+// background descendant escapes the process group and holds the stderr pipe
+// open must not hang the invocation: the exchange succeeds, the reap kills the
+// group, and — because the escaped descendant keeps done empty — the bounded
+// reap proceeds after its deadline and the invocation returns (exit 0).
+//
+// Pre-fix this hangs: the reap kills the group and then waits on done with no
+// bound, and the escaped descendant holds the stderr copier (and thus Wait) open
+// forever, so the invocation never returns and the test's deadline fires.
+func TestAcpStdioBoundedReapReturns(t *testing.T) {
+	bin := faustBin(t)
+	dir := t.TempDir()
+	script := stdioSetsidConnectorFixture(t, dir)
+	endpoint := "stdio://sh?arg=" + url.QueryEscape(script)
+
+	repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+	env := runtimeEnv(t)
+	acpGrant(t, bin, repo, env, "acp/"+acpEndpointHash(endpoint))
+
+	// Clean up the escaped descendant: it survives the group kill by design, so
+	// the test must not leave it resident.
+	t.Cleanup(func() {
+		if data, err := os.ReadFile(filepath.Join(dir, "setsid.pid")); err == nil {
+			var pid int
+			if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err == nil && pid > 0 {
+				if proc, err := os.FindProcess(pid); err == nil {
+					proc.Kill()
+				}
+			}
+		}
+	})
+
+	// The invocation must RETURN. A generous deadline (well past the bounded
+	// reap's few-second deadline plus exchange overhead) distinguishes "returned"
+	// from "hung": pre-fix the reap blocks forever and this deadline fires.
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "acp", "connect", "--json")
+	cmd.Dir = repo
+	cmd.Env = env
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+
+	if ctx.Err() == context.DeadlineExceeded {
+		t.Fatalf("acp connect (stdio, escaped descendant holding the stderr pipe) did not return within 12s: " +
+			"the invocation hung after the group kill (the bounded-reap defect, SPEC §10.16)")
+	}
+	if runErr != nil {
+		t.Fatalf("acp connect (stdio, escaped descendant) returned an error: %v (stdout: %q stderr: %q)",
+			runErr, stdout.String(), stderr.String())
+	}
+}
+
+// ---- empty or value-less arg: refused fail-closed (exit 2) ------------------
+//
+// A typo in `arg` must never silently drop arguments, and an empty or
+// value-less `arg` member is such a typo: it is refused fail-closed with
+// exit 2, never run as a runnable empty argument. A non-empty arg stays
+// resolvable (the stdio happy-path tests above).
+func TestAcpStdioEmptyArgRefusedExit2(t *testing.T) {
+	bin := faustBin(t)
+	for _, endpoint := range []string{
+		"stdio://sh?arg=",         // empty value
+		"stdio://sh?arg",          // value-less member
+		"stdio://sh?arg=--x&arg=", // one empty among non-empty
+	} {
+		t.Run(endpoint, func(t *testing.T) {
+			repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+			env := runtimeEnv(t)
+
+			r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+			if r.exit != 2 {
+				t.Fatalf("acp connect with an empty arg exit = %d, want 2 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+			}
+			if errObj := acpErrorFrom(t, r); errObj["code"] != "config_invalid" {
+				t.Fatalf("error.code wrong: %v", errObj)
+			}
+		})
+	}
+}
+
+// ---- malformed stdio endpoint: a distinct diagnostic (exit 2) ---------------
+//
+// The stdio refusal distinguishes a malformed stdio endpoint (ambiguous
+// authority+path, userinfo, a fragment, an unknown query member, an
+// undecodable query, an empty arg) from the bare `stdio://` "no runnable
+// command" refusal. Both are exit 2, but the messages name the two distinct
+// defects.
+func TestAcpStdioMalformedEndpointExit2(t *testing.T) {
+	bin := faustBin(t)
+	cases := []string{
+		"stdio://sh/some/path", // ambiguous: authority AND path
+		"stdio://user@sh",      // userinfo
+		"stdio://sh#frag",      // fragment
+		"stdio://sh?argx=1",    // unknown query member
+		"stdio://sh?%zz",       // undecodable query
+		"stdio://sh?arg=",      // empty arg
+	}
+	for _, endpoint := range cases {
+		t.Run(endpoint, func(t *testing.T) {
+			repo := fixtureRepo(t, acpManifest(t, fmt.Sprintf("acp:\n  enabled: true\n  endpoint: %q\n", endpoint)))
+			env := runtimeEnv(t)
+
+			r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+			if r.exit != 2 {
+				t.Fatalf("malformed stdio endpoint exit = %d, want 2 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+			}
+			errObj := acpErrorFrom(t, r)
+			if errObj["code"] != "config_invalid" {
+				t.Fatalf("error.code wrong: %v", errObj)
+			}
+			msg, _ := errObj["message"].(string)
+			if !strings.Contains(msg, "malformed stdio endpoint") {
+				t.Fatalf("message must name the malformed stdio endpoint: %q", msg)
+			}
+		})
 	}
 }
 

@@ -420,41 +420,70 @@ func acpEndpointHTTP(endpoint string) bool {
 // any endpoint that is not a `stdio://` URL, for a stdio URL that declares no
 // command (the bare `stdio://` form), and for a malformed stdio URL: both an
 // authority and a path (ambiguous), userinfo, a fragment, an unknown query
-// member (a typo in `arg` must never silently drop arguments) or an
-// undecodable query. The command is spawned as argv directly — no shell — and
-// the endpoint string rides verbatim in the capability document, so the
+// member (a typo in `arg` must never silently drop arguments), an
+// undecodable query, or an empty / value-less `arg` member — the same typo
+// the unknown-member rule guards, since an empty argument is never a runnable
+// argument. The command is spawned as argv directly — no shell — and the
+// endpoint string rides verbatim in the capability document, so the
 // fingerprint covers the command and every argument.
 func ACPStdioTarget(endpoint string) (name string, args []string, ok bool) {
+	name, args, refusal := parseACPStdio(endpoint)
+	return name, args, refusal == ""
+}
+
+// ACPStdioRefusal classifies WHY a stdio endpoint is refused, so the CLI can
+// serve the two distinct diagnostics (SPEC §10.16): "" when the endpoint is a
+// resolvable stdio target, "no_command" for the bare `stdio://` form that
+// declares no command, and "malformed" for every other refusal — both an
+// authority and a path (ambiguous), userinfo, a fragment, an unknown query
+// member, an undecodable query, or an empty / value-less `arg`. It shares
+// ACPStdioTarget's single parse (parseACPStdio), so the gate, the transport,
+// the resolver and the CLI's message can never diverge.
+func ACPStdioRefusal(endpoint string) string {
+	_, _, refusal := parseACPStdio(endpoint)
+	return refusal
+}
+
+// parseACPStdio is the one stdio endpoint parse behind ACPStdioTarget and
+// ACPStdioRefusal. It returns the command, its arguments and a refusal kind
+// ("" when the endpoint is a resolvable stdio target, "no_command" for the
+// bare `stdio://` form, "malformed" for every other refusal).
+func parseACPStdio(endpoint string) (name string, args []string, refusal string) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "stdio" {
-		return "", nil, false
+		return "", nil, "malformed"
 	}
 	if u.User != nil || u.Fragment != "" {
-		return "", nil, false
+		return "", nil, "malformed"
 	}
 	switch {
 	case u.Host != "" && u.Path != "":
-		return "", nil, false // ambiguous: authority AND path
+		return "", nil, "malformed" // ambiguous: authority AND path
 	case u.Host != "":
 		name = u.Host
 	case u.Path != "":
 		name = u.Path
 	default:
-		return "", nil, false // no command declared
+		return "", nil, "no_command" // no command declared (bare stdio://)
 	}
 	if u.RawQuery == "" {
-		return name, nil, true
+		return name, nil, ""
 	}
 	q, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
-		return "", nil, false
+		return "", nil, "malformed"
 	}
 	for k := range q {
 		if k != "arg" {
-			return "", nil, false // unknown query member: fail closed
+			return "", nil, "malformed" // unknown query member: fail closed
 		}
 	}
-	return name, q["arg"], true
+	for _, a := range q["arg"] {
+		if a == "" {
+			return "", nil, "malformed" // empty or value-less arg: fail closed
+		}
+	}
+	return name, q["arg"], ""
 }
 
 // acpEndpointStdio reports whether the declared acp endpoint is one the stdio

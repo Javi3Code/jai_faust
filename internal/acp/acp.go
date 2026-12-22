@@ -39,6 +39,7 @@ import (
 	"net/url"
 	"os/exec"
 	"syscall"
+	"time"
 
 	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/internal/suite"
@@ -247,9 +248,11 @@ func parseRPCResponse(raw []byte, endpoint string) (json.RawMessage, error) {
 // newline-delimited JSON-RPC 2.0 request to its stdin, read ONE response line
 // from its stdout, and reap the child before returning — nothing is resident
 // after the invocation ends (invariant 11). The child runs in its own process
-// group, so a timeout kills the child and everything it started; the
-// invocation itself does the reaping, there is no SIGKILL waiter and no
-// detached child. The child's stderr never rides the JSON-RPC stream: it is
+// group, and the group kill applies on every outcome — success, timeout,
+// protocol error or spawn death — so a connector that forked a background
+// descendant leaves nothing resident; the invocation itself does the reaping
+// (bounded, so an escaped descendant cannot hang it), there is no SIGKILL
+// waiter and no detached child. The child's stderr never rides the JSON-RPC stream: it is
 // discarded, so the protocol stream is stdout only (documented choice). The
 // response is validated exactly like the HTTP transport's response
 // (parseRPCResponse): a deadline is ErrTimeout, a spawn or read failure is
@@ -305,20 +308,32 @@ func ExchangeStdio(ctx context.Context, endpoint string, request Request) (json.
 	return parseRPCResponse(raw, endpoint)
 }
 
-// reapStdioChild reaps the child: if it already exited, the Wait goroutine
-// has reaped it; if it is still running, its process group is killed
+// reapDeadline bounds how long the reap waits for the child's Wait goroutine
+// after the group kill. A descendant that escaped the child's process group
+// (setsid) and keeps the inherited stderr pipe open blocks the stderr copier —
+// and therefore cmd.Wait() — forever, so an unbounded wait would hang the
+// invocation even though the exchange is already decided. After the deadline
+// the invocation proceeds and returns: everything the child started inside its
+// own group is dead, and an escaped descendant is the connector's own doing,
+// not something the invocation can reap.
+const reapDeadline = 3 * time.Second
+
+// reapStdioChild reaps the child on EVERY outcome — success, timeout,
+// protocol error or spawn death. It kills the child's process group
 // (SIGKILL — the invocation itself does the reaping, there is no resident
-// SIGKILL waiter) and waited for. The non-blocking check first avoids
-// signalling a recycled pid.
+// SIGKILL waiter) so a connector that forked a background descendant leaves
+// nothing resident after the invocation (invariant 11): the success path kills
+// the group exactly like the timeout path. It then waits for the Wait goroutine
+// with a bound (reapDeadline), so the reap never blocks indefinitely. The kill
+// is prompt, so the window for the child's pid to be recycled is negligible,
+// and killing an already-empty group is a harmless ESRCH.
 func reapStdioChild(cmd *exec.Cmd, done <-chan error) {
+	if cmd.Process != nil {
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	select {
 	case <-done:
-		// Already exited and reaped.
-	default:
-		if cmd.Process != nil {
-			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		<-done
+	case <-time.After(reapDeadline):
 	}
 }
 

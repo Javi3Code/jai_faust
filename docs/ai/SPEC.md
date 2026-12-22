@@ -1562,7 +1562,11 @@ under the machine-grant trust model — the repo requests, the machine grants
   `enabled: false` → exit 2 (config: "acp surface disabled"). No `endpoint`
   → exit 2 (config: the v1 transports need one). An endpoint neither
   transport can serve → exit 2: a non-http(s) URL, or a `stdio://` endpoint
-  that declares no runnable command. The refused states are exactly: absent,
+  the stdio transport cannot serve. The stdio refusal names the two distinct
+  defects: the bare `stdio://` that declares no runnable command, and a
+  malformed stdio endpoint (ambiguous authority+path, userinfo, fragment,
+  unknown query member, undecodable query, empty arg). The refused states are
+  exactly: absent,
   disabled, no endpoint, an endpoint neither transport can serve — and
   `suite.Resolve`, `acp.Resolvable` and the gate agree on them exactly (the
   S4 lockstep): no capability exists for a refused state, so the display
@@ -1577,7 +1581,9 @@ under the machine-grant trust model — the repo requests, the machine grants
   byte-identical to before. A malformed stdio URL fails closed (both an
   authority and a path — ambiguous; userinfo; a fragment; an unknown query
   member, so a typo in `arg` never silently drops arguments; an
-  undecodable query) and is a refused state. The command is spawned as argv
+  undecodable query; an empty or value-less `arg` member — the same typo the
+  unknown-member rule guards, since an empty argument is never a runnable
+  argument) and is a refused state. The command is spawned as argv
   directly — no shell, no `sh -c` — and the endpoint string rides verbatim
   in the canonical capability document, so the fingerprint covers the
   command and every argument (fail-closed drift: changing an argument
@@ -1612,10 +1618,16 @@ under the machine-grant trust model — the repo requests, the machine grants
   the ONE response line from the child's stdout (bounded at 1 MiB), and
   reaps the child before returning. **Child lifecycle (invariant 11: no
   daemon, nothing resident)**: the child exists only for the duration of
-  the invocation — it is killed and reaped when the invocation ends, on
-  every outcome (success, timeout, protocol error, spawn death); the
-  invocation itself does the reaping, there is no SIGKILL waiter, no
-  detached child and no resident process after exit. The child's stderr
+  the invocation — its process group is killed (SIGKILL) and it is reaped
+  when the invocation ends, on every outcome (success, timeout, protocol
+  error, spawn death), so a connector that forked a background descendant
+  leaves nothing resident: the success path kills the group exactly like the
+  timeout path. The invocation itself does the reaping — there is no SIGKILL
+  waiter, no detached child and no resident process after exit — and the reap
+  is bounded: it kills the group, then waits for the child's `Wait` with a
+  short deadline (a few seconds) and proceeds regardless, so a descendant that
+  escaped the process group (`setsid`) and keeps the stderr pipe open cannot
+  hang the invocation. The child's stderr
   never rides the JSON-RPC stream: it is discarded, so the protocol stream
   is stdout only. The timeout rule: the `--timeout` context deadline bounds
   the whole exchange — a child that never answers is killed with its

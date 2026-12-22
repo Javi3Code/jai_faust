@@ -113,8 +113,8 @@ func TestResolveEmitsBothExecutionCapabilities(t *testing.T) {
 	}
 	wantAcpDoc := map[string]any{
 		"type": "acp", "name": acpEndpointHash(endpoint),
-		"endpoint":   endpoint,
-		"protocol":   "1",
+		"endpoint":     endpoint,
+		"protocol":     "1",
 		"capabilities": []any{"prompt"},
 	}
 	if !docEqual(a.Doc, wantAcpDoc) {
@@ -192,6 +192,24 @@ path: "."
 acp:
   enabled: true
   endpoint: "stdio://sh/some/path"
+`},
+		{"acp stdio with empty arg", `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+acp:
+  enabled: true
+  endpoint: "stdio://sh?arg="
+`},
+		{"acp stdio with value-less arg", `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+acp:
+  enabled: true
+  endpoint: "stdio://sh?arg"
 `},
 	}
 	for _, tc := range cases {

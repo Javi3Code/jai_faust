@@ -139,19 +139,28 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 	}
 	if m.ACP.Endpoint == "" {
 		return acpConfigInvalid(f, cmd,
-			"acp surface declares no endpoint: the v1 transport is HTTP and needs an endpoint; declare acp.endpoint (SPEC §10.12)", stdout)
+			"acp surface declares no endpoint: the v1 transports are HTTP and stdio and need one; declare acp.endpoint (SPEC §10.12)", stdout)
 	}
 	// The endpoint must be one the v1 transports can serve: an http(s) URL,
 	// or a canonical stdio:// endpoint that declares a runnable command (the
-	// one suite.ACPStdioTarget parser the gate, the transport and
-	// suite.Resolve share). Anything else — including a stdio endpoint
-	// without a command — is a config error, refused before the grant gate
-	// and before any network call or spawn of any kind.
+	// one stdio parse — suite.ACPStdioTarget / suite.ACPStdioRefusal — the
+	// gate, the transport and suite.Resolve share). Anything else is a config
+	// error, refused before the grant gate and before any network call or
+	// spawn of any kind. A stdio refusal names the two distinct defects: the
+	// bare `stdio://` that declares no runnable command, and a malformed
+	// stdio endpoint (ambiguous authority+path, userinfo, fragment, unknown
+	// query member, undecodable query, empty arg).
 	stdioEndpoint := false
 	if u, err := url.Parse(m.ACP.Endpoint); err == nil && u.Scheme == "stdio" {
-		if _, _, ok := suite.ACPStdioTarget(m.ACP.Endpoint); !ok {
+		switch suite.ACPStdioRefusal(m.ACP.Endpoint) {
+		case "":
+			// A resolvable stdio endpoint: the transport can serve it.
+		case "no_command":
 			return acpConfigInvalid(f, cmd,
 				fmt.Sprintf("acp endpoint %q is a stdio endpoint that declares no runnable command: a stdio endpoint carries its command in the endpoint itself (stdio://<command>?arg=<a>&arg=<b>) (SPEC §10.16)", m.ACP.Endpoint), stdout)
+		default: // "malformed"
+			return acpConfigInvalid(f, cmd,
+				fmt.Sprintf("acp endpoint %q is a malformed stdio endpoint: a stdio endpoint carries its command in the endpoint itself (stdio://<command>?arg=<a>&arg=<b>) and must not carry a userinfo, a fragment, both an authority and a path, an unknown query member, an undecodable query, or an empty arg (SPEC §10.16)", m.ACP.Endpoint), stdout)
 		}
 		stdioEndpoint = true
 	} else if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
