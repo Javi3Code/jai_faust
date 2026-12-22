@@ -8,9 +8,13 @@
 //
 // The guidance is a pure function of the validated manifest: the services it
 // would set up, the hooks/procedures/budgets it declares, the short companion
-// config it would use, and the next steps. A manifest without any companion
-// config still works: every list is an empty array (never null) and the
-// budgets key is omitted, so the surface is additive.
+// config it would use, the read-only suggested-config fragment the user could
+// paste (never written anywhere), the next steps, and the visual identity —
+// an ASCII "white ball with eyes" banner whose gadget slots mount one gadget
+// per declared surface family (hook, procedure, budget) and one per service.
+// A manifest without any companion config still works: every list is an
+// empty array (never null), the budgets key is omitted, and the banner
+// renders minimal ("gadgets: none declared").
 package agent
 
 import (
@@ -31,7 +35,12 @@ type Guide struct {
 	Procedures []ProcedureFace `json:"procedures"`
 	Budgets    *BudgetsFace    `json:"budgets,omitempty"`
 	Companion  CompanionFace   `json:"companion"`
-	Steps      []string        `json:"steps"`
+	// SuggestedConfig is the read-only suggested-config fragment: a YAML text
+	// the user could paste into their harness/agent config, naming the
+	// declared surfaces and the companion config. jai_faust agent never
+	// writes it anywhere (invariant 9). Always present, never empty.
+	SuggestedConfig string   `json:"suggested_config"`
+	Steps           []string `json:"steps"`
 }
 
 // ManifestFace is the identity block of the guidance.
@@ -91,6 +100,19 @@ const CompanionManifestName = "jai_faust.yml"
 
 // companionConfigHeader is the first line of the companion config text.
 const companionConfigHeader = "# faust companion config — read-only guidance; jai_faust agent never writes it"
+
+// suggestedConfigHeader is the first line of the suggested-config fragment.
+const suggestedConfigHeader = "# faust suggested config — read-only; jai_faust agent never writes it\n" +
+	"# paste into your harness/agent config to point it at this repo's contract\n"
+
+// companionBall is the constant "white ball with eyes" companion body: the
+// visual identity of the surface (S4, "bola blanca con ojos"). Only the
+// gadget line below it varies with the declared surfaces.
+const companionBall = "     .-\"\"\"-.\n" +
+	"    /  o o  \\\n" +
+	"   |    -    |\n" +
+	"    \\  \\__/  /\n" +
+	"     '-...-'\n"
 
 // Derive builds the companion guidance from a validated manifest. It is a
 // pure read: no writes, no spawns, no network, no grant or fingerprint
@@ -178,6 +200,7 @@ func Derive(m *manifest.Manifest) Guide {
 	}
 	comp.Config = companionConfig(comp)
 	g.Companion = comp
+	g.SuggestedConfig = suggestedConfig(g)
 
 	// The next steps: the base pair always, then one step per declared
 	// surface that has a command for it.
@@ -211,6 +234,80 @@ func companionConfig(comp CompanionFace) string {
 	return b.String()
 }
 
+// suggestedConfig renders the read-only suggested-config fragment: the
+// header, the companion block naming the manifest and every declared surface
+// (services, hooks, procedures, declared budgets members). It is a pure
+// function of the Guide — deterministic, and never written anywhere.
+func suggestedConfig(g Guide) string {
+	var b strings.Builder
+	b.WriteString(suggestedConfigHeader)
+	b.WriteString("companion:\n")
+	b.WriteString("  manifest: " + g.Companion.Manifest + "\n")
+	if len(g.Companion.Services) > 0 {
+		b.WriteString("  services: [" + strings.Join(g.Companion.Services, ", ") + "]\n")
+	}
+	if len(g.Companion.Hooks) > 0 {
+		b.WriteString("  hooks: [" + strings.Join(g.Companion.Hooks, ", ") + "]\n")
+	}
+	if len(g.Companion.Procedures) > 0 {
+		b.WriteString("  procedures: [" + strings.Join(g.Companion.Procedures, ", ") + "]\n")
+	}
+	if g.Budgets != nil {
+		members := []struct {
+			name string
+			v    *int
+		}{
+			{"max_tokens", g.Budgets.MaxTokens},
+			{"max_commands", g.Budgets.MaxCommands},
+			{"max_wall_seconds", g.Budgets.MaxWallSeconds},
+			{"max_writes_bytes", g.Budgets.MaxWritesBytes},
+		}
+		var lines []string
+		for _, m := range members {
+			if m.v != nil {
+				lines = append(lines, fmt.Sprintf("    %s: %d", m.name, *m.v))
+			}
+		}
+		if len(lines) > 0 {
+			b.WriteString("  budgets:\n")
+			for _, l := range lines {
+				b.WriteString(l + "\n")
+			}
+		}
+	}
+	return b.String()
+}
+
+// RenderBanner renders the visual identity of the surface: the ASCII
+// "white ball with eyes" companion body plus the gadget dock — one gadget
+// per declared surface family (hook, procedure, budget) and one `service:<name>`
+// gadget per declared service, in declaration order. A bare manifest mounts
+// no gadget ("gadgets: none declared"). Pure and deterministic: the same
+// Guide always renders the same bytes.
+func RenderBanner(g Guide) string {
+	var gadgets []string
+	if len(g.Hooks) > 0 {
+		gadgets = append(gadgets, "hook")
+	}
+	if len(g.Procedures) > 0 {
+		gadgets = append(gadgets, "procedure")
+	}
+	if g.Budgets != nil {
+		gadgets = append(gadgets, "budget")
+	}
+	for _, s := range g.Services {
+		gadgets = append(gadgets, "service:"+s.Name)
+	}
+	var b strings.Builder
+	b.WriteString(companionBall)
+	if len(gadgets) == 0 {
+		b.WriteString("   gadgets: none declared\n")
+	} else {
+		b.WriteString("   gadgets: [" + strings.Join(gadgets, "] [") + "]\n")
+	}
+	return b.String()
+}
+
 // readinessSummary renders one readiness probe as a short deterministic
 // string (the same vocabulary `show` and `ls` use).
 func readinessSummary(r manifest.Readiness) string {
@@ -230,11 +327,14 @@ func readinessSummary(r manifest.Readiness) string {
 }
 
 // RenderText renders the guidance as the deterministic text face of
-// `jai_faust agent`: the identity line, one block per declared surface (or
-// "none declared"), the steps, and the companion config indented under its
-// label. The same Guide always renders the same bytes.
+// `jai_faust agent`: the companion banner (visual identity), the identity
+// line, one block per declared surface (or "none declared"), the steps, the
+// companion config indented under its label, and the read-only
+// suggested-config fragment. The same Guide always renders the same bytes.
 func RenderText(g Guide) string {
 	var b strings.Builder
+	b.WriteString(RenderBanner(g))
+	b.WriteString("\n")
 	b.WriteString("jai_faust agent — companion guidance (read-only, non-resident)\n\n")
 	fmt.Fprintf(&b, "manifest: %s (%s) — %s\n", g.Manifest.Name, g.Manifest.Short, g.Manifest.Purpose)
 
@@ -293,6 +393,11 @@ func RenderText(g Guide) string {
 
 	b.WriteString("companion config:\n")
 	for _, line := range strings.Split(strings.TrimRight(g.Companion.Config, "\n"), "\n") {
+		b.WriteString("  " + line + "\n")
+	}
+
+	b.WriteString("suggested config:\n")
+	for _, line := range strings.Split(strings.TrimRight(g.SuggestedConfig, "\n"), "\n") {
 		b.WriteString("  " + line + "\n")
 	}
 	return b.String()

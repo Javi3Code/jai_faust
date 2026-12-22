@@ -84,7 +84,14 @@ func agentRepo(t *testing.T, manifestYaml string) string {
 
 // ---- golden text (exact bytes) -----------------------------------------------
 
-const goldenAgentRichText = `jai_faust agent — companion guidance (read-only, non-resident)
+const goldenAgentRichText = `     .-"""-.
+    /  o o  \
+   |    -    |
+    \  \__/  /
+     '-...-'
+   gadgets: [hook] [procedure] [budget] [service:postgres]
+
+jai_faust agent — companion guidance (read-only, non-resident)
 
 manifest: demo (demo) — A demo repository used by jai_faust tests.
 services:
@@ -107,9 +114,27 @@ companion config:
     services: [postgres]
     hooks: [pre_commit, ci]
     procedures: [release]
+suggested config:
+  # faust suggested config — read-only; jai_faust agent never writes it
+  # paste into your harness/agent config to point it at this repo's contract
+  companion:
+    manifest: jai_faust.yml
+    services: [postgres]
+    hooks: [pre_commit, ci]
+    procedures: [release]
+    budgets:
+      max_tokens: 100000
+      max_wall_seconds: 3600
 `
 
-const goldenAgentBareText = `jai_faust agent — companion guidance (read-only, non-resident)
+const goldenAgentBareText = `     .-"""-.
+    /  o o  \
+   |    -    |
+    \  \__/  /
+     '-...-'
+   gadgets: none declared
+
+jai_faust agent — companion guidance (read-only, non-resident)
 
 manifest: demo (demo) — A demo repository used by jai_faust tests.
 services: none declared
@@ -121,6 +146,11 @@ steps:
   2. jai_faust plan
 companion config:
   # faust companion config — read-only guidance; jai_faust agent never writes it
+  companion:
+    manifest: jai_faust.yml
+suggested config:
+  # faust suggested config — read-only; jai_faust agent never writes it
+  # paste into your harness/agent config to point it at this repo's contract
   companion:
     manifest: jai_faust.yml
 `

@@ -62,3 +62,115 @@ func TestDeriveDeterministic(t *testing.T) {
 		t.Fatalf("steps wrong: %v", a.Steps)
 	}
 }
+
+// ---- visual identity and config assist (second bounded unit of T4/S4) -------
+
+func intPtr(v int) *int { return &v }
+
+// declaredManifest carries one service, one hook, one procedure and one
+// budgets member: every gadget slot mounts.
+func declaredManifest() *manifest.Manifest {
+	m := bareManifest()
+	m.Services = []manifest.Service{{
+		Name:      "db",
+		Cmd:       "docker compose up -d db",
+		Readiness: manifest.Readiness{Port: intPtr(5432)},
+	}}
+	m.Hooks = &manifest.Hooks{PreCommit: &manifest.HookEntry{Shorthand: "scripts/hooks/pre-commit.sh"}}
+	m.Procedures = []manifest.Procedure{{
+		ID:       "release",
+		Triggers: []string{"release"},
+		When:     "on tag",
+		Path:     "docs/release.md",
+	}}
+	m.Budgets = &manifest.Budgets{MaxTokens: intPtr(1000)}
+	return m
+}
+
+// ball is the constant "white ball with eyes" companion body; only the
+// gadget line below it varies with the declared surfaces.
+const ball = "     .-\"\"\"-.\n    /  o o  \\\n   |    -    |\n    \\  \\__/  /\n     '-...-'\n"
+
+// TestRenderBannerDeclared pins the golden banner of a declared manifest:
+// the ball plus one gadget per declared surface family and one per service.
+func TestRenderBannerDeclared(t *testing.T) {
+	got := RenderBanner(Derive(declaredManifest()))
+	want := ball + "   gadgets: [hook] [procedure] [budget] [service:db]\n"
+	if got != want {
+		t.Fatalf("declared banner wrong:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestRenderBannerBare pins the golden minimal banner of a bare manifest:
+// the same ball, no gadgets mounted.
+func TestRenderBannerBare(t *testing.T) {
+	got := RenderBanner(Derive(bareManifest()))
+	want := ball + "   gadgets: none declared\n"
+	if got != want {
+		t.Fatalf("bare banner wrong:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestSuggestedConfigDeclared pins the golden read-only suggested-config
+// fragment of a declared manifest: it names every declared surface and the
+// companion config, and is never written anywhere.
+func TestSuggestedConfigDeclared(t *testing.T) {
+	g := Derive(declaredManifest())
+	want := "# faust suggested config — read-only; jai_faust agent never writes it\n" +
+		"# paste into your harness/agent config to point it at this repo's contract\n" +
+		"companion:\n" +
+		"  manifest: jai_faust.yml\n" +
+		"  services: [db]\n" +
+		"  hooks: [pre_commit]\n" +
+		"  procedures: [release]\n" +
+		"  budgets:\n" +
+		"    max_tokens: 1000\n"
+	if g.SuggestedConfig != want {
+		t.Fatalf("suggested config wrong:\ngot:\n%s\nwant:\n%s", g.SuggestedConfig, want)
+	}
+}
+
+// TestSuggestedConfigBare pins the minimal suggested-config fragment of a
+// bare manifest: the header and the manifest line only.
+func TestSuggestedConfigBare(t *testing.T) {
+	g := Derive(bareManifest())
+	want := "# faust suggested config — read-only; jai_faust agent never writes it\n" +
+		"# paste into your harness/agent config to point it at this repo's contract\n" +
+		"companion:\n" +
+		"  manifest: jai_faust.yml\n"
+	if g.SuggestedConfig != want {
+		t.Fatalf("bare suggested config wrong:\ngot:\n%s\nwant:\n%s", g.SuggestedConfig, want)
+	}
+}
+
+// TestRenderTextCarriesBannerAndSuggestedConfig pins that the text face
+// leads with the banner and carries the suggested-config fragment, while
+// every pre-existing section stays (the additive floor).
+func TestRenderTextCarriesBannerAndSuggestedConfig(t *testing.T) {
+	text := RenderText(Derive(declaredManifest()))
+	if !strings.HasPrefix(text, ball) {
+		t.Fatalf("text face must lead with the banner:\n%s", text)
+	}
+	for _, want := range []string{
+		"gadgets: [hook] [procedure] [budget] [service:db]",
+		"jai_faust agent — companion guidance (read-only, non-resident)",
+		"manifest: demo",
+		"services:",
+		"hooks:",
+		"procedures:",
+		"budgets: max_tokens=1000",
+		"steps:",
+		"companion config:",
+		"suggested config:",
+		"  # faust suggested config",
+		"    max_tokens: 1000",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("text face missing %q:\n%s", want, text)
+		}
+	}
+	bare := RenderText(Derive(bareManifest()))
+	if !strings.Contains(bare, "gadgets: none declared") || !strings.Contains(bare, "suggested config:") {
+		t.Fatalf("bare text face must carry the minimal banner and suggested config:\n%s", bare)
+	}
+}
