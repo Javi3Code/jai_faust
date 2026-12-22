@@ -281,7 +281,7 @@ func TestSuitePlanAdditiveSetupValidationRow(t *testing.T) {
 	marker := filepath.Join(side, "ran.txt")
 	repo := fixtureRepo(t, runtimeManifest+`setup:
   validation_commands:
-    - "touch ` + marker + `"
+    - "touch `+marker+`"
 `)
 	env := runtimeEnv(t)
 

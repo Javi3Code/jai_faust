@@ -30,10 +30,10 @@ type lsBoundaries struct {
 }
 
 type lsTooling struct {
-	MCP         []string   `json:"mcp"`
-	Skills      []string   `json:"skills"`
-	Subagents   []string   `json:"subagents"`
-	Permissions *lsPerms   `json:"permissions"`
+	MCP         []string `json:"mcp"`
+	Skills      []string `json:"skills"`
+	Subagents   []string `json:"subagents"`
+	Permissions *lsPerms `json:"permissions"`
 }
 
 type lsPerms struct {

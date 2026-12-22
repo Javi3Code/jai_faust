@@ -16,12 +16,12 @@ import (
 )
 
 var (
-	nameRe       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,62}$`)
-	shortRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,15}$`)
-	stdinModes   = map[string]bool{"inherit": true, "close": true, "null": true}
-	streams      = map[string]bool{"stdout": true, "stderr": true}
-	knownStack   = map[string]bool{"go": true, "node": true, "python": true, "postgres": true, "docker": true}
-	knownCmdKey  = map[string]bool{"build": true, "test": true, "lint": true, "run": true}
+	nameRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,62}$`)
+	shortRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,15}$`)
+	stdinModes  = map[string]bool{"inherit": true, "close": true, "null": true}
+	streams     = map[string]bool{"stdout": true, "stderr": true}
+	knownStack  = map[string]bool{"go": true, "node": true, "python": true, "postgres": true, "docker": true}
+	knownCmdKey = map[string]bool{"build": true, "test": true, "lint": true, "run": true}
 )
 
 type Options struct {

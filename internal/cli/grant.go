@@ -148,7 +148,7 @@ func runGrantAdd(f flags, prog string, stdout, stderr io.Writer, positional []st
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "grant --add", OK: true,
-				Data: map[string]any{"changed": changed, "dry_run": true, "capabilities": len(caps)},
+				Data:     map[string]any{"changed": changed, "dry_run": true, "capabilities": len(caps)},
 				Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 			})
 		} else {
@@ -165,7 +165,7 @@ func runGrantAdd(f flags, prog string, stdout, stderr io.Writer, positional []st
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "grant --add", OK: true,
-				Data: map[string]any{"changed": changed, "wrote": changed},
+				Data:     map[string]any{"changed": changed, "wrote": changed},
 				Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 			})
 		} else {
@@ -184,7 +184,7 @@ func runGrantAdd(f flags, prog string, stdout, stderr io.Writer, positional []st
 			// Compare: parse stdin as grants YAML, check if it matches what we'd write.
 			// For now, just accept if it parses (simplified; full comparison is complex).
 			var raw struct {
-				Version int                `yaml:"version"`
+				Version int                     `yaml:"version"`
 				Grants  map[string]*grant.Entry `yaml:"grants"`
 			}
 			if err := yamlUnmarshal(stdinData, &raw); err != nil {
@@ -199,7 +199,7 @@ func runGrantAdd(f flags, prog string, stdout, stderr io.Writer, positional []st
 			if f.JSON {
 				writeJSON(stdout, Envelope{
 					Schema: "faust/v1", Command: "grant --add", OK: true,
-					Data: map[string]any{"changed": true, "wrote": true, "source": "stdin"},
+					Data:     map[string]any{"changed": true, "wrote": true, "source": "stdin"},
 					Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 				})
 			} else {
@@ -213,7 +213,7 @@ func runGrantAdd(f flags, prog string, stdout, stderr io.Writer, positional []st
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "grant --add", OK: true,
-			Data: map[string]any{"changed": false, "capabilities": capsToJSON(caps)},
+			Data:     map[string]any{"changed": false, "capabilities": capsToJSON(caps)},
 			Warnings: []string{}, Meta: Meta{ExitCode: 0},
 			Next: []NextEntry{{By: "user", Command: strPtr("jai_faust grant --add --confirm"), Description: "write grants"}},
 		})
@@ -296,7 +296,7 @@ func runGrantAllow(f flags, prog string, stdout, stderr io.Writer, positional []
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "grant --allow", OK: true,
-				Data: map[string]any{"changed": changed, "dry_run": true},
+				Data:     map[string]any{"changed": changed, "dry_run": true},
 				Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 			})
 		} else {
@@ -321,7 +321,7 @@ func runGrantAllow(f flags, prog string, stdout, stderr io.Writer, positional []
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "grant --allow", OK: true,
-			Data: map[string]any{"changed": changed, "wrote": changed},
+			Data:     map[string]any{"changed": changed, "wrote": changed},
 			Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 		})
 		return 0
@@ -377,7 +377,7 @@ func runGrantPropose(f flags, prog string, stdout, stderr io.Writer, positional 
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "grant --propose", OK: true,
-				Data: map[string]any{"changed": changed, "dry_run": true, "proposals": proposalsToJSON(proposed)},
+				Data:     map[string]any{"changed": changed, "dry_run": true, "proposals": proposalsToJSON(proposed)},
 				Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 			})
 		} else {
@@ -394,7 +394,7 @@ func runGrantPropose(f flags, prog string, stdout, stderr io.Writer, positional 
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "grant --propose", OK: true,
-			Data: map[string]any{"changed": changed, "wrote": changed, "proposals_path": pstorePath(), "proposals": proposalsToJSON(proposed)},
+			Data:     map[string]any{"changed": changed, "wrote": changed, "proposals_path": pstorePath(), "proposals": proposalsToJSON(proposed)},
 			Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 		})
 		return 0
@@ -444,12 +444,12 @@ func proposalsToJSON(proposals []*grant.Proposal) []map[string]any {
 	out := make([]map[string]any, 0, len(proposals))
 	for _, p := range proposals {
 		row := map[string]any{
-			"capability":        p.Capability,
-			"capability_type":   p.CapabilityType,
-			"capability_name":   p.CapabilityName,
-			"fingerprint":       p.Fingerprint,
-			"repo_root":         p.RepoRoot,
-			"proposed_at":       p.ProposedAt,
+			"capability":      p.Capability,
+			"capability_type": p.CapabilityType,
+			"capability_name": p.CapabilityName,
+			"fingerprint":     p.Fingerprint,
+			"repo_root":       p.RepoRoot,
+			"proposed_at":     p.ProposedAt,
 		}
 		if p.RequestedBy != "" {
 			row["requested_by"] = p.RequestedBy
@@ -492,7 +492,7 @@ func runGrantAll(f flags, prog string, stdout, stderr io.Writer, positional []st
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "grant --all", OK: true,
-				Data: map[string]any{"changed": changed, "dry_run": true},
+				Data:     map[string]any{"changed": changed, "dry_run": true},
 				Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 			})
 		} else {
@@ -507,7 +507,7 @@ func runGrantAll(f flags, prog string, stdout, stderr io.Writer, positional []st
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "grant --all", OK: true,
-			Data: map[string]any{"changed": changed, "wrote": changed},
+			Data:     map[string]any{"changed": changed, "wrote": changed},
 			Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 		})
 		return 0
@@ -541,7 +541,7 @@ func runGrantRevoke(f flags, prog string, stdout, stderr io.Writer, positional [
 		if f.JSON {
 			writeJSON(stdout, Envelope{
 				Schema: "faust/v1", Command: "grant --revoke", OK: true,
-				Data: map[string]any{"revoked": revoked, "dry_run": true},
+				Data:     map[string]any{"revoked": revoked, "dry_run": true},
 				Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 			})
 		} else {
@@ -556,7 +556,7 @@ func runGrantRevoke(f flags, prog string, stdout, stderr io.Writer, positional [
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: "grant --revoke", OK: true,
-			Data: map[string]any{"revoked": revoked, "wrote": revoked > 0},
+			Data:     map[string]any{"revoked": revoked, "wrote": revoked > 0},
 			Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 		})
 		return 0
@@ -582,7 +582,7 @@ func grantLoadError(f flags, cmd string, err error, stdout io.Writer) int {
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmd, OK: false,
-			Error: &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
+			Error:    &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
 			Warnings: []string{}, Meta: Meta{ExitCode: 2}, Next: []NextEntry{},
 		})
 	} else {
@@ -596,7 +596,7 @@ func grantWriteError(f flags, cmd string, err error, stdout io.Writer) int {
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmd, OK: false,
-			Error: &EnvelopeError{Code: "external_failure", Message: msg, Retryable: false},
+			Error:    &EnvelopeError{Code: "external_failure", Message: msg, Retryable: false},
 			Warnings: []string{}, Meta: Meta{ExitCode: 4}, Next: []NextEntry{},
 		})
 	} else {
@@ -609,7 +609,7 @@ func notFoundErrorExit(f flags, cmd, msg string, stdout io.Writer) int {
 	if f.JSON {
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmd, OK: false,
-			Error: &EnvelopeError{Code: "not_found", Message: msg, Retryable: false},
+			Error:    &EnvelopeError{Code: "not_found", Message: msg, Retryable: false},
 			Warnings: []string{}, Meta: Meta{ExitCode: 3}, Next: []NextEntry{},
 		})
 	} else {
@@ -653,7 +653,7 @@ func grantExpiredExit(f flags, cmd string, items []expiredGrantItem, stdout io.W
 		}
 		writeJSON(stdout, Envelope{
 			Schema: "faust/v1", Command: cmd, OK: false,
-			Error: &EnvelopeError{Code: "grant_expired", Message: msg, Retryable: false, Details: details},
+			Error:    &EnvelopeError{Code: "grant_expired", Message: msg, Retryable: false, Details: details},
 			Warnings: []string{}, Meta: Meta{ExitCode: 5},
 			Next: []NextEntry{{
 				By: "user", Command: nil,

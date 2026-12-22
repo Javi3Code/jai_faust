@@ -335,9 +335,9 @@ func TestGuardPreToolQuotedCleanPathAllows(t *testing.T) {
 
 // ---- verifier regressions: silent downgrade, `..` cleaning, symlink aliases --
 
-// 1. Silent downgrade: --stage pre-tool combined with --stdin/--paths must
-//    be a usage error, not a quiet run of the weaker mode (a caller asking
-//    for the gate must get the gate, or be told no).
+//  1. Silent downgrade: --stage pre-tool combined with --stdin/--paths must
+//     be a usage error, not a quiet run of the weaker mode (a caller asking
+//     for the gate must get the gate, or be told no).
 func TestGuardPreToolInputFlagConflictsExit1(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, quotedTokenManifest)
@@ -391,9 +391,9 @@ func TestGuardStageModePrecedencePreserved(t *testing.T) {
 	}
 }
 
-// 2. `..` is cleaned lexically before matching, so `other/../secrets/key.pem`
-//    is judged as `secrets/key.pem` and denied (the asymmetric allow it used
-//    to produce was a whole class of miss, not a declared limit).
+//  2. `..` is cleaned lexically before matching, so `other/../secrets/key.pem`
+//     is judged as `secrets/key.pem` and denied (the asymmetric allow it used
+//     to produce was a whole class of miss, not a declared limit).
 func TestGuardPreToolDotDotCleanedDenies(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, quotedTokenManifest)
@@ -444,8 +444,8 @@ func TestGuardPreToolDoubleDotSlashDenies(t *testing.T) {
 	}
 }
 
-// 3. Relative tokens are resolved for symlinks like absolute ones: an alias
-//    into a denied directory is denied as what it points at.
+//  3. Relative tokens are resolved for symlinks like absolute ones: an alias
+//     into a denied directory is denied as what it points at.
 func TestGuardPreToolRelativeSymlinkAliasDenies(t *testing.T) {
 	bin := faustBin(t)
 	repo := fixtureRepo(t, quotedTokenManifest)

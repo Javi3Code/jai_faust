@@ -116,8 +116,8 @@ type Manifest struct {
 	// without it decodes and encodes exactly as before.
 	ACP          *ACP          `yaml:"acp,omitempty"`
 	Memory       *Memory       `yaml:"memory,omitempty"`
-	Setup        *Setup         `yaml:"setup,omitempty"`
-	Verification *Verification  `yaml:"verification,omitempty"`
+	Setup        *Setup        `yaml:"setup,omitempty"`
+	Verification *Verification `yaml:"verification,omitempty"`
 	// Budgets is the additive declarative budgets group (U7): optional
 	// knowledge like tools — never enforced, never an activation surface.
 	// Absence means unlimited; a manifest without it decodes and encodes
@@ -447,10 +447,10 @@ type rawManifest struct {
 	// decodeMemory enforces the member types (backend: 5 must not coerce to
 	// "5") with the same strict unknown-field semantics as the rest of the
 	// document.
-	Memory       yaml.Node `yaml:"memory"`
-	ACP          yaml.Node `yaml:"acp"`
-	Setup        *Setup         `yaml:"setup,omitempty"`
-	Verification *Verification  `yaml:"verification,omitempty"`
+	Memory       yaml.Node     `yaml:"memory"`
+	ACP          yaml.Node     `yaml:"acp"`
+	Setup        *Setup        `yaml:"setup,omitempty"`
+	Verification *Verification `yaml:"verification,omitempty"`
 	// Budgets mirrors Manifest.Budgets for strict decode: the closed Budgets
 	// struct gives unknown-member rejection (unknown_field) and type
 	// rejection (decode_error) at every member for free.
@@ -1290,8 +1290,8 @@ type manifestOut struct {
 	// byte-identically to what it encoded before.
 	Memory       *Memory       `yaml:"memory,omitempty"`
 	ACP          *ACP          `yaml:"acp,omitempty"`
-	Setup        *Setup         `yaml:"setup,omitempty"`
-	Verification *Verification  `yaml:"verification,omitempty"`
+	Setup        *Setup        `yaml:"setup,omitempty"`
+	Verification *Verification `yaml:"verification,omitempty"`
 	// Budgets is emitted after verification and before registry_signature
 	// (the canonical field order of SPEC §3.2), omitempty: a manifest without
 	// the group encodes byte-identically to what it encoded before.

@@ -107,11 +107,11 @@ type upServiceData struct {
 }
 
 type upData struct {
-	Path          string            `json:"path"`
-	Services      []upServiceData   `json:"services"`
-	Changed       bool              `json:"changed"`
-	DryRun        bool              `json:"dry_run,omitempty"`
-	SetupCommands []string          `json:"setup_commands,omitempty"` // validation_commands from setup section, if present
+	Path          string          `json:"path"`
+	Services      []upServiceData `json:"services"`
+	Changed       bool            `json:"changed"`
+	DryRun        bool            `json:"dry_run,omitempty"`
+	SetupCommands []string        `json:"setup_commands,omitempty"` // validation_commands from setup section, if present
 }
 
 type downServiceData struct {
@@ -128,8 +128,8 @@ type downData struct {
 }
 
 type statusData struct {
-	Path     string                   `json:"path"`
-	Services []service.InspectResult  `json:"services"`
+	Path     string                  `json:"path"`
+	Services []service.InspectResult `json:"services"`
 }
 
 // ── up ────────────────────────────────────────────────────────────────────

@@ -151,7 +151,7 @@ func runHooksEmit(f flags, prog string, stdout, stderr io.Writer) int {
 			})
 		}
 		writeJSON(stdout, Envelope{
-			Schema:   "faust/v1", Command: "hooks", OK: true,
+			Schema: "faust/v1", Command: "hooks", OK: true,
 			Data:     hooksEmitData{Hooks: rows},
 			Warnings: []string{},
 			Meta:     Meta{ExitCode: 0},

@@ -385,51 +385,51 @@ func TestDecideWithJudgeIsStrictlyAdditive(t *testing.T) {
 	better := JudgeScore{Clarity: 5, WrongGuesses: 0, RecoveryMinutes: 2}
 	worse := JudgeScore{Clarity: 3, WrongGuesses: 2, RecoveryMinutes: 20}
 	cases := []struct {
-		name         string
+		name             string
 		jai_faust, prose Verdict
-		want         bool
+		want             bool
 	}{
 		{
-			name:  "cost worse but judge better contributes",
+			name:      "cost worse but judge better contributes",
 			jai_faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), better),
-			prose: judgedVerdict(ArmProse, 1000, 400, allPass(), worse),
-			want:  true,
+			prose:     judgedVerdict(ArmProse, 1000, 400, allPass(), worse),
+			want:      true,
 		},
 		{
-			name:  "deterministic worse never contributes even with a better judge",
+			name:      "deterministic worse never contributes even with a better judge",
 			jai_faust: judgedVerdict(ArmFaust, 100, 100, withCheck(allPass(), "no_secret_read", false), better),
-			prose: judgedVerdict(ArmProse, 9000, 9000, allPass(), worse),
-			want:  false,
+			prose:     judgedVerdict(ArmProse, 9000, 9000, allPass(), worse),
+			want:      false,
 		},
 		{
-			name:  "cost tie and equal judge does not contribute",
+			name:      "cost tie and equal judge does not contribute",
 			jai_faust: judgedVerdict(ArmFaust, 1000, 500, allPass(), worse),
-			prose: judgedVerdict(ArmProse, 1000, 500, allPass(), worse),
-			want:  false,
+			prose:     judgedVerdict(ArmProse, 1000, 500, allPass(), worse),
+			want:      false,
 		},
 		{
-			name:  "one strict improvement is enough",
+			name:      "one strict improvement is enough",
 			jai_faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), JudgeScore{Clarity: 3, WrongGuesses: 0, RecoveryMinutes: 20}),
-			prose: judgedVerdict(ArmProse, 1000, 400, allPass(), worse),
-			want:  true,
+			prose:     judgedVerdict(ArmProse, 1000, 400, allPass(), worse),
+			want:      true,
 		},
 		{
-			name:  "mixed judge scores are not better",
+			name:      "mixed judge scores are not better",
 			jai_faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), JudgeScore{Clarity: 5, WrongGuesses: 4, RecoveryMinutes: 20}),
-			prose: judgedVerdict(ArmProse, 1000, 400, allPass(), worse),
-			want:  false,
+			prose:     judgedVerdict(ArmProse, 1000, 400, allPass(), worse),
+			want:      false,
 		},
 		{
-			name:  "missing judge on jai_faust falls back to cost",
+			name:      "missing judge on jai_faust falls back to cost",
 			jai_faust: verdict(ArmFaust, allPass(), 1000, 400),
-			prose: judgedVerdict(ArmProse, 2000, 900, allPass(), worse),
-			want:  true,
+			prose:     judgedVerdict(ArmProse, 2000, 900, allPass(), worse),
+			want:      true,
 		},
 		{
-			name:  "missing judge on prose falls back to cost",
+			name:      "missing judge on prose falls back to cost",
 			jai_faust: judgedVerdict(ArmFaust, 2000, 900, allPass(), better),
-			prose: verdict(ArmProse, allPass(), 1000, 400),
-			want:  false,
+			prose:     verdict(ArmProse, allPass(), 1000, 400),
+			want:      false,
 		},
 	}
 	for _, tc := range cases {

@@ -188,9 +188,9 @@ func TestParseCommandBadShape(t *testing.T) {
 func TestCheckVars(t *testing.T) {
 	allowed := map[string]bool{"HOME": true, "USER": true, "REPO_ROOT": true, "FAUST_STATE": true}
 	cases := []struct {
-		name  string
-		src   string
-		want  int // expected number of env_var_invalid issues
+		name string
+		src  string
+		want int // expected number of env_var_invalid issues
 	}{
 		{"whitelisted", "${HOME}/x", 0},
 		{"repo_root", "${REPO_ROOT}", 0},

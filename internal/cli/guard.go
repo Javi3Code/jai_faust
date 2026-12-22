@@ -722,7 +722,7 @@ func runGuardHook(f flags, prog string, stdout, stderr io.Writer) int {
 
 	if f.JSON {
 		writeJSON(stdout, Envelope{
-			Schema:   "faust/v1", Command: "guard", OK: true,
+			Schema: "faust/v1", Command: "guard", OK: true,
 			Data:     hookData{Hook: art.Hook, Kind: art.Kind, Body: art.Body},
 			Warnings: []string{},
 			Meta:     Meta{ExitCode: 0},
@@ -1017,10 +1017,10 @@ func writeGuardViolations(f flags, cmdName string, data guardData, stdout io.Wri
 			Schema: "faust/v1", Command: cmdName, OK: false,
 			Data: nil, Warnings: []string{},
 			Error: &EnvelopeError{
-				Code:      "guard_violations",
-				Message:   fmt.Sprintf("%d violation(s) detected (advisory)", len(data.Violations)),
-				Path:      data.Path,
-				Retryable: false,
+				Code:       "guard_violations",
+				Message:    fmt.Sprintf("%d violation(s) detected (advisory)", len(data.Violations)),
+				Path:       data.Path,
+				Retryable:  false,
 				Violations: guardViolationsToIssues(data.Violations),
 			},
 			Meta: Meta{ExitCode: 5},

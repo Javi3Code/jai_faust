@@ -388,13 +388,13 @@ func TestProceduresInjectOnMatch(t *testing.T) {
 	var sess struct {
 		Data struct {
 			Procedures []struct {
-				ID      string   `json:"id"`
+				ID       string   `json:"id"`
 				Triggers []string `json:"triggers"`
-				Match   string   `json:"match"`
-				When    string   `json:"when"`
-				Path    string   `json:"path"`
-				Content string   `json:"content"`
-				Source  struct {
+				Match    string   `json:"match"`
+				When     string   `json:"when"`
+				Path     string   `json:"path"`
+				Content  string   `json:"content"`
+				Source   struct {
 					Repo string `json:"repo"`
 					Path string `json:"path"`
 				} `json:"source"`

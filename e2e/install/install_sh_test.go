@@ -119,12 +119,12 @@ exit 0
 )
 
 type sandbox struct {
-	dir       string // sandbox root (temp)
-	stubs     string // PATH stub dir
-	fixtures  string // files served by the curl/wget stubs
-	calls     string // stub call log
-	install   string // JAI_FAUST_INSTALL_DIR under test
-	home      string // hermetic HOME
+	dir      string // sandbox root (temp)
+	stubs    string // PATH stub dir
+	fixtures string // files served by the curl/wget stubs
+	calls    string // stub call log
+	install  string // JAI_FAUST_INSTALL_DIR under test
+	home     string // hermetic HOME
 }
 
 func newSandbox(t *testing.T) *sandbox {

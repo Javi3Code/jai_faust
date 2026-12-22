@@ -48,9 +48,9 @@ type executionGrantState int
 
 const (
 	gateStateUnknown executionGrantState = iota
-	gateStateNone                          // no entry for the fingerprint
-	gateStateGranted                       // the entry exists and is active
-	gateStateExpired                       // the entry exists but has expired
+	gateStateNone                        // no entry for the fingerprint
+	gateStateGranted                     // the entry exists and is active
+	gateStateExpired                     // the entry exists but has expired
 )
 
 // appendExecutionAudit appends one execution event for a grant-gated

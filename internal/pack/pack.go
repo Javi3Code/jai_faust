@@ -1,11 +1,11 @@
 // Package pack owns language pack definitions for `jai_faust init --pack <lang>`.
 // Packs are pure data: no prose, no generation, only observable facts about
 // what commands a typical repo in each ecosystem runs. Each pack declares:
-// - a stack token (e.g. "go", "python")
-// - marker files that must exist in the repo (honest rule: the pack must match
-//   observable evidence, or we exit 2 with a clear message)
-// - build/test commands (factual, not aspirational)
-// - lint commands when the ecosystem has a canonical tool
+//   - a stack token (e.g. "go", "python")
+//   - marker files that must exist in the repo (honest rule: the pack must match
+//     observable evidence, or we exit 2 with a clear message)
+//   - build/test commands (factual, not aspirational)
+//   - lint commands when the ecosystem has a canonical tool
 //
 // Packs are used by init to generate a scaffold without relying solely on
 // go.mod sniffing: a fresh repo gets a factual scaffold in one command.

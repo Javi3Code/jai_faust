@@ -306,13 +306,17 @@ func TestV5AgentDriftStalesTheFingerprint(t *testing.T) {
 
 	cases := []struct {
 		name string
-	edit func(string) string
+		edit func(string) string
 	}{
-		{"agent why", func(s string) string { return strings.Replace(s, "reviews diffs before landing", "reviews diffs after landing", 1) }},
+		{"agent why", func(s string) string {
+			return strings.Replace(s, "reviews diffs before landing", "reviews diffs after landing", 1)
+		}},
 		{"agent when", func(s string) string { return strings.Replace(s, "when: before commit", "when: after commit", 1) }},
 		{"tools.allowed name", func(s string) string { return strings.Replace(s, "- name: git", "- name: gitx", 1) }},
 		{"context.docs path", func(s string) string { return strings.Replace(s, "- docs/guide.md", "- docs/guide2.md", 1) }},
-		{"prompt text", func(s string) string { return strings.Replace(s, "Check the deploy runbook", "Check the deploy runbook!", 1) }},
+		{"prompt text", func(s string) string {
+			return strings.Replace(s, "Check the deploy runbook", "Check the deploy runbook!", 1)
+		}},
 	}
 	for _, tc := range cases {
 		drifted := tc.edit(v5AgentManifest)

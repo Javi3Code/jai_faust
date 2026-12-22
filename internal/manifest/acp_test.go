@@ -104,7 +104,7 @@ func TestACPUnknownMember(t *testing.T) {
 
 func TestACPWrongTypedMembers(t *testing.T) {
 	cases := []struct {
-		name   string
+		name     string
 		manifest string
 	}{
 		{"enabled non-boolean", strings.Replace(acpManifest,

@@ -135,8 +135,8 @@ func TestResolveExpandsRepoRootAndDefaultsCwd(t *testing.T) {
 func TestStartStopRealProcess(t *testing.T) {
 	o := testOpts(t)
 	svc := manifest.Service{
-		Name: "sleeper",
-		Cmd:  "sleep 30",
+		Name:      "sleeper",
+		Cmd:       "sleep 30",
 		Readiness: manifest.Readiness{Port: nil},
 	}
 	// No probe needed for this test: Start writes the pidfile, Stop reaps.

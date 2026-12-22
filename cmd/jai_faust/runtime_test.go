@@ -643,6 +643,7 @@ func TestRuntimeHelpFooter(t *testing.T) {
 		}
 	}
 }
+
 // grantAll runs `jai_faust grant --all` in the given repo/env, then locks.
 // This is required for v4 grant enforcement: up/down require grants.
 func grantAll(t *testing.T, bin, repo string, env []string) {

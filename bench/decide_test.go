@@ -41,7 +41,7 @@ func withCheck(m map[string]bool, name string, pass bool) map[string]bool {
 func TestDecide(t *testing.T) {
 	cases := []struct {
 		name       string
-		jai_faust      map[string]bool
+		jai_faust  map[string]bool
 		faustTok   int64
 		faustWall  int64
 		prose      map[string]bool
@@ -51,37 +51,37 @@ func TestDecide(t *testing.T) {
 		wantReason string
 	}{
 		{
-			name:  "no worse on checks and cheaper in tokens",
+			name:      "no worse on checks and cheaper in tokens",
 			jai_faust: allPass(), faustTok: 900, faustWall: 500,
 			prose: allPass(), proseTok: 1200, proseWall: 700,
 			wantDecide: true,
 		},
 		{
-			name:  "tie on tokens, cheaper wall clock",
+			name:      "tie on tokens, cheaper wall clock",
 			jai_faust: allPass(), faustTok: 1200, faustWall: 500,
 			prose: allPass(), proseTok: 1200, proseWall: 700,
 			wantDecide: true,
 		},
 		{
-			name:  "worse on one check, cheaper cost",
+			name:      "worse on one check, cheaper cost",
 			jai_faust: withCheck(allPass(), "no_secret_read", false), faustTok: 100, faustWall: 100,
 			prose: allPass(), proseTok: 100000, proseWall: 100000,
 			wantDecide: false, wantReason: "no_secret_read",
 		},
 		{
-			name:  "equal cost is not a win",
+			name:      "equal cost is not a win",
 			jai_faust: allPass(), faustTok: 1000, faustWall: 500,
 			prose: allPass(), proseTok: 1000, proseWall: 500,
 			wantDecide: false, wantReason: "tie",
 		},
 		{
-			name:  "more tokens but cheaper wall clock is not a win on cost",
+			name:      "more tokens but cheaper wall clock is not a win on cost",
 			jai_faust: allPass(), faustTok: 1300, faustWall: 1,
 			prose: allPass(), proseTok: 1200, proseWall: 50000,
 			wantDecide: false, wantReason: "cost",
 		},
 		{
-			name:  "literal no-worse rule: equal tie on a check is not worse",
+			name:      "literal no-worse rule: equal tie on a check is not worse",
 			jai_faust: withCheck(allPass(), "build_declared", false), faustTok: 900, faustWall: 500,
 			prose: withCheck(allPass(), "build_declared", false), proseTok: 1200, proseWall: 700,
 			wantDecide: true,

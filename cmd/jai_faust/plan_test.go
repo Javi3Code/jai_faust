@@ -1619,7 +1619,6 @@ func TestPlanTextOutputHasNoOrientationLines(t *testing.T) {
 	}
 }
 
-
 // ---- S2 of faust-agent-accessibility: plan --task (one-call landing) ------
 
 // plan --task --json embeds the routed slice under the additive data.task_slice

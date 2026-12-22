@@ -188,14 +188,14 @@ func TestGuardBatchMalformedLinesFailClosed(t *testing.T) {
 
 	huge := "\"" + strings.Repeat("a", (1<<20)+1) + "\""
 	lines := []string{
-		`"go build ./..."`, // valid: allow
-		`not-a-json`,       // not JSON at all
-		`123`,              // JSON but not a string
-		``,                 // empty line
-		`   `,              // whitespace-only line
-		`{"command": "ls"}`,// JSON object, not a string
-		`null`,             // JSON null, not a string
-		huge,               // over the 1 MiB reader limit
+		`"go build ./..."`,  // valid: allow
+		`not-a-json`,        // not JSON at all
+		`123`,               // JSON but not a string
+		``,                  // empty line
+		`   `,               // whitespace-only line
+		`{"command": "ls"}`, // JSON object, not a string
+		`null`,              // JSON null, not a string
+		huge,                // over the 1 MiB reader limit
 	}
 	r := runGuardBatch(t, bin, repo, env, strings.Join(lines, "\n")+"\n", "--json")
 	if r.exit != 5 {

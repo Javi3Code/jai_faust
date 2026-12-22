@@ -306,10 +306,10 @@ func TestSkillsGetRefusesUngrantedExpiredUnknown(t *testing.T) {
 	ctx := context.Background()
 
 	cases := []struct {
-		name     string
-		uri      string
-		wantIn   string
-		notWant  string
+		name    string
+		uri     string
+		wantIn  string
+		notWant string
 	}{
 		{
 			name:    "ungranted",

@@ -21,9 +21,9 @@ import (
 // computed independently (shasum -a 256) so the test does not re-implement
 // the hash to agree with itself.
 const (
-	shaEmpty     = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	shaGoTest    = "1bb497e3e13a1105cf24e3359fa3ef75de08b66ff8a2839cd7f9ea97824d9eb3"
-	shaNotJSON   = "0c21a879c732a67910d80988df4919d794f6a070aab610ef865032a28046b021"
+	shaEmpty   = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	shaGoTest  = "1bb497e3e13a1105cf24e3359fa3ef75de08b66ff8a2839cd7f9ea97824d9eb3"
+	shaNotJSON = "0c21a879c732a67910d80988df4919d794f6a070aab610ef865032a28046b021"
 )
 
 func testEvent(decision string, exitCode int) Event {

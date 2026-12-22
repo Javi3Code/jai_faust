@@ -266,8 +266,8 @@ func TestHooksUnknownKeyExit2(t *testing.T) {
 	env := runtimeEnv(t)
 
 	cases := []struct {
-		name    string
-		yaml    string
+		name      string
+		yaml      string
 		wantField string
 	}{
 		{

@@ -112,13 +112,13 @@ func TestValidateSymlinkedManifest(t *testing.T) {
 
 func TestValidateRuleTable(t *testing.T) {
 	cases := []struct {
-		name       string
-		manifest   string
-		config     string // optional config.yml content for the machine config dir
-		setup      func(t *testing.T, repo string)
-		wantCodes  []string
-		wantWarns  []string
-		strict     bool
+		name      string
+		manifest  string
+		config    string // optional config.yml content for the machine config dir
+		setup     func(t *testing.T, repo string)
+		wantCodes []string
+		wantWarns []string
+		strict    bool
 	}{
 		{
 			name:      "unknown_field",
