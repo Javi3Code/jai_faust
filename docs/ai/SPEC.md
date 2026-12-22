@@ -1973,6 +1973,39 @@ harness or provider, and never tracks an external product's release cadence.
 A consumer that wants to use Faust meets Faust at a public interface; Faust
 never reaches into a consumer.
 
+### 13.2 Native runtime (decision)
+
+The 2026-12-22 re-evaluation left one open item: whether Faust should build an
+optional native mini-runtime — a `run` face that invokes a model. It is NOT
+built. This subsection records that as an explicit decision (a scope
+boundary), not an omission, so the item is closed and not re-litigated (§11):
+
+1. **Faust does not ship a model-calling runtime.** This follows from the
+   runtime-agnostic principle (principle 1, §13) and the standing invariants:
+   reads never execute (invariant 9) and nothing stays resident (invariant
+   11). A native `run` that invoked a model would contradict both — it would
+   make Faust a runtime member of the layer it refuses to belong to, and would
+   put a model call inside a binary whose job is to state the contract. The
+   mini-runtime remains optional and is not the goal of the standard: the
+   standard is the contract and its public interfaces (§13.1, §15), and a
+   consumer that wants model execution brings its own harness and provider.
+2. **The resolve / inspect / validate faces already exist.** The re-evaluation
+   sketched an `agent validate|resolve|inspect` group. Those faces are already
+   served by existing commands (§4.3, §15): `validate` validates the manifest
+   and serves its violations; `show` serves the effective composed config —
+   composition included (§14, composition scope) — with its validation; and
+   `session` serves the resolved session document over the `session/` layer
+   (§10.6-10.7). No new resolver is needed for them: the resolver behind
+   `show`/`session` is the single resolution path, and every face emits the
+   effective composed config through the `faust/v1` envelope (§4.2).
+3. **A future `agent` command group must be a thin alias.** If an `agent`
+   command group with resolve/inspect/validate faces is ever added, it must be
+   a THIN ALIAS over `show`/`session` — the same resolver, the same faces, the
+   same envelope — not a new resolution path, and it must not introduce
+   agent-name resolution semantics that do not exist today. The existing
+   `agent` command (§10.10) is a companion guidance surface, not a resolution
+   path. Such a group is deferred, not planned.
+
 ---
 
 ## 14. Capability semantics
