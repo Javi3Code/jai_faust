@@ -136,38 +136,110 @@ func readAuditLog(dir string) ([]string, error) {
 	return lines, nil
 }
 
-// decodeAuditEvents decodes each line into the event struct it was written
-// as: execution events carry the kind field, pre-tool events carry stage. A
-// line that cannot be decoded into either struct (not valid JSON) rides as
-// the raw line string, so the payload never loses data — the chain result
-// already reports it as broken.
+// auditEventUnion is the single-decode union of the two audit event kinds
+// (faust-scalability-pass T4): every field of audit.Event and
+// audit.ExecutionEvent in one struct, so each log line is decoded ONCE and
+// the kind field dispatches the conversion into the concrete struct. The
+// shared fields (ts, prev_sha256) carry the same JSON name and Go type in
+// both kinds, so a line that decodes into the union decodes into the
+// concrete struct its kind names. The union is decode-only: it is never
+// serialized — the payload carries the concrete structs, as before.
+type auditEventUnion struct {
+	// pre-tool event fields (audit.Event)
+	Stage     string   `json:"stage"`
+	Decision  string   `json:"decision"`
+	CmdSHA256 string   `json:"cmd_sha256"`
+	Rules     []string `json:"rules"`
+	Reasons   []string `json:"reasons"`
+	ErrorCode string   `json:"error_code"`
+	ExitCode  int      `json:"exit_code"`
+	// execution event fields (audit.ExecutionEvent)
+	Kind        string `json:"kind"`
+	Command     string `json:"command"`
+	Capability  string `json:"capability"`
+	Fingerprint string `json:"fingerprint"`
+	Verdict     string `json:"verdict"`
+	GrantState  string `json:"grant_state"`
+	// fields shared by both kinds
+	Timestamp  string `json:"ts"`
+	PrevSHA256 string `json:"prev_sha256"`
+}
+
+// event converts the union into the concrete event struct its kind was
+// written as: execution events carry the kind field, every other line is a
+// pre-tool event — the same dispatch the probe decode served.
+func (u auditEventUnion) event() any {
+	if u.Kind == "execution" {
+		return audit.ExecutionEvent{
+			Kind:        u.Kind,
+			Timestamp:   u.Timestamp,
+			Command:     u.Command,
+			Capability:  u.Capability,
+			Fingerprint: u.Fingerprint,
+			Verdict:     u.Verdict,
+			GrantState:  u.GrantState,
+			PrevSHA256:  u.PrevSHA256,
+		}
+	}
+	return audit.Event{
+		Timestamp:  u.Timestamp,
+		Stage:      u.Stage,
+		Decision:   u.Decision,
+		CmdSHA256:  u.CmdSHA256,
+		Rules:      u.Rules,
+		Reasons:    u.Reasons,
+		ErrorCode:  u.ErrorCode,
+		ExitCode:   u.ExitCode,
+		PrevSHA256: u.PrevSHA256,
+	}
+}
+
+// decodeAuditEvents decodes each line ONCE into the union of the two event
+// kinds and dispatches on the kind field (faust-scalability-pass T4): the
+// pre-refactor code decoded every line 2-3 times (a probe decode for the
+// kind field, then a full struct decode). A line the union decode rejects
+// falls back to the per-kind decode, which preserves the malformed-line
+// behavior exactly: a line can fail the union yet still decode into one
+// kind when it carries a wrongly-typed field of the OTHER kind (that kind's
+// struct ignores the foreign field). A line that cannot be decoded into
+// either struct rides as the raw line string, so the payload never loses
+// data — the chain result already reports it as broken.
 func decodeAuditEvents(lines []string) []any {
 	events := make([]any, 0, len(lines))
 	for _, line := range lines {
-		var probe struct {
-			Kind string `json:"kind"`
-		}
-		if err := json.Unmarshal([]byte(line), &probe); err != nil {
-			events = append(events, line)
+		var u auditEventUnion
+		if err := json.Unmarshal([]byte(line), &u); err == nil {
+			events = append(events, u.event())
 			continue
 		}
-		if probe.Kind == "execution" {
-			var ev audit.ExecutionEvent
-			if err := json.Unmarshal([]byte(line), &ev); err != nil {
-				events = append(events, line)
-				continue
-			}
-			events = append(events, ev)
-			continue
-		}
-		var ev audit.Event
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			events = append(events, line)
-			continue
-		}
-		events = append(events, ev)
+		events = append(events, decodeAuditEventPerKind(line))
 	}
 	return events
+}
+
+// decodeAuditEventPerKind is the pre-refactor per-line decode, kept as the
+// fallback for lines the union decode rejects: probe the kind field, then
+// decode into the named struct. A line that cannot be decoded into either
+// struct rides as the raw line string.
+func decodeAuditEventPerKind(line string) any {
+	var probe struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal([]byte(line), &probe); err != nil {
+		return line
+	}
+	if probe.Kind == "execution" {
+		var ev audit.ExecutionEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			return line
+		}
+		return ev
+	}
+	var ev audit.Event
+	if err := json.Unmarshal([]byte(line), &ev); err != nil {
+		return line
+	}
+	return ev
 }
 
 // renderAuditShowText serves the text face: one line per event — timestamp,

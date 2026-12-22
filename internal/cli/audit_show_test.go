@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -462,5 +463,140 @@ func TestAuditShowRotationVerifiesChainAcrossGenerations(t *testing.T) {
 	}
 	if chain["broken_at"] != nil {
 		t.Errorf("chain.broken_at = %v, want null", chain["broken_at"])
+	}
+}
+
+// ---- h. single-decode union characterization (faust-scalability-pass T4) -----
+
+// auditShowLegacyDecode is a verbatim copy of the pre-refactor probe +
+// full-decode decoder of decodeAuditEvents: the characterization oracle the
+// single-decode union is pinned against. It must keep the old code shape —
+// probe the kind field, then decode into the named struct, raw line on any
+// failure — so the pin stays honest.
+func auditShowLegacyDecode(lines []string) []any {
+	events := make([]any, 0, len(lines))
+	for _, line := range lines {
+		var probe struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal([]byte(line), &probe); err != nil {
+			events = append(events, line)
+			continue
+		}
+		if probe.Kind == "execution" {
+			var ev audit.ExecutionEvent
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				events = append(events, line)
+				continue
+			}
+			events = append(events, ev)
+			continue
+		}
+		var ev audit.Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			events = append(events, line)
+			continue
+		}
+		events = append(events, ev)
+	}
+	return events
+}
+
+// TestAuditShowDecodeUnionMatchesLegacyDecode pins the decoder against the
+// legacy probe+full-decode behavior over a fixture set covering both event
+// kinds, malformed lines, non-object JSON, and the cross-kind edge (a line
+// carrying a wrongly-typed field of the OTHER kind, which the union decode
+// rejects but the per-kind decode still serves).
+func TestAuditShowDecodeUnionMatchesLegacyDecode(t *testing.T) {
+	lines := []string{
+		`{"ts":"2026-12-22T00:00:00Z","stage":"pre-tool","decision":"allow","cmd_sha256":"` + audit.Fingerprint("go test ./...") + `","rules":[],"reasons":[],"error_code":"","exit_code":0,"prev_sha256":"ab"}`,
+		`{"kind":"execution","ts":"2026-12-22T00:00:01Z","command":"memory list","capability":"memory/file","fingerprint":"sha256:cd","verdict":"0","grant_state":"granted","prev_sha256":"ab"}`,
+		// malformed: truncated JSON — rides as the raw line string.
+		`{"ts":"2026-12-22T00:00:02Z","stage":"pre-tool","decision":`,
+		// valid JSON, not an object.
+		`[1,2]`,
+		`"str"`,
+		`123`,
+		`null`,
+		// execution kind with a wrongly-typed field of its own kind.
+		`{"kind":"execution","command":123}`,
+		// pre-tool kind carrying a wrongly-typed execution-only field: the
+		// union decode fails, the per-kind decode still serves the pre-tool
+		// event (audit.Event ignores the foreign field).
+		`{"kind":"pre","command":123}`,
+		// empty object: decodes into the zero pre-tool event.
+		`{}`,
+	}
+	got := decodeAuditEvents(lines)
+	want := auditShowLegacyDecode(lines)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("decodeAuditEvents diverges from the legacy decode:\n got: %#v\nwant: %#v", got, want)
+	}
+	// Spot-check the concrete types the payload must carry.
+	if _, ok := got[0].(audit.Event); !ok {
+		t.Errorf("event 1 must decode into audit.Event, got %T", got[0])
+	}
+	if ev, ok := got[1].(audit.ExecutionEvent); !ok {
+		t.Errorf("event 2 must decode into audit.ExecutionEvent, got %T", got[1])
+	} else if ev.Verdict != "0" || ev.GrantState != "granted" {
+		t.Errorf("execution event fields wrong: %+v", ev)
+	}
+	if got[2] != lines[2] {
+		t.Errorf("the malformed line must ride as the raw string: %v", got[2])
+	}
+}
+
+// TestAuditShowMalformedLineRidesRawBothModes pins the end-to-end face of a
+// log holding both event kinds plus one malformed line: the two decoded
+// events keep their exact text/JSON faces, the malformed line rides as the
+// raw string, and the chain reports the break at the malformed line.
+func TestAuditShowMalformedLineRidesRawBothModes(t *testing.T) {
+	stateDir := auditRepo(t)
+	a := audit.New(stateDir)
+	if err := a.Append(auditShowEvent("allow", 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AppendExecution(auditShowExecutionEvent()); err != nil {
+		t.Fatal(err)
+	}
+	// Append a malformed line directly: truncated JSON.
+	malformed := `{"ts":"2026-12-22T00:00:02Z","stage":"pre-tool","decision":`
+	raw := readAuditRaw(t, stateDir)
+	log := strings.TrimSuffix(raw, "\n") + "\n" + malformed + "\n"
+	if err := os.WriteFile(filepath.Join(stateDir, "audit.jsonl"), []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Text mode: the two decoded event lines, then the malformed line rides
+	// raw, then the chain summary (the malformed line breaks the chain at
+	// event 3, with the 2 events before it verified).
+	fp := audit.Fingerprint("go test ./...")
+	code, stdout, _ := runCLIWithStderr(t, "audit", "show")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (the broken state is reported in the data)\nstdout:\n%s", code, stdout)
+	}
+	wantText := "2026-12-22T00:00:00Z pre-tool allow cmd=" + fp[:16] + "\n" +
+		"2026-12-22T00:00:01Z execution memory list memory/file verdict=0\n" +
+		malformed + "\n" +
+		"chain: BROKEN at event 3 (2 events verified)\n"
+	if stdout != wantText {
+		t.Errorf("text mode diverges:\n got: %q\nwant: %q", stdout, wantText)
+	}
+	// JSON mode: the events array carries the two decoded structs plus the
+	// raw malformed line, and the chain result reports the break.
+	code, stdout, _ = runCLIWithStderr(t, "audit", "show", "--json")
+	if code != 0 {
+		t.Fatalf("json exit = %d, want 0\nstdout:\n%s", code, stdout)
+	}
+	data := auditShowEnvelope(t, "malformed", stdout)
+	events, _ := data["events"].([]any)
+	if len(events) != 3 {
+		t.Fatalf("data.events holds %d events, want 3 (the malformed line rides)", len(events))
+	}
+	if events[2] != malformed {
+		t.Errorf("event 3 must ride as the raw malformed line: %v", events[2])
+	}
+	chain := auditShowChain(t, data)
+	if chain["valid"] != false || chain["verified"] != float64(2) || chain["broken_at"] != float64(3) {
+		t.Errorf("chain = %v, want broken at 3 with 2 verified", chain)
 	}
 }
