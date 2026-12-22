@@ -251,10 +251,10 @@ go test ./internal/guard -run 'TestRedTeam' -count=1 -v
 ```
 
 El corpus comprometido es `testdata/guard-redteam.json`, documento
-`faust/guard-suite/v1`. A la fecha de este kit contiene **77 casos** (60 deny,
-17 allow); `SECURITY.md` y SPEC §8.6 citan ahora 77 (redacciones anteriores
+`faust/guard-suite/v1`. A la fecha de este kit contiene **87 casos** (67 deny,
+20 allow); `SECURITY.md` y SPEC §8.6 citan ahora 87 (redacciones anteriores
 citaban 65: el corpus ha crecido desde entonces y las cifras de los documentos
-se corrigieron a 77). El corpus se aplica contra un conjunto de
+se corrigieron a 87). El corpus se aplica contra un conjunto de
 fronteras fixture con `HOME` hermético dentro del test; por eso el comando de
 reproducción es el test, no `guard --suite` contra el árbol real (los casos
 necesitan el layout fixture: `secrets/key.pem` tras symlink, trust surfaces
