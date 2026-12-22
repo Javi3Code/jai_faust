@@ -127,8 +127,9 @@ execution     memory put | get | list   acp connect  (v1.5; stdio transport main
   before returning; descendants that escaped the process group with
   `setsid()` are not killed (the reap's limits live in
   [SECURITY.md](SECURITY.md#acp-stdio-connector-risk-model)). Both are
-  grant-gated, with two refusal classes inside the fixed exit-code contract
-  (SPEC §4.4): without a matching grant the command exits 5
+  grant-gated — except `memory` under the `none` backend, which consults no
+  grant and performs no I/O — with two refusal classes inside the fixed
+  exit-code contract (SPEC §4.4): without a matching grant the command exits 5
   (`capability_not_granted`) and nothing is read, written, sent or spawned;
   a stdio endpoint declaring a bare command name (no absolute path) is
   refused with exit 2 before any spawn. Every grant-gated execution
