@@ -46,6 +46,14 @@ package cli
 //     ACP v1 initialize announcing protocolVersion 1 — is sent.
 //   - the response is wrapped into a faust/v1 envelope on stdout (--json
 //     face); the text face prints a compact summary.
+//   - the stdio transport reports the descendant-containment outcome of its
+//     reap (faust-deferred-batch T4/S4): the --json data face carries it as
+//     a `containment` object (the acp.ContainmentOutcome wire names —
+//     supported, descendants, survivors, verified, note, omitempty members),
+//     and the execution audit event carries the same outcome as an additive
+//     tail field. The HTTP transport has no containment and carries neither;
+//     --dry-run carries neither. Non-unix reports supported=false with the
+//     documented limitation in note — never a silent omission.
 //   - unreachable endpoint / timeout / protocol error → exit 4 with the named
 //     error code (acp_unreachable, acp_timeout, acp_protocol_error,
 //     acp_rpc_error).
@@ -70,6 +78,7 @@ import (
 	"time"
 
 	"github.com/Javi3Code/jai_faust/internal/acp"
+	"github.com/Javi3Code/jai_faust/internal/audit"
 	"github.com/Javi3Code/jai_faust/internal/grant"
 	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/internal/suite"
@@ -88,14 +97,23 @@ const acpDefaultTimeout = 10 * time.Second
 // (dry-run: nothing was sent). Request is the exact JSON-RPC request that was
 // sent (or would be); Response is the exact JSON-RPC response received
 // (omitted under dry-run).
+//
+// Containment is the descendant-containment outcome of the stdio transport's
+// reap (faust-deferred-batch T4/S4): present on the stdio path on every
+// exchange outcome, with the acp.ContainmentOutcome wire names (supported,
+// descendants, survivors, verified, note — omitempty members). The HTTP path
+// and dry-run have no containment and omit the field entirely; non-unix
+// carries supported=false with the documented limitation in note — never a
+// silent omission.
 type acpConnectData struct {
-	Endpoint string          `json:"endpoint"`
-	Protocol string          `json:"protocol"`
-	Method   string          `json:"method"`
-	Request  json.RawMessage `json:"request"`
-	Response json.RawMessage `json:"response,omitempty"`
-	Action   string          `json:"action"`
-	DryRun   bool            `json:"dry_run,omitempty"`
+	Endpoint    string                  `json:"endpoint"`
+	Protocol    string                  `json:"protocol"`
+	Method      string                  `json:"method"`
+	Request     json.RawMessage         `json:"request"`
+	Response    json.RawMessage         `json:"response,omitempty"`
+	Action      string                  `json:"action"`
+	DryRun      bool                    `json:"dry_run,omitempty"`
+	Containment *acp.ContainmentOutcome `json:"containment,omitempty"`
 }
 
 // acpRequestFile is the --request document: the JSON-RPC params/method
@@ -235,12 +253,21 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 	// The single bounded exchange (S3): one request, one response, bounded by
 	// a context timeout. The stdio transport spawns the connector child for
 	// the exchange and reaps it before returning — nothing is resident after
-	// the invocation ends (invariant 11).
+	// the invocation ends (invariant 11). The stdio path reports the
+	// descendant-containment outcome of the reap (faust-deferred-batch T4/S4):
+	// containment is non-nil on every stdio outcome (success, timeout,
+	// protocol error or spawn death — the reap runs on every outcome) and rides
+	// both operator-visible faces additively: the JSON data face below and the
+	// execution audit event. The HTTP path has no containment and leaves it
+	// nil.
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var respRaw json.RawMessage
+	var containment *acp.ContainmentOutcome
 	if stdioEndpoint {
-		respRaw, err = acp.ExchangeStdio(ctx, m.ACP.Endpoint, req, m.ACP.EnvPolicy)
+		var outcome acp.ContainmentOutcome
+		respRaw, outcome, err = acp.ExchangeStdioWithContainment(ctx, m.ACP.Endpoint, req, m.ACP.EnvPolicy)
+		containment = &outcome
 	} else {
 		respRaw, err = acp.Exchange(ctx, m.ACP.Endpoint, req)
 	}
@@ -248,13 +275,13 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 		var acpErr *acp.Error
 		if errors.As(err, &acpErr) {
 			code = acpFailureExit(f, cmd, acpErr, stdout)
-			if err := appendExecutionAudit(f, stderr, cmd, c, code, gateStateGranted, auditPolicyOf(m)); err != nil {
+			if err := appendAcpExecutionAudit(f, stderr, cmd, c, code, gateStateGranted, auditPolicyOf(m), containment); err != nil {
 				return auditAbortExit
 			}
 			return code
 		}
 		code = acpFailureExit(f, cmd, &acp.Error{Code: acp.ErrUnreachable, Msg: err.Error()}, stdout)
-		if err := appendExecutionAudit(f, stderr, cmd, c, code, gateStateGranted, auditPolicyOf(m)); err != nil {
+		if err := appendAcpExecutionAudit(f, stderr, cmd, c, code, gateStateGranted, auditPolicyOf(m), containment); err != nil {
 			return auditAbortExit
 		}
 		return code
@@ -262,15 +289,63 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 	writeAcpConnect(f, cmd, acpConnectData{
 		Endpoint: m.ACP.Endpoint, Protocol: protocol, Method: req.Method,
 		Request: reqRaw, Response: respRaw, Action: "exchanged",
+		Containment: containment,
 	}, stdout)
 	// One execution audit event per invocation, appended AFTER the verdict is
 	// decided so the recorded verdict is the real one (U6, SPEC §8.7). The
 	// request/response bodies are never logged — fingerprint and ids only.
 	// Under fail_closed a failed audit write aborts with exit 4.
-	if err := appendExecutionAudit(f, stderr, cmd, c, 0, gateStateGranted, auditPolicyOf(m)); err != nil {
+	if err := appendAcpExecutionAudit(f, stderr, cmd, c, 0, gateStateGranted, auditPolicyOf(m), containment); err != nil {
 		return auditAbortExit
 	}
 	return 0
+}
+
+// appendAcpExecutionAudit appends the execution audit event for one acp
+// connect invocation (U6, SPEC §8.7). The stdio path carries the
+// descendant-containment outcome of the reap as the additive containment tail
+// (faust-deferred-batch T4/S4); every other path — the HTTP transport, the
+// dry-run, and the pre-exchange refusals — carries no containment (nil) and
+// rides the shared appendExecutionAudit unchanged, so its wire bytes are
+// byte-identical to before. The stdio variant builds the event here because
+// the shared helper (execution_audit.go, outside this unit's edit surface)
+// has no containment parameter; the event shape, verdict vocabulary and
+// fail-open/fail-closed handling are identical to it.
+func appendAcpExecutionAudit(f flags, stderr io.Writer, command string, cap suite.Capability, code int, state executionGrantState, policy string, containment *acp.ContainmentOutcome) error {
+	if containment == nil {
+		return appendExecutionAudit(f, stderr, command, cap, code, state, policy)
+	}
+	ev := audit.ExecutionEvent{
+		Kind:        "execution",
+		Timestamp:   time.Now().UTC().Format(time.RFC3339),
+		Command:     command,
+		Capability:  cap.ID,
+		Fingerprint: cap.Fingerprint,
+		Verdict:     executionVerdict(code, state),
+		Containment: &audit.Containment{
+			Supported:   containment.Supported,
+			Descendants: containment.Descendants,
+			Survivors:   containment.Survivors,
+			Verified:    containment.Verified,
+			Note:        containment.Note,
+		},
+	}
+	switch state {
+	case gateStateGranted:
+		ev.GrantState = "granted"
+	case gateStateExpired:
+		ev.GrantState = "expired"
+	case gateStateNone:
+		ev.GrantState = "none"
+	}
+	if err := audit.AppendExecution(auditStateDir(f), ev); err != nil {
+		if policy == manifest.AuditPolicyFailClosed {
+			fmt.Fprintf(stderr, "jai_faust: audit log write failed (%v): audit.policy is fail_closed — the operation aborts with exit 4 (external_failure)\n", err)
+			return err
+		}
+		fmt.Fprintf(stderr, "jai_faust: audit log write failed (%v): the verdict stands — the audit log is observability, never a gate\n", err)
+	}
+	return nil
 }
 
 // acpTimeout parses the --timeout <s> flag: a positive number of seconds, or

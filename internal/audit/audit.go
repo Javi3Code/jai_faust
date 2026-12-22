@@ -136,17 +136,55 @@ func Fingerprint(cmdline string) string {
 // PrevSHA256 is the additive hash-chain tail field (audit priority 3), the
 // same as on Event: the sha256 of the serialized form of the previous event
 // in the SAME stream (the two kinds share the file and the chain), or "" —
-// omitted on the wire — for the chain head. It is the LAST field on the
-// wire.
+// omitted on the wire — for the chain head. It is the last field on the wire
+// except the additive containment tail.
+//
+// Containment is the additive descendant-containment tail
+// (faust-deferred-batch T4/S4): the stdio `acp connect` execution event
+// carries the descendant-containment outcome of the reap as this object; every
+// other event — the HTTP transport, launch, memory, the exit-5 refusals —
+// omits it (omitempty), so the wire bytes of every pre-existing event shape
+// are unchanged. It is the LAST field on the wire, after PrevSHA256; chain
+// verification is order-independent (it reads prev_sha256 per line), so a tail
+// field is safe.
 type ExecutionEvent struct {
-	Kind        string `json:"kind"`
-	Timestamp   string `json:"ts"`
-	Command     string `json:"command"`
-	Capability  string `json:"capability"`
-	Fingerprint string `json:"fingerprint,omitempty"`
-	Verdict     string `json:"verdict"`
-	GrantState  string `json:"grant_state,omitempty"`
-	PrevSHA256  string `json:"prev_sha256,omitempty"`
+	Kind        string       `json:"kind"`
+	Timestamp   string       `json:"ts"`
+	Command     string       `json:"command"`
+	Capability  string       `json:"capability"`
+	Fingerprint string       `json:"fingerprint,omitempty"`
+	Verdict     string       `json:"verdict"`
+	GrantState  string       `json:"grant_state,omitempty"`
+	PrevSHA256  string       `json:"prev_sha256,omitempty"`
+	Containment *Containment `json:"containment,omitempty"`
+}
+
+// Containment is the descendant-containment outcome recorded on a stdio acp
+// connect execution event (faust-deferred-batch T4/S4). The field names and
+// JSON wire names match acp.ContainmentOutcome exactly (supported,
+// descendants, survivors, verified, note), so the audit tail and the acp
+// connect data face can never drift; internal/cli converts one to the other
+// at the single wiring site. The type lives here — not an import of
+// internal/acp — so the audit log package stays a leaf with no transport
+// dependency.
+type Containment struct {
+	// Supported is false on non-unix platforms: no descendant containment
+	// runs there — the documented limitation, never a silent no-op claim.
+	Supported bool `json:"supported"`
+	// Descendants are the pids the snapshot BFS found as descendants of the
+	// connector child (sorted).
+	Descendants []int `json:"descendants,omitempty"`
+	// Survivors are the descendant pids still present in the verification
+	// re-snapshot after the terminate sequence (empty when containment was
+	// clean).
+	Survivors []int `json:"survivors,omitempty"`
+	// Verified is true when the verification re-snapshot confirmed that no
+	// descendant of the original child survives (trivially true when the
+	// descendant set was empty).
+	Verified bool `json:"verified"`
+	// Note carries a non-fatal caveat: a snapshot failure, or the non-unix
+	// limitation. Never a verdict on the exchange itself.
+	Note string `json:"note,omitempty"`
 }
 
 // Appender appends events to the audit log in a machine state dir. The zero
