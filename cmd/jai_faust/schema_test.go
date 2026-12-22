@@ -1005,3 +1005,67 @@ func TestSchemaServesV5ViolationCodes(t *testing.T) {
 		}
 	}
 }
+
+// TestServedCommandTreeCarriesAgentRow: SPEC §4.3 states the served tree is
+// exactly that table, and the table has a row for `agent [path]` (harness-
+// major T4, §10.10). A served tree without the row is a lying contract: the
+// command is dispatched (contractCommands carries it) but the contract the
+// binary serves does not know it exists.
+func TestServedCommandTreeCarriesAgentRow(t *testing.T) {
+	_, env := schemaEnvelope(t)
+	data, _ := env["data"].(map[string]any)
+	commands, _ := data["commands"].([]any)
+	if len(commands) == 0 {
+		t.Fatalf("data.commands wrong: %v", data["commands"])
+	}
+
+	var agentRow map[string]any
+	order := []string{}
+	for _, c := range commands {
+		cm, _ := c.(map[string]any)
+		name, _ := cm["name"].(string)
+		order = append(order, name)
+		if name == "agent" {
+			agentRow = cm
+		}
+	}
+	if agentRow == nil {
+		t.Fatalf("the served command tree has no agent row (SPEC §4.3 has one): %v", order)
+	}
+	if agentRow["class"] != "read" {
+		t.Fatalf("agent class = %v, want read (a pure read, invariant 9)", agentRow["class"])
+	}
+	flags, _ := agentRow["flags"].([]any)
+	joined := ""
+	for _, f := range flags {
+		s, _ := f.(string)
+		joined += s + " "
+	}
+	if !strings.Contains(joined, "--json") {
+		t.Fatalf("agent flags = %q, want --json (every read command serves --json)", joined)
+	}
+	desc, _ := agentRow["description"].(string)
+	if desc == "" {
+		t.Fatal("agent description is empty")
+	}
+	// The row must state the real behavior: read-only guidance derived from
+	// the manifest, non-resident, and the exit codes the command actually
+	// returns (0 ok, 1 usage, 2 config_invalid, 3 not_found).
+	for _, want := range []string{"read-only", "non-resident", "0", "1", "2", "3"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("agent description must state %q (the real behavior of the command); got: %q", want, desc)
+		}
+	}
+	// Contract order: the SPEC §4.3 table places `agent` right after
+	// `hooks emit` and before `baseline`.
+	wantOrder := []string{
+		"validate", "schema", "detect", "ls", "show", "init", "add", "edit", "rm",
+		"scan", "up", "down", "status", "plan", "session", "hooks emit", "agent", "baseline", "delta", "check",
+		"guard", "diff check", "receipt verify",
+		"suite plan", "suite apply", "suite check", "suite lock",
+		"grant", "launch", "job", "mcp",
+	}
+	if strings.Join(order, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("command tree wrong:\n got: %v\nwant: %v", order, wantOrder)
+	}
+}

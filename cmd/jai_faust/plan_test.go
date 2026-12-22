@@ -566,11 +566,11 @@ func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 		t.Fatalf("data.commands wrong: %v", data["commands"])
 	}
 
-	// The tree is exactly the SPEC §4.3 set plus `plan`, `session` and
-	// `hooks emit`, in contract order.
+	// The tree is exactly the SPEC §4.3 set plus `plan`, `session`,
+	// `hooks emit` and `agent`, in contract order.
 	wantOrder := []string{
 		"validate", "schema", "detect", "ls", "show", "init", "add", "edit", "rm",
-		"scan", "up", "down", "status", "plan", "session", "hooks emit", "baseline", "delta", "check",
+		"scan", "up", "down", "status", "plan", "session", "hooks emit", "agent", "baseline", "delta", "check",
 		"guard", "diff check", "receipt verify",
 		"suite plan", "suite apply", "suite check", "suite lock",
 		"grant", "launch", "job", "mcp",
