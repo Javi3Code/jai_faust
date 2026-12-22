@@ -426,7 +426,10 @@ a harness does read: `AGENTS.md`. `show --agents-md` emits a compact markdown
 block carrying behaviour and no prose: the canonical build and test commands,
 the denied paths, the declared services with where they serve, and — when the
 manifest declares at least one check — `baseline`, `delta` and `check` in one
-factual line each. It never names a grant command: `AGENTS.md` is committed
+factual line each. The declared `tooling.agents`, `prompts[]`, `jobs[]` and
+`procedures[]` render as declarative-knowledge sections (one line per entry)
+when the manifest declares them; a manifest without them keeps the block it
+had before. It never names a grant command: `AGENTS.md` is committed
 repository content and a committed file must not carry a capability-elevating
 command. `--mode pointer|compiled` governs the block alone: `compiled` (the
 default) is the full delivery block; `pointer` names the contract and the
@@ -966,12 +969,16 @@ write. Tracking and idempotency follow `launch` (§10.3).
 handover in one object: the boundaries as the guard verdicts and `diff check`
 judge them (with their declared `why` text), the manifest `tools` allowlist
 and denied list, the `tooling.agents` declarations with their `agents/<name>`
-grant status, the declared `prompts[]` verbatim, the same resolved
-capabilities array `data.capabilities` serves, and the same computed
-`contract_generation`. Every list is an empty array when the manifest declares
-none, never omitted and never null. Nothing in it executes (invariant 9). It
-rides before `contract_generation`, so every pre-existing key keeps its
-position, name, type and meaning (additive-only JSON).
+grant status, the declared `prompts[]` verbatim, the declared `procedures[]`
+in the exact `show` declaration shape (the additive harness-major T1 section
+— its key is omitted when the manifest declares none, so a manifest without
+procedures renders byte-identically; the documented exception to the
+empty-array rule), the same resolved capabilities array `data.capabilities`
+serves, and the same computed `contract_generation`. Every other list is an
+empty array when the manifest declares none, never omitted and never null.
+Nothing in it executes (invariant 9). It rides before `contract_generation`,
+so every pre-existing key keeps its position, name, type and meaning
+(additive-only JSON).
 
 ### 10.6 The `jai_faust session` command
 
@@ -1052,7 +1059,15 @@ task surfaces never inject. The document is data: it is rendered, never
 executed (invariant 9). `procedure_id_dup`, `invalid_procedure_when`,
 `invalid_match` and `invalid_trigger_pattern` are decode errors (exit 2). A
 manifest without `procedures` — or without `match` — renders byte-identically
-to what it rendered before: the new keys are absent, not empty.
+to what it rendered before: the new keys are absent, not empty. The declared
+section also rides additively on three more faces, all declaration-only (no
+document content, no grant status — procedures are never capabilities):
+`plan --json`'s session object carries the declared entries in the exact
+`show` declaration shape (its key is omitted when none are declared), the
+`--agents-md` compiled block carries a `Procedures:` section — one line per
+entry, after `Prompts:` — and the `--toolkit` block carries one `procedure`
+record per entry after the `report` records; a manifest without procedures
+renders byte-identically on all three.
 
 ### 10.9 Declarative hooks surface (harness-major T2)
 

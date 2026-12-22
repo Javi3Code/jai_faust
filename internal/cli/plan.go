@@ -217,10 +217,14 @@ type planData struct {
 	// verdicts and `diff check` judge them (with their declared why text),
 	// the manifest tools allowlist and denied list, the tooling.agents
 	// declarations with their agents/<name> grant status, the declared
-	// prompts[] verbatim, the same resolved capabilities array
+	// prompts[] verbatim, the declared procedures[] in the exact show
+	// declaration shape, the same resolved capabilities array
 	// data.capabilities serves and the same computed contract_generation.
 	// Every list is an empty array when the manifest declares none, never
-	// omitted; nothing in it executes (invariant 9). It rides before
+	// omitted — the additive procedures[] section (harness-major T1) is the
+	// documented exception: its key is omitted when the manifest declares no
+	// procedures, so an undeclared manifest's envelope is byte-identical;
+	// nothing in it executes (invariant 9). It rides before
 	// contract_generation, so every pre-existing key — including
 	// contract_generation's documented last position — keeps its position,
 	// name, type and meaning (additive-only JSON).
@@ -247,18 +251,29 @@ type planContextRouteTrigger struct {
 // agent consumes — the boundaries as the guard verdicts and `diff check`
 // judge them, the manifest tools allowlist and denied list, the
 // tooling.agents declarations with their agents/<name> grant status, the
-// declared prompts[] verbatim, the same resolved capabilities array
-// data.capabilities serves and the same computed contract_generation.
-// Field order is the declaration order below (deterministic); every list
-// is an empty array when the manifest declares none, never omitted and
-// never null. Nothing in it executes (invariant 9).
+// declared prompts[] verbatim, the declared procedures[] in the exact show
+// declaration shape, the same resolved capabilities array data.capabilities
+// serves and the same computed contract_generation. Field order is the
+// declaration order below (deterministic); every list is an empty array
+// when the manifest declares none, never omitted and never null — the
+// additive procedures[] section (harness-major T1) is the documented
+// exception: its key is omitted when the manifest declares no procedures,
+// so an undeclared manifest's envelope is byte-identical. Nothing in it
+// executes (invariant 9).
 type planSession struct {
-	Rules              planSessionRules      `json:"rules"`
-	Tools              planSessionTools      `json:"tools"`
-	Subagents          []planSessionSubagent `json:"subagents"`
-	Prompts            []planSessionPrompt   `json:"prompts"`
-	Capabilities       []planCapability      `json:"capabilities"`
-	ContractGeneration string                `json:"contract_generation"`
+	Rules     planSessionRules      `json:"rules"`
+	Tools     planSessionTools      `json:"tools"`
+	Subagents []planSessionSubagent `json:"subagents"`
+	Prompts   []planSessionPrompt   `json:"prompts"`
+	// Procedures is the additive harness-major T1 section: the declared
+	// procedures[] in the exact JSON shape show --json serves under
+	// data.procedures ({id, triggers, match, when, path}, match only when
+	// declared), in declaration order. Unlike the other lists the key is
+	// omitted when the manifest declares none (the T1 absence floor), so a
+	// manifest without procedures renders byte-identically.
+	Procedures         []showProcedure  `json:"procedures,omitempty"`
+	Capabilities       []planCapability `json:"capabilities"`
+	ContractGeneration string           `json:"contract_generation"`
 }
 
 // planSessionRules carries the boundaries as the guard verdicts and
@@ -504,12 +519,15 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 	// `diff check` judge them (with their declared why text), the manifest
 	// tools allowlist and denied list, the tooling.agents declarations with
 	// their agents/<name> grant status (the same statusByID mapping the
-	// capabilities array serves), the declared prompts[] verbatim, the same
+	// capabilities array serves), the declared prompts[] verbatim, the
+	// declared procedures[] in the exact show declaration shape (harness-
+	// major T1: the key is omitted when the manifest declares none, so an
+	// undeclared manifest's envelope is byte-identical), the same
 	// resolved capabilities array data.capabilities serves and the same
 	// computed contract_generation. Every list is an empty array when the
-	// manifest declares none, never omitted; nothing here executes
-	// (invariant 9) and the object is a pure function of the manifest and
-	// the grants state (deterministic, invariant 5).
+	// manifest declares none, never omitted (procedures excepted, above);
+	// nothing here executes (invariant 9) and the object is a pure function
+	// of the manifest and the grants state (deterministic, invariant 5).
 	session := planSession{
 		Rules: planSessionRules{
 			DenyPaths:      []planSessionRuleEntry{},
@@ -566,6 +584,16 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 		triggers := append([]string{}, p.Triggers...)
 		session.Prompts = append(session.Prompts, planSessionPrompt{
 			ID: p.ID, Triggers: triggers, When: p.When, Text: p.Text,
+		})
+	}
+	// harness-major T1: the declared procedures[] ride additively in the
+	// exact JSON shape show --json serves under data.procedures, in
+	// declaration order. The slice stays nil when the manifest declares
+	// none, so the key is omitted and an undeclared manifest's envelope is
+	// byte-identical (the T1 absence floor).
+	for _, p := range m.Procedures {
+		session.Procedures = append(session.Procedures, showProcedure{
+			ID: p.ID, Triggers: nonNil(p.Triggers), Match: p.Match, When: p.When, Path: p.Path,
 		})
 	}
 	data.Session = session

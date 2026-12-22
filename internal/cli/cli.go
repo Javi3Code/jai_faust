@@ -269,7 +269,7 @@ Show flags:
                      one line tokens_estimate: N (mode: compiled|pointer) — stdout stays byte-identical;
                      text-only: --cost with --json, or without --agents-md, is exit 1 (usage)
   --toolkit          show: render the deterministic toolkit pseudo-language block — one record per line
-                     (toolkit: v1 header, then tool/denied/mcp/skill/subagent/perm/model/report) derived
+                     (toolkit: v1 header, then tool/denied/mcp/skill/subagent/perm/model/report/procedure) derived
                      only from jai_faust.yml and computed grant state (granted|not_granted|expired); values
                      verbatim with newlines flattened, missing values as -, empty sections omitted;
                      text-only: --toolkit with --json, --agents-md or --task is exit 1 (usage);

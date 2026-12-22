@@ -1828,10 +1828,10 @@ func renderListLine(b *strings.Builder, label string, items []string) {
 
 // renderToolkitBlock writes the block: the header line always, then one
 // record per line in the fixed field order of S1.2 — tool, denied, mcp,
-// skill, subagent, perm, model, report — each section omitted when empty.
-// Values are verbatim with newlines flattened by agentsLineSafe (the
-// existing line-safety helper); a missing or unknown value renders as "-".
-// Declaration order is preserved for every list, so the block is a pure
+// skill, subagent, perm, model, report, procedure — each section omitted
+// when empty. Values are verbatim with newlines flattened by agentsLineSafe
+// (the existing line-safety helper); a missing or unknown value renders as
+// "-". Declaration order is preserved for every list, so the block is a pure
 // function of the manifest and the grants state (invariant 5).
 func renderToolkitBlock(m *manifest.Manifest, repoRoot string, w io.Writer) {
 	fmt.Fprintln(w, "toolkit: v1")
@@ -1867,6 +1867,21 @@ func renderToolkitBlock(m *manifest.Manifest, repoRoot string, w io.Writer) {
 	if h := m.Handoff; h != nil {
 		for _, item := range h.MustReport {
 			fmt.Fprintf(w, "report %s\n", agentsLineSafe(item))
+		}
+	}
+	// harness-major T1: the declared procedures[] render additively as one
+	// record per entry after the report records — the id, the declared when,
+	// the triggers, the declared match mode ("-" when absent, the toolkit
+	// convention for a missing value) and the document path. Procedures are
+	// declarative knowledge, never capabilities: no grant status rides. The
+	// section renders only when declared: a manifest without procedures
+	// keeps the block it had before (byte-identical).
+	if len(m.Procedures) > 0 {
+		for _, p := range m.Procedures {
+			fmt.Fprintf(w, "procedure %s when=%s triggers=%s match=%s path=%s\n",
+				agentsLineSafe(p.ID), toolkitField(p.When),
+				toolkitField(strings.Join(p.Triggers, ",")),
+				toolkitField(p.Match), toolkitField(p.Path))
 		}
 	}
 }
@@ -2064,6 +2079,18 @@ func renderAgentsMD(m *manifest.Manifest, w io.Writer) {
 		fmt.Fprintln(w, "Jobs:")
 		for _, j := range m.Jobs {
 			fmt.Fprintln(w, jobLine(j))
+		}
+	}
+	// harness-major T1: the declared procedures[] render as declarative
+	// knowledge — one procedureLine per entry, in declaration order — after
+	// jobs, the manifest's own encode order. The section renders only when
+	// declared: a manifest without procedures keeps the block it had before
+	// (byte-identical).
+	if len(m.Procedures) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Procedures:")
+		for _, p := range m.Procedures {
+			fmt.Fprintln(w, procedureLine(p))
 		}
 	}
 	if m.Boundaries != nil && len(m.Boundaries.DenyPaths) > 0 {

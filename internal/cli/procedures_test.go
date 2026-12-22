@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -588,6 +589,216 @@ procedures:
 				t.Fatalf("session exit = %d, want 2\n%s", code, sout)
 			}
 		})
+	}
+}
+
+// --- (h) the new faces: plan --json session, --agents-md, --toolkit -------
+//
+// The declared procedures ride additively on three more faces (the additive
+// follow-up to harness-major T1): plan --json's session object (the exact
+// show declaration shape), the --agents-md compiled block (a Procedures:
+// section, one procedureLine per entry, after Prompts) and the --toolkit
+// block (one procedure record per entry, after report). A manifest without
+// procedures renders byte-identically on all three faces: the session key is
+// absent, the blocks carry no extra line.
+
+// TestProceduresPlanSessionCarriesDeclared: plan --json's session object
+// carries the declared procedures[] in the exact JSON shape show --json
+// serves under data.procedures — {id, triggers, match, when, path}, match
+// only when declared — in declaration order.
+func TestProceduresPlanSessionCarriesDeclared(t *testing.T) {
+	hermeticCLI(t)
+	repo := procFixtureRepo(t, procManifest)
+
+	code, out := runCLI(t, "plan", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, out)
+	}
+	var env struct {
+		Data struct {
+			Session struct {
+				Procedures []struct {
+					ID       string   `json:"id"`
+					Triggers []string `json:"triggers"`
+					Match    string   `json:"match"`
+					When     string   `json:"when"`
+					Path     string   `json:"path"`
+				} `json:"procedures"`
+			} `json:"session"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	procs := env.Data.Session.Procedures
+	if len(procs) != 1 {
+		t.Fatalf("plan session must carry the declared procedure: %s", out)
+	}
+	pr := procs[0]
+	if pr.ID != "release-runbook" || pr.Match != "regex" || pr.When != "task_match" || pr.Path != "docs/release.md" ||
+		len(pr.Triggers) != 1 || pr.Triggers[0] != `release-\d+` {
+		t.Fatalf("plan session procedures face wrong: %+v\n%s", pr, out)
+	}
+	// The exact declaration shape and key order show --json serves: the same
+	// struct, the same bytes.
+	want := `"procedures":[{"id":"release-runbook","triggers":["release-\\d+"],"match":"regex","when":"task_match","path":"docs/release.md"}]`
+	if !strings.Contains(out, want) {
+		t.Fatalf("plan session procedures must carry the exact show declaration shape:\nwant: %s\nout:  %s", want, out)
+	}
+
+	// Determinism: the second run is byte-identical.
+	code, again := runCLI(t, "plan", "--json", repo)
+	if code != 0 || again != out {
+		t.Fatalf("plan --json is not byte-identical on repeat:\n%s\nvs\n%s", out, again)
+	}
+}
+
+// TestProceduresAgentsMDCarriesDeclared: the --agents-md compiled block
+// carries a Procedures: section — one procedureLine per declared entry, in
+// declaration order — after Prompts (the manifest's own encode order) and
+// before the degraded-mode fallback line.
+func TestProceduresAgentsMDCarriesDeclared(t *testing.T) {
+	hermeticCLI(t)
+	repo := procFixtureRepo(t, procManifest)
+
+	code, out := runCLI(t, "show", "--agents-md", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, out)
+	}
+	wantLine := "- release-runbook (when: task_match) triggers: release-\\d+ (match: regex) path: docs/release.md\n"
+	if !strings.Contains(out, "Procedures:\n"+wantLine) {
+		t.Fatalf("the compiled block must carry the Procedures: section with the declaration line:\n%s", out)
+	}
+	promIdx := strings.Index(out, "Prompts:\n")
+	procIdx := strings.Index(out, "Procedures:\n")
+	fallbackIdx := strings.Index(out, agentsDegradedModeLine)
+	if promIdx < 0 || procIdx <= promIdx || fallbackIdx <= procIdx {
+		t.Fatalf("Procedures: must ride after Prompts: and before the fallback line:\n%s", out)
+	}
+}
+
+// TestProceduresToolkitCarriesDeclared: the --toolkit block carries one
+// procedure record per declared entry after the report records: the id, the
+// declared when, the triggers, the declared match mode and the document
+// path, every value line-safe and missing values as "-" (the toolkit
+// convention). Two runs are byte-identical.
+func TestProceduresToolkitCarriesDeclared(t *testing.T) {
+	hermeticCLI(t)
+	repo := procFixtureRepo(t, procManifest)
+
+	code, out := runCLI(t, "show", "--toolkit", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, out)
+	}
+	want := "toolkit: v1\n" +
+		"procedure release-runbook when=task_match triggers=release-\\d+ match=regex path=docs/release.md\n"
+	if out != want {
+		t.Fatalf("show --toolkit stdout =\n%q\nwant =\n%q", out, want)
+	}
+	code, again := runCLI(t, "show", "--toolkit", repo)
+	if code != 0 || again != out {
+		t.Fatalf("show --toolkit is not byte-identical on repeat:\n%q\nvs\n%q", out, again)
+	}
+}
+
+// TestProceduresToolkitMatchAbsentRidesAsDash: the toolkit convention — a
+// missing value renders as "-": an entry without a declared match carries
+// match=-, the same bytes the grammar serves for every other absent value.
+func TestProceduresToolkitMatchAbsentRidesAsDash(t *testing.T) {
+	hermeticCLI(t)
+	repo := procFixtureRepo(t, procManifestMatchAbsent)
+
+	code, out := runCLI(t, "show", "--toolkit", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, out)
+	}
+	want := "toolkit: v1\n" +
+		"procedure release-runbook when=task_match triggers=release match=- path=docs/release.md\n"
+	if out != want {
+		t.Fatalf("show --toolkit stdout =\n%q\nwant =\n%q", out, want)
+	}
+}
+
+// TestProceduresAbsentFloorNewFaces: the preservation floor on the three new
+// faces — a manifest without procedures renders byte-identically: plan
+// --json's session object keeps its exact pre-change key set (no procedures
+// key), the --agents-md block is byte-identical to the pre-change block
+// (golden pin, no Procedures: section, no procedure line), and the --toolkit
+// block is exactly the header it rendered before.
+func TestProceduresAbsentFloorNewFaces(t *testing.T) {
+	hermeticCLI(t)
+	repo := procFixtureRepo(t, plainProcManifest)
+
+	// plan --json: the session object carries no procedures key — the exact
+	// pre-change key set.
+	code, out := runCLI(t, "plan", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, out)
+	}
+	var env struct {
+		Data struct {
+			Session map[string]json.RawMessage `json:"session"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := env.Data.Session["procedures"]; present {
+		t.Fatalf("an undeclared procedures section must not ride in plan session: %s", out)
+	}
+	wantKeys := []string{"capabilities", "contract_generation", "prompts", "rules", "subagents", "tools"}
+	gotKeys := make([]string, 0, len(env.Data.Session))
+	for k := range env.Data.Session {
+		gotKeys = append(gotKeys, k)
+	}
+	sort.Strings(gotKeys)
+	if strings.Join(gotKeys, ",") != strings.Join(wantKeys, ",") {
+		t.Fatalf("session keys = %v, want %v", gotKeys, wantKeys)
+	}
+
+	// show --agents-md: the block between the markers is byte-identical to
+	// the pre-change block, and no procedure line rides anywhere in the
+	// output (the note tail is machine state, never part of the block).
+	code, md := runCLI(t, "show", "--agents-md", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, md)
+	}
+	if strings.Contains(md, "Procedures:") || strings.Contains(md, "procedure ") {
+		t.Fatalf("an undeclared procedures section must not render in the block:\n%s", md)
+	}
+	begin := strings.Index(md, agentsBeginMarker)
+	end := strings.Index(md, agentsEndMarker)
+	if begin < 0 || end < begin {
+		t.Fatalf("block markers missing:\n%s", md)
+	}
+	block := md[begin : end+len(agentsEndMarker)]
+	wantBlock := agentsBeginMarker + "\n" +
+		"## jai_faust\n" +
+		"\n" +
+		"Commands:\n" +
+		"- build: `go build ./...`\n" +
+		"\n" +
+		"Attribution:\n" +
+		"- baseline: `jai_faust baseline` records what each declared check returned at this tree.\n" +
+		"- delta: `jai_faust delta` names the declared checks that newly fail against that record.\n" +
+		"- check: `jai_faust check` measures the declared checks and attributes them against that record in one invocation.\n" +
+		"\n" +
+		"Prompts:\n" +
+		"- deploy-help (when: task_match) triggers: deploy: Check the deploy runbook.\n" +
+		"\n" +
+		agentsDegradedModeLine + "\n" +
+		agentsEndMarker
+	if block != wantBlock {
+		t.Fatalf("the block must be byte-identical to the pre-change block:\ngot:\n%s\nwant:\n%s", block, wantBlock)
+	}
+
+	// show --toolkit: exactly the header — byte-identical to before.
+	code, tk := runCLI(t, "show", "--toolkit", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, tk)
+	}
+	if tk != "toolkit: v1\n" {
+		t.Fatalf("show --toolkit stdout = %q, want exactly %q", tk, "toolkit: v1\n")
 	}
 }
 
