@@ -210,7 +210,11 @@ func memoryPut(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	// an absent, stale or expired grant exits 5 with no file created.
 	// --dry-run needs no grant (the launch/up precedent).
 	if !f.DryRun {
-		if code := checkMemoryGrant(f, cmd, plan.cap, stdout); code != 0 {
+		code, gs := checkMemoryGrant(f, cmd, plan.cap, stdout)
+		if code != 0 {
+			// The exit-5 refusal is a decision too: one execution audit event
+			// (U6, SPEC §8.7) with the real verdict.
+			appendExecutionAudit(f, stderr, cmd, plan.cap, code, gs)
 			return code
 		}
 	}
@@ -223,19 +227,25 @@ func memoryPut(f flags, prog string, stdout, stderr io.Writer, positional []stri
 		}, stdout)
 		return 0
 	}
+	var putCode int
 	changed, err := memory.Put(plan.root, rec)
 	if err != nil {
-		return runtimeExternal(f, cmd, fmt.Sprintf("cannot write memory record %q: %v", key, err), false, stdout)
+		putCode = runtimeExternal(f, cmd, fmt.Sprintf("cannot write memory record %q: %v", key, err), false, stdout)
+	} else {
+		action := "written"
+		if !changed {
+			action = "unchanged"
+		}
+		writeMemoryPut(f, cmd, memoryPutData{
+			Key: key, Backend: plan.mem.Backend,
+			Action: action, Changed: changed, Path: path,
+		}, stdout)
 	}
-	action := "written"
-	if !changed {
-		action = "unchanged"
-	}
-	writeMemoryPut(f, cmd, memoryPutData{
-		Key: key, Backend: plan.mem.Backend,
-		Action: action, Changed: changed, Path: path,
-	}, stdout)
-	return 0
+	// One execution audit event per invocation, appended AFTER the verdict is
+	// decided so the recorded verdict is the real one (U6, SPEC §8.7). The
+	// value itself is never logged — fingerprint and ids only.
+	appendExecutionAudit(f, stderr, cmd, plan.cap, putCode, gateStateGranted)
+	return putCode
 }
 
 func memoryGet(f flags, prog string, stdout, stderr io.Writer, positional []string) int {
@@ -251,15 +261,21 @@ func memoryGet(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	if plan.noop {
 		return memoryNoop(f, cmd, plan.mem, stdout)
 	}
-	if code := checkMemoryGrant(f, cmd, plan.cap, stdout); code != 0 {
+	code, gs := checkMemoryGrant(f, cmd, plan.cap, stdout)
+	if code != 0 {
+		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gs)
 		return code
 	}
 	rec, found, err := memory.Get(plan.root, key)
 	if err != nil {
-		return runtimeExternal(f, cmd, fmt.Sprintf("cannot read memory record %q: %v", key, err), false, stdout)
+		code = runtimeExternal(f, cmd, fmt.Sprintf("cannot read memory record %q: %v", key, err), false, stdout)
+		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gateStateGranted)
+		return code
 	}
 	if !found {
-		return notFoundErrorExit(f, cmd, fmt.Sprintf("memory key %q not found", key), stdout)
+		code = notFoundErrorExit(f, cmd, fmt.Sprintf("memory key %q not found", key), stdout)
+		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gateStateGranted)
+		return code
 	}
 	if f.JSON {
 		writeJSON(stdout, Envelope{
@@ -270,9 +286,10 @@ func memoryGet(f flags, prog string, stdout, stderr io.Writer, positional []stri
 			},
 			Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 		})
-		return 0
+	} else {
+		fmt.Fprintln(stdout, rec.Value)
 	}
-	fmt.Fprintln(stdout, rec.Value)
+	appendExecutionAudit(f, stderr, cmd, plan.cap, 0, gateStateGranted)
 	return 0
 }
 
@@ -288,12 +305,16 @@ func memoryList(f flags, prog string, stdout, stderr io.Writer, positional []str
 	if plan.noop {
 		return memoryNoop(f, cmd, plan.mem, stdout)
 	}
-	if code := checkMemoryGrant(f, cmd, plan.cap, stdout); code != 0 {
+	code, gs := checkMemoryGrant(f, cmd, plan.cap, stdout)
+	if code != 0 {
+		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gs)
 		return code
 	}
 	recs, err := memory.List(plan.root)
 	if err != nil {
-		return runtimeExternal(f, cmd, fmt.Sprintf("cannot read the memory store: %v", err), false, stdout)
+		code = runtimeExternal(f, cmd, fmt.Sprintf("cannot read the memory store: %v", err), false, stdout)
+		appendExecutionAudit(f, stderr, cmd, plan.cap, code, gateStateGranted)
+		return code
 	}
 	keys := make([]string, 0, len(recs))
 	for _, rec := range recs {
@@ -305,11 +326,12 @@ func memoryList(f flags, prog string, stdout, stderr io.Writer, positional []str
 			Data:     memoryListData{Backend: plan.mem.Backend, Keys: keys, Count: len(keys)},
 			Warnings: []string{}, Meta: Meta{ExitCode: 0}, Next: []NextEntry{},
 		})
-		return 0
+	} else {
+		for _, k := range keys {
+			fmt.Fprintln(stdout, k)
+		}
 	}
-	for _, k := range keys {
-		fmt.Fprintln(stdout, k)
-	}
+	appendExecutionAudit(f, stderr, cmd, plan.cap, 0, gateStateGranted)
 	return 0
 }
 
@@ -321,25 +343,28 @@ func memoryList(f flags, prog string, stdout, stderr io.Writer, positional []str
 // against the grant store exactly the way the agents/<name> grant is. Exit 0
 // when the grant is active; exit 5 (capability_not_granted, or grant_expired)
 // otherwise, with no file created. The refusal names the capability and asks
-// a human — never a runnable grant command in next (S28.1).
-func checkMemoryGrant(f flags, cmdName string, cap suite.Capability, stdout io.Writer) int {
+// a human — never a runnable grant command in next (S28.1). It also returns
+// the grant state the gate decided, so the caller can append the execution
+// audit event (U6) with the real verdict; gateStateUnknown covers the
+// grants-mode refusal, where no state was decided.
+func checkMemoryGrant(f flags, cmdName string, cap suite.Capability, stdout io.Writer) (int, executionGrantState) {
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
 		var modeErr *grant.ErrGrantsMode
 		if errors.As(err, &modeErr) {
-			return grantsModeError(f, cmdName, modeErr, nil, stdout)
+			return grantsModeError(f, cmdName, modeErr, nil, stdout), gateStateUnknown
 		}
 		// A missing grants file is OK: no grants → exit 5 below.
 	}
 	switch store.State(cap.Fingerprint) {
 	case grant.GrantActive:
-		return 0
+		return 0, gateStateGranted
 	case grant.GrantExpired:
 		return grantExpiredExit(f, cmdName, []expiredGrantItem{
 			{id: cap.ID, fingerprint: cap.Fingerprint, expiresAt: store.Expiry(cap.Fingerprint)},
-		}, stdout)
+		}, stdout), gateStateExpired
 	default: // GrantMissing
-		return memoryNotGrantedExit(f, cmdName, cap, stdout)
+		return memoryNotGrantedExit(f, cmdName, cap, stdout), gateStateNone
 	}
 }
 

@@ -1,6 +1,10 @@
 // Package audit implements the append-only JSONL audit log (U3 of
 // odd/tasks/faust-backlog-sweep.md, S2): one event per guard pre-tool
-// decision, written only inside the machine state dir.
+// decision, written only inside the machine state dir. U6 (human decision
+// 2026-12-22, "Extender el audit log") extends the SAME stream with
+// execution events: the automatic run-receipt of every grant-gated
+// execution command (launch, memory put|get|list, acp connect) is one
+// event in this log — not a new file, not a new faust-receipt.json.
 //
 // The contract (SPEC §8.7):
 //
@@ -81,6 +85,31 @@ func Fingerprint(cmdline string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ExecutionEvent is one audited execution-command decision (U6, SPEC §8.7):
+// the automatic run-receipt of a grant-gated execution invocation
+// (launch, memory put|get|list, acp connect), appended AFTER the verdict is
+// decided so the recorded verdict is the real one — including exit-5
+// refusals. The field order below is the wire order.
+//
+// Privacy (the U3 secrets policy, extended): NEVER store raw values, raw
+// request bodies or memory contents — the event carries the capability id
+// and the sha256 fingerprint of the canonical capability document (the same
+// suite.Fingerprint the gate uses), plus the jai_faust-generated verdict
+// fields. Verdict is "not_granted" or "grant_expired" on an exit-5 refusal,
+// otherwise the exit code the command served as a decimal string. GrantState
+// is "granted", "expired" or "none" when the grant gate ran, and omitted
+// (omitempty) when it did not (a grants-mode refusal, where no state was
+// decided).
+type ExecutionEvent struct {
+	Kind        string `json:"kind"`
+	Timestamp   string `json:"ts"`
+	Command     string `json:"command"`
+	Capability  string `json:"capability"`
+	Fingerprint string `json:"fingerprint"`
+	Verdict     string `json:"verdict"`
+	GrantState  string `json:"grant_state,omitempty"`
+}
+
 // Appender appends events to the audit log in a machine state dir. The zero
 // value is not usable; build one with New. MaxBytes and Keep default to the
 // documented constants and may be overridden in tests.
@@ -101,6 +130,22 @@ func New(dir string) *Appender {
 // panics): the caller treats it as observability failure — warn on stderr,
 // keep the verdict.
 func (a *Appender) Append(ev Event) error {
+	return a.appendLine(ev)
+}
+
+// AppendExecution writes one execution event (U6) as one JSON line to the
+// SAME file with the SAME rotation as the pre-tool events: the two kinds are
+// distinguished by the kind field (execution events carry it; pre-tool
+// events carry stage). Fail-open semantics are identical: the caller warns
+// on stderr and keeps the verdict.
+func (a *Appender) AppendExecution(ev ExecutionEvent) error {
+	return a.appendLine(ev)
+}
+
+// appendLine is the shared write path: mkdir, rotate-if-needed, marshal one
+// event as one JSON line, append. Both event kinds go through it, so the
+// rotation and the file layout are shared by construction.
+func (a *Appender) appendLine(ev any) error {
 	if err := os.MkdirAll(a.Dir, 0o755); err != nil {
 		return err
 	}
@@ -127,6 +172,12 @@ func (a *Appender) Append(ev Event) error {
 // Appender.
 func Append(dir string, ev Event) error {
 	return New(dir).Append(ev)
+}
+
+// AppendExecution writes one execution event to the audit log in dir with
+// the documented rotation numbers.
+func AppendExecution(dir string, ev ExecutionEvent) error {
+	return New(dir).AppendExecution(ev)
 }
 
 func (a *Appender) path(name string) string {

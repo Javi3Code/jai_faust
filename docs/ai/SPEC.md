@@ -903,7 +903,10 @@ pre-tool verdict paths: single-line `--stage pre-tool` and every line of
 `--stage pre-tool --batch`, one event per judged line — malformed lines
 included, because a fail-closed refusal is a decision too. The
 `--stdin`/`--paths` shorthands are out of scope; `diff check` violations are
-an open follow-up, not part of this surface.
+an open follow-up, not part of this surface. Since U6 the SAME file also
+carries **execution events** (below): the automatic run-receipt of every
+grant-gated execution command is one event in this stream — not a new file
+and not a new `faust-receipt.json`.
 
 **Event schema** (stable wire order, one JSON object per line):
 
@@ -939,6 +942,40 @@ write failure (an unwritable state dir, a full disk) emits one warning on
 stderr and changes nothing: the verdict, its exit code and stdout are
 untouched, and no new exit code is introduced (invariant 2). The log file is
 user-inspectable directly; there is no `audit show` command.
+
+**Execution events (U6, human decision 2026-12-22, "Extender el audit
+log").** The grant-gated execution commands — `launch`,
+`memory put|get|list`, `acp connect` — append one `execution` event per
+invocation to the SAME file, with the SAME rotation and the same fail-open
+rule. The event is appended AFTER the verdict is decided, so the recorded
+verdict is the real one — including exit-5 refusals (capability id +
+fingerprint + `verdict: "not_granted"`). The two kinds share the file and
+are distinguished by the `kind` field: execution events carry
+`kind: "execution"`; pre-tool events carry `stage: "pre-tool"` and no
+`kind`. Scope: one event per invocation that resolves a capability — granted
+runs, exit-5 refusals and exit-4 execution failures included. Invocations
+refused before capability resolution (usage, config, the `none` no-op
+backend) append nothing, and `--dry-run` performs no write of any kind —
+the audit event included. The pre-tool shorthand scope above is untouched:
+`--stdin`/`--paths`/`pre-commit`/`pre-push` still write no events.
+
+**Execution event schema** (stable wire order, one JSON object per line):
+
+| Field | Meaning |
+|---|---|
+| `kind` | always `execution` |
+| `ts` | UTC timestamp, RFC3339 |
+| `command` | the command that ran: `memory put`, `memory get`, `memory list`, `acp connect`, `launch` |
+| `capability` | the capability id: `memory/<backend>`, `acp/<endpoint-hash>` or `agents/<name>` |
+| `fingerprint` | the sha256 fingerprint of the canonical capability document — the same `suite.Fingerprint` the grant gate uses |
+| `verdict` | `not_granted` or `grant_expired` on an exit-5 refusal; otherwise the exit code the command served, as a decimal string |
+| `grant_state` | `granted`, `expired` or `none` when the grant gate ran; omitted when it did not (a grants-mode refusal, where no state was decided) |
+
+**Secrets policy (the U3 rule, extended).** Execution events NEVER store raw
+values, raw request bodies or memory contents — fingerprint and ids only.
+The memory value, the ACP request/response bodies and the agent's cmd/env
+never reach the log; the event records the capability identity and the
+verdict, nothing else.
 
 ---
 
@@ -1496,6 +1533,12 @@ requests, the machine grants (invariants 6-7).
   grants the capability the gate checks — the grant paths resolve the memory
   capability through the same one function the gate uses, so they can never
   disagree on the fingerprint.
+- **Audit (U6)**: every `memory put|get|list` invocation appends one
+  `execution` event to the existing audit stream (§8.7) AFTER the verdict is
+  decided — capability id, capability fingerprint, the real verdict and grant
+  state, exit-5 refusals included. The memory value is never logged
+  (fingerprint and ids only); an audit-write failure warns on stderr and
+  never changes the verdict or exit code; `--dry-run` writes no event.
 
 ### 10.16 The acp execution surface (E1)
 
@@ -1580,6 +1623,12 @@ under the machine-grant trust model — the repo requests, the machine grants
   can never disagree on the fingerprint.
 - **Granting**: `jai_faust grant --allow acp/<endpoint-hash>` (the owner's
   act) grants the capability the gate checks.
+- **Audit (U6)**: every `acp connect` invocation appends one `execution`
+  event to the existing audit stream (§8.7) AFTER the verdict is decided —
+  capability id, capability fingerprint, the real verdict and grant state,
+  exit-5 refusals included. The request/response bodies are never logged
+  (fingerprint and ids only); an audit-write failure warns on stderr and
+  never changes the verdict or exit code; `--dry-run` writes no event.
 
 ---
 

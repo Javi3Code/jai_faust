@@ -218,6 +218,138 @@ func TestAppendToUnwritableDirReturnsError(t *testing.T) {
 	}
 }
 
+// ---- U6 execution events: same file, same rotation, same fail-open --------
+
+func testExecutionEvent() ExecutionEvent {
+	return ExecutionEvent{
+		Kind:        "execution",
+		Timestamp:   "2026-12-22T00:00:00Z",
+		Command:     "memory put",
+		Capability:  "memory/file",
+		Fingerprint: "sha256:" + shaGoTest,
+		Verdict:     "0",
+		GrantState:  "granted",
+	}
+}
+
+func TestAppendExecutionWritesOneEventWithStableFieldOrder(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	if err := a.AppendExecution(testExecutionEvent()); err != nil {
+		t.Fatal(err)
+	}
+	// An event with no grant state (the gate did not run): grant_state is
+	// omitted, never null.
+	noState := testExecutionEvent()
+	noState.GrantState = ""
+	if err := a.AppendExecution(noState); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("audit file has %d lines, want 2 (one event per append):\n%s", len(lines), raw)
+	}
+
+	wantOrder := []string{"kind", "ts", "command", "capability", "fingerprint", "verdict", "grant_state"}
+	dec := json.NewDecoder(strings.NewReader(lines[0]))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("line 0 does not start an object: %v", err)
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, tok.(string))
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(keys, ",") != strings.Join(wantOrder, ",") {
+		t.Errorf("line 0 field order = %v, want %v", keys, wantOrder)
+	}
+
+	var first, second map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &second); err != nil {
+		t.Fatal(err)
+	}
+	if first["kind"] != "execution" || first["command"] != "memory put" || first["capability"] != "memory/file" {
+		t.Errorf("first event wrong: %v", first)
+	}
+	if first["verdict"] != "0" || first["grant_state"] != "granted" {
+		t.Errorf("first event verdict/grant_state wrong: %v", first)
+	}
+	if _, ok := second["grant_state"]; ok {
+		t.Errorf("grant_state must be omitted when the gate did not run, never null: %v", second)
+	}
+}
+
+func TestExecutionAndPreToolEventsShareOneFileAndRotation(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	a.MaxBytes = 500 // each event line is ~200 bytes
+	a.Keep = 2
+
+	// Pre-tool and execution events interleave in the SAME file and count
+	// together toward the rotation threshold.
+	for i := 0; i < 2; i++ {
+		if err := a.Append(testEvent("allow", 0)); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.AppendExecution(testExecutionEvent()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The 4th append sees the live file over the threshold and rotates first:
+	// the rotated generation holds the first 3 events, the live file the 4th.
+	if err := a.AppendExecution(testExecutionEvent()); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := os.ReadFile(filepath.Join(dir, "audit-1.jsonl"))
+	if err != nil {
+		t.Fatalf("audit-1.jsonl must exist after rotation: %v", err)
+	}
+	if n := len(strings.Split(strings.TrimSuffix(string(rotated), "\n"), "\n")); n != 3 {
+		t.Errorf("rotated generation holds %d events, want 3 (both kinds share the rotation)", n)
+	}
+	live, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(strings.Split(strings.TrimSuffix(string(live), "\n"), "\n")); n != 2 {
+		t.Errorf("live file holds %d events after rotation, want 2", n)
+	}
+	// Both kinds are present in the rotated generation, distinguished by the
+	// kind field (execution events carry it; pre-tool events carry stage).
+	if !strings.Contains(string(rotated), `"kind":"execution"`) {
+		t.Error("rotated generation must carry execution events: " + string(rotated))
+	}
+	if !strings.Contains(string(rotated), `"stage":"pre-tool"`) {
+		t.Error("rotated generation must carry pre-tool events: " + string(rotated))
+	}
+}
+
+func TestAppendExecutionToUnwritableDirReturnsError(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("not a dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := New(filepath.Join(blocker, "state"))
+	if err := a.AppendExecution(testExecutionEvent()); err == nil {
+		t.Error("AppendExecution into an unwritable dir must return an error (the caller warns and keeps the verdict)")
+	}
+}
+
 func TestDefaultNumbersAreDocumented(t *testing.T) {
 	// The documented rotation numbers (SPEC §8.7): 1 MiB per generation,
 	// 5 generations kept.

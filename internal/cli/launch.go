@@ -131,6 +131,12 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	// fingerprint both key on it.
 	cap, code := resolveAgentCapability(f, ctx, m, name, stdout)
 	if code != 0 {
+		// Fail-safe exit-5 refusal: audit it too (U6, SPEC §8.7) with the
+		// capability id — dry-run performs no write of any kind, so it stays
+		// silent.
+		if !f.DryRun {
+			appendExecutionAudit(f, stderr, "launch", suite.Capability{ID: "agents/" + name}, code, gateStateNone)
+		}
 		return code
 	}
 
@@ -138,7 +144,11 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	// or expired grant exits 5 with no spawn, no pidfile and no state-dir
 	// document. --dry-run needs no grant (the up precedent).
 	if !f.DryRun {
-		if code := checkAgentGrant(f, cap, stdout); code != 0 {
+		code, gs := checkAgentGrant(f, cap, stdout)
+		if code != 0 {
+			// The exit-5 refusal is a decision too: one execution audit event
+			// with the real verdict (U6, SPEC §8.7).
+			appendExecutionAudit(f, stderr, "launch", cap, code, gs)
 			return code
 		}
 	}
@@ -154,7 +164,11 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	// matching live process is a no-op; a dead pidfile is a stale handle.
 	pf, perr := service.AgentReadPidFile(opts.StateDir, key)
 	if perr != nil {
-		return runtimeExternal(f, "launch", fmt.Sprintf("agent %s: %v", name, perr), false, stdout)
+		code := runtimeExternal(f, "launch", fmt.Sprintf("agent %s: %v", name, perr), false, stdout)
+		if !f.DryRun {
+			appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted)
+		}
+		return code
 	}
 	matching := pf != nil && service.Alive(pf.PID) && pf.Fingerprint == cap.Fingerprint
 
@@ -178,6 +192,7 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 			PID: pf.PID, Fingerprint: cap.Fingerprint, Provisioning: provPath,
 			Changed: false, Document: &doc,
 		}, nil, stdout)
+		appendExecutionAudit(f, stderr, "launch", cap, 0, gateStateGranted)
 		return 0
 	}
 
@@ -202,11 +217,15 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 	// Write the provisioning document into the state dir (L2), then spawn.
 	docBytes, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return runtimeExternal(f, "launch", fmt.Sprintf("agent %s: cannot encode provisioning document: %v", name, err), false, stdout)
+		code := runtimeExternal(f, "launch", fmt.Sprintf("agent %s: cannot encode provisioning document: %v", name, err), false, stdout)
+		appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted)
+		return code
 	}
 	docBytes = append(docBytes, '\n')
 	if err := service.WriteAgentProvisioning(opts.StateDir, key, docBytes); err != nil {
-		return runtimeExternal(f, "launch", fmt.Sprintf("agent %s: cannot write provisioning document: %v", name, err), false, stdout)
+		code := runtimeExternal(f, "launch", fmt.Sprintf("agent %s: cannot write provisioning document: %v", name, err), false, stdout)
+		appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted)
+		return code
 	}
 
 	h, serr := service.StartAgent(ag, opts, cap.Fingerprint, provPath)
@@ -215,7 +234,9 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 		// provisioning document before reporting the failure.
 		service.AgentRemovePidFile(opts.StateDir, key)
 		service.RemoveAgentProvisioning(opts.StateDir, key)
-		return runtimeExternal(f, "launch", fmt.Sprintf("agent %s: %v", name, serr), false, stdout)
+		code := runtimeExternal(f, "launch", fmt.Sprintf("agent %s: %v", name, serr), false, stdout)
+		appendExecutionAudit(f, stderr, "launch", cap, code, gateStateGranted)
+		return code
 	}
 
 	writeLaunchSuccess(f, launchData{
@@ -223,6 +244,10 @@ func runLaunch(f flags, prog string, stdout, stderr io.Writer, positional []stri
 		PID: h.PID, Fingerprint: cap.Fingerprint, Provisioning: provPath,
 		Changed: true, Document: &doc,
 	}, warnings, stdout)
+	// One execution audit event per invocation, appended AFTER the verdict is
+	// decided so the recorded verdict is the real one (U6, SPEC §8.7). The
+	// agent cmd and env are never logged — fingerprint and ids only.
+	appendExecutionAudit(f, stderr, "launch", cap, 0, gateStateGranted)
 	return 0
 }
 
@@ -256,25 +281,28 @@ func resolveAgentCapability(f flags, ctx *mutationCtx, m *manifest.Manifest, nam
 // side effect (L1, D1, invariant 7). Exit 0 when the grant is active; exit 5
 // (capability_not_granted, or grant_expired) otherwise, with no spawn, no
 // pidfile and no state-dir document. The refusal names the capability and asks
-// a human — never a runnable grant command in next (S28.1).
-func checkAgentGrant(f flags, cap suite.Capability, stdout io.Writer) int {
+// a human — never a runnable grant command in next (S28.1). It also returns
+// the grant state the gate decided, so the caller can append the execution
+// audit event (U6) with the real verdict; gateStateUnknown covers the
+// grants-mode refusal, where no state was decided.
+func checkAgentGrant(f flags, cap suite.Capability, stdout io.Writer) (int, executionGrantState) {
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
 		var modeErr *grant.ErrGrantsMode
 		if errors.As(err, &modeErr) {
-			return grantsModeError(f, "launch", modeErr, nil, stdout)
+			return grantsModeError(f, "launch", modeErr, nil, stdout), gateStateUnknown
 		}
 		// A missing grants file is OK: no grants → exit 5 below.
 	}
 	switch store.State(cap.Fingerprint) {
 	case grant.GrantActive:
-		return 0
+		return 0, gateStateGranted
 	case grant.GrantExpired:
 		return grantExpiredExit(f, "launch", []expiredGrantItem{
 			{id: cap.ID, fingerprint: cap.Fingerprint, expiresAt: store.Expiry(cap.Fingerprint)},
-		}, stdout)
+		}, stdout), gateStateExpired
 	default: // GrantMissing
-		return capabilityNotGrantedExit(f, cap.ID, cap.Fingerprint, stdout)
+		return capabilityNotGrantedExit(f, cap.ID, cap.Fingerprint, stdout), gateStateNone
 	}
 }
 

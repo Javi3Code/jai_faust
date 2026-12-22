@@ -163,7 +163,12 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 	// precedent): an absent, stale or expired grant exits 5 with no request
 	// sent.
 	c := acp.Capability(m.ACP)
-	if code := checkAcpGrant(f, cmd, c, stdout); code != 0 {
+	code, gs := checkAcpGrant(f, cmd, c, stdout)
+	if code != 0 {
+		// The exit-5 refusal is a decision too: one execution audit event
+		// (U6, SPEC §8.7) with the real verdict — capability id + fingerprint
+		// + verdict not_granted, and NO request sent.
+		appendExecutionAudit(f, stderr, cmd, c, code, gs)
 		return code
 	}
 	// The single bounded exchange (S3): one POST, one response, bounded by a
@@ -174,14 +179,22 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 	if err != nil {
 		var acpErr *acp.Error
 		if errors.As(err, &acpErr) {
-			return acpFailureExit(f, cmd, acpErr, stdout)
+			code = acpFailureExit(f, cmd, acpErr, stdout)
+			appendExecutionAudit(f, stderr, cmd, c, code, gateStateGranted)
+			return code
 		}
-		return acpFailureExit(f, cmd, &acp.Error{Code: acp.ErrUnreachable, Msg: err.Error()}, stdout)
+		code = acpFailureExit(f, cmd, &acp.Error{Code: acp.ErrUnreachable, Msg: err.Error()}, stdout)
+		appendExecutionAudit(f, stderr, cmd, c, code, gateStateGranted)
+		return code
 	}
 	writeAcpConnect(f, cmd, acpConnectData{
 		Endpoint: m.ACP.Endpoint, Protocol: protocol, Method: req.Method,
 		Request: reqRaw, Response: respRaw, Action: "exchanged",
 	}, stdout)
+	// One execution audit event per invocation, appended AFTER the verdict is
+	// decided so the recorded verdict is the real one (U6, SPEC §8.7). The
+	// request/response bodies are never logged — fingerprint and ids only.
+	appendExecutionAudit(f, stderr, cmd, c, 0, gateStateGranted)
 	return 0
 }
 
@@ -286,25 +299,28 @@ func withAcpCapability(caps []suite.Capability, m *manifest.Manifest) []suite.Ca
 // against the grant store exactly the way the agents/<name> grant is. Exit 0
 // when the grant is active; exit 5 (capability_not_granted, or grant_expired)
 // otherwise, with no request sent. The refusal names the capability and asks
-// a human — never a runnable grant command in next (S28.1).
-func checkAcpGrant(f flags, cmdName string, cap suite.Capability, stdout io.Writer) int {
+// a human — never a runnable grant command in next (S28.1). It also returns
+// the grant state the gate decided, so the caller can append the execution
+// audit event (U6) with the real verdict; gateStateUnknown covers the
+// grants-mode refusal, where no state was decided.
+func checkAcpGrant(f flags, cmdName string, cap suite.Capability, stdout io.Writer) (int, executionGrantState) {
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
 		var modeErr *grant.ErrGrantsMode
 		if errors.As(err, &modeErr) {
-			return grantsModeError(f, cmdName, modeErr, nil, stdout)
+			return grantsModeError(f, cmdName, modeErr, nil, stdout), gateStateUnknown
 		}
 		// A missing grants file is OK: no grants → exit 5 below.
 	}
 	switch store.State(cap.Fingerprint) {
 	case grant.GrantActive:
-		return 0
+		return 0, gateStateGranted
 	case grant.GrantExpired:
 		return grantExpiredExit(f, cmdName, []expiredGrantItem{
 			{id: cap.ID, fingerprint: cap.Fingerprint, expiresAt: store.Expiry(cap.Fingerprint)},
-		}, stdout)
+		}, stdout), gateStateExpired
 	default: // GrantMissing
-		return acpNotGrantedExit(f, cmdName, cap, stdout)
+		return acpNotGrantedExit(f, cmdName, cap, stdout), gateStateNone
 	}
 }
 
