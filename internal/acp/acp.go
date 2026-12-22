@@ -98,11 +98,16 @@ func EndpointHash(endpoint string) string {
 	return suite.EndpointHash(endpoint)
 }
 
-// Resolvable reports whether the declared acp surface can be connected: the
-// surface is declared, not disabled (enabled: false), and declares an
-// endpoint. The three refused states are exactly the ones `jai_faust acp
-// connect` rejects with exit 2 before the grant gate, so no capability exists
-// for them (SPEC §10.16).
+// Resolvable reports whether the declared acp surface is declared, not
+// disabled (enabled: false), and declares an endpoint — the first three
+// refusals of `jai_faust acp connect`. The full refusal rule has a fourth
+// state: a non-http(s) endpoint (the v1 transport is HTTP only), which
+// connect also rejects with exit 2 before the grant gate and which
+// suite.ACPCapability checks as well. The refused states of the surface are
+// exactly: absent, disabled, empty endpoint, non-http(s) endpoint;
+// suite.Resolve emits the acp capability for exactly the complement — the
+// resolvable states — so the display equals the gate's resolvability and no
+// capability exists for a refused state (SPEC §10.16).
 func Resolvable(a *manifest.ACP) bool {
 	return a != nil && (a.Enabled == nil || *a.Enabled) && a.Endpoint != ""
 }

@@ -7,8 +7,10 @@ package suite_test
 // command paths check. The gate/grant capability and the displayed capability
 // are the same: this test pins that the resolved identity equals the one
 // internal/memory.Capability and internal/acp.Capability build (the same
-// canonical document, the same suite.Fingerprint), and that an undeclared,
-// disabled or no-op surface emits nothing.
+// canonical document, the same suite.Fingerprint), and that an unusable
+// surface emits nothing: undeclared, disabled, no-op, or a non-http(s) acp
+// endpoint (the display must equal the gate's resolvability exactly — the
+// advisory closed by the stdio:// pin below).
 //
 // External test package (suite_test) on purpose: internal/memory and
 // internal/acp import internal/suite, so an in-package test could not import
@@ -119,8 +121,13 @@ func TestResolveEmitsBothExecutionCapabilities(t *testing.T) {
 }
 
 // TestResolveOmitsUndeclaredExecutionCapabilities: the preservation floor —
-// no surface, the `none` no-op backend, a disabled acp surface and an acp
-// surface without an endpoint each emit nothing.
+// no surface, the `none` no-op backend, a disabled acp surface, an acp
+// surface without an endpoint and an acp surface with a non-http(s) endpoint
+// each emit nothing. The last case is the advisory from the independent
+// verification of b064543: `acp connect` refuses a non-http(s) endpoint with
+// exit 2, so Resolve must emit no acp capability for it — the display faces
+// (plan, session) read their identities from here and must never show a
+// surface the gate would refuse.
 func TestResolveOmitsUndeclaredExecutionCapabilities(t *testing.T) {
 	cases := []struct {
 		name string
@@ -156,6 +163,15 @@ purpose: A demo repository.
 path: "."
 acp:
   enabled: true
+`},
+		{"acp non-http endpoint", `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+acp:
+  enabled: true
+  endpoint: "stdio://x"
 `},
 	}
 	for _, tc := range cases {

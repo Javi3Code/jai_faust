@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -191,7 +192,9 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 	// identity from here, so they can never disagree (the display-gap closure
 	// of E1). An unusable surface emits nothing: no memory surface, an empty
 	// or `none` no-op backend, a disabled acp surface, an acp surface without
-	// an endpoint.
+	// an endpoint, an acp surface with a non-http(s) endpoint — the display
+	// equals the gate's resolvability exactly: every state `acp connect`
+	// refuses with exit 2 emits no capability.
 	if c := MemorySet(m); c != nil {
 		caps = append(caps, *c)
 	}
@@ -363,9 +366,11 @@ func ACPDocument(a *manifest.ACP) map[string]any {
 }
 
 // ACPCapability resolves the declared acp surface as a capability (SPEC
-// §10.16), or nil when the surface is absent, disabled (enabled: false), or
-// declares no endpoint — the three states `jai_faust acp connect` refuses
-// with exit 2 before the grant gate, so no capability exists for them.
+// §10.16), or nil when the surface is absent, disabled (enabled: false),
+// declares no endpoint, or declares a non-http(s) endpoint — the four states
+// `jai_faust acp connect` refuses with exit 2 before the grant gate, so no
+// capability exists for them and the display faces never show a surface the
+// gate would refuse.
 func ACPCapability(m *manifest.Manifest) *Capability {
 	if m == nil || m.ACP == nil {
 		return nil
@@ -373,7 +378,7 @@ func ACPCapability(m *manifest.Manifest) *Capability {
 	if m.ACP.Enabled != nil && !*m.ACP.Enabled {
 		return nil
 	}
-	if m.ACP.Endpoint == "" {
+	if !acpEndpointHTTP(m.ACP.Endpoint) {
 		return nil
 	}
 	doc := ACPDocument(m.ACP)
@@ -384,6 +389,20 @@ func ACPCapability(m *manifest.Manifest) *Capability {
 		Fingerprint: Fingerprint(doc),
 		Doc:         doc,
 	}
+}
+
+// acpEndpointHTTP reports whether the declared acp endpoint is one the v1
+// transport can serve: an http:// or https:// URL with a host (an empty
+// endpoint fails the same check). It restates the rule the gate enforces in
+// internal/cli/acp_cmd.go — the v1 transport is HTTP only — because suite
+// cannot import internal/acp (it imports suite); the two checks must never
+// diverge, so the display equals the gate's resolvability exactly.
+func acpEndpointHTTP(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 func readinessDoc(r manifest.Readiness) map[string]any {

@@ -117,8 +117,9 @@ func runAcpConnect(f flags, prog string, stdout, stderr io.Writer, positional []
 		return code
 	}
 	m := res.Manifest
-	// Surface resolution: the three refused states are config errors, served
-	// before the grant gate and before any network call of any kind.
+	// Surface resolution: the refused states — no surface, disabled, no
+	// endpoint, non-http(s) endpoint — are config errors, served before the
+	// grant gate and before any network call of any kind.
 	if m.ACP == nil {
 		return acpConfigInvalid(f, cmd,
 			"no acp surface declared: the manifest declares no acp connector surface; add an `acp` section to declare one (SPEC §10.12)", stdout)
@@ -235,8 +236,10 @@ func loadAcpRequest(f flags, cmdName, path string, stdout io.Writer) (acp.Reques
 
 // resolveAcpCapability resolves the acp/<endpoint-hash> capability for the
 // manifest's declared acp surface, or nil when the surface is absent,
-// disabled or declares no endpoint (the states `acp connect` refuses with
-// exit 2 before the gate, so no capability exists for them). Both the acp
+// disabled or declares no endpoint. `acp connect` additionally refuses a
+// non-http(s) endpoint with exit 2 before the gate (the v1 transport is
+// HTTP only), and suite.Resolve emits no acp capability for it either, so
+// the display faces never show a surface the gate would refuse. Both the acp
 // command's grant gate and the grant command paths
 // (--allow/--all/--add/--propose) resolve the capability through the one
 // acp.Capability function, so the gate and the grant path can never disagree

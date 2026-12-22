@@ -236,6 +236,30 @@ func TestAcpNonHTTPSchemeExit2(t *testing.T) {
 	}
 }
 
+// ---- stdio:// endpoint (the b064543 advisory example): exit 2, gate unchanged --
+//
+// PRESERVE pin: the display fix (suite.Resolve emits no acp capability for a
+// non-http(s) endpoint) must not touch the gate — `acp connect` still refuses
+// stdio://x with exit 2 before the grant gate, exactly as before.
+func TestAcpStdioEndpointExit2(t *testing.T) {
+	bin := faustBin(t)
+	repo := fixtureRepo(t, acpManifest(t, "acp:\n  enabled: true\n  endpoint: \"stdio://x\"\n"))
+	env := runtimeEnv(t)
+
+	r := runIn(t, bin, repo, env, "acp", "connect", "--json")
+	if r.exit != 2 {
+		t.Fatalf("acp connect exit = %d, want 2 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	errObj := acpErrorFrom(t, r)
+	if errObj["code"] != "config_invalid" {
+		t.Fatalf("error.code wrong: %v", errObj)
+	}
+	msg, _ := errObj["message"].(string)
+	if !strings.Contains(msg, "http(s)") {
+		t.Fatalf("message must name the HTTP-only transport: %q", msg)
+	}
+}
+
 // ---- grant gate: no grant → exit 5 and the server never received a call --------
 
 func TestAcpNoGrantExit5NoRequestSent(t *testing.T) {

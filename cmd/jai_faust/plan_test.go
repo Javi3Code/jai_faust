@@ -461,6 +461,70 @@ func TestPlanMissingGrantsAllNotGranted(t *testing.T) {
 	}
 }
 
+// ---- the acp display equals the gate's resolvability (b064543 advisory) -----
+
+// TestPlanAcpDisplayMatchesGateResolvability pins the display half of the
+// advisory from the independent verification of b064543: `acp connect`
+// refuses a non-http(s) endpoint with exit 2, so the plan must show NO acp
+// capability for such a surface, while the http happy path still shows it.
+// Both faces read their identities from suite.Resolve, so this is the
+// end-to-end pin of the rule the suite-level tests pin directly.
+func TestPlanAcpDisplayMatchesGateResolvability(t *testing.T) {
+	bin := faustBin(t)
+	grants := filepath.Join(t.TempDir(), "grants.yml") // never written
+	state := filepath.Join(t.TempDir(), "state")
+
+	// Non-http(s) endpoint: refused by the gate (exit 2 on connect), so the
+	// plan shows no acp capability at all.
+	stdioRepo := fixtureRepo(t, `version: 1
+name: demo
+short: demo
+purpose: Fixture for the acp display pin.
+path: "."
+tooling:
+  model:
+    hint: "local"
+    reason: "cheapest path"
+acp:
+  enabled: true
+  endpoint: "stdio://x"
+`)
+	r := runPlanCLI(t, bin, stdioRepo, grants, state, "plan", "--json")
+	if r.exit != 0 {
+		t.Fatalf("plan exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	for id := range planCapabilityByID(t, oneEnvelope(t, r)) {
+		if strings.HasPrefix(id, "acp/") {
+			t.Fatalf("a non-http(s) acp endpoint must show no acp capability in the plan, got %q", id)
+		}
+	}
+
+	// http happy path: the acp/<endpoint-hash> capability is displayed, with
+	// the same id rule the gate uses.
+	httpRepo := fixtureRepo(t, `version: 1
+name: demo
+short: demo
+purpose: Fixture for the acp display pin.
+path: "."
+tooling:
+  model:
+    hint: "local"
+    reason: "cheapest path"
+acp:
+  enabled: true
+  endpoint: "http://127.0.0.1:9000/acp"
+`)
+	r = runPlanCLI(t, bin, httpRepo, grants, state, "plan", "--json")
+	if r.exit != 0 {
+		t.Fatalf("plan exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	byID := planCapabilityByID(t, oneEnvelope(t, r))
+	acpID := "acp/" + acpEndpointHash("http://127.0.0.1:9000/acp")
+	if byID[acpID] == nil {
+		t.Fatalf("the http acp surface must show its capability in the plan: %v", byID)
+	}
+}
+
 // ---- S4: invalid manifest keeps the existing exit-2 envelope --------------
 
 func TestPlanInvalidManifestExit2(t *testing.T) {
