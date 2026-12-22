@@ -408,7 +408,7 @@ produce; the idempotency statement is what the second run does.
 | `baseline` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Records the declared check set under identity `(sha, tree_hash, diff_hash, dirty)` (or a content identity where no git commit resolves), at most 8 entries. Same identity replays; exit 0 whenever a record exists and every declared check in it was measured. |
 | `delta` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Attributes head against the recorded base in the fixed vocabulary (§4.3.2). No base: registers one, exits 3. A replay is not a green: exit 4. |
 | `check` | write (state dir) | `--ref`, `--only`, `--remeasure`, `--json`, `--dry-run` | 0, 2, 3, 4, 5 | Measures the declared set now and attributes against the recorded base in one invocation. Exit 0 only when every declared check was measured now, passed, and compared against a real base. |
-| `guard` | read | `--stage pre-commit\|pre-push\|pre-tool`, `--stdin`, `--paths`, `--hook git\|ci`, `--batch`, `--suite [path]`, `--json` | 0, 1, 2, 3, 4, 5 | Deterministic verdict; same input, same verdict. `--suite` exits 4 when a case disagrees with its expectation. `--batch` (requires `--stage pre-tool --json`, exit 1 usage otherwise) is the JSONL batch surface: one JSON string per stdin line — the command line to judge — one faust/v1 envelope per input line, byte-identical to the single-mode verdict for that line, aggregated exit 5 when any line denies (a malformed line fails closed with `guard_unreadable_input`), 0 otherwise; usage/config errors are served before stdin is read. Read-only: never executes a judged line. |
+| `guard` | read | `--stage pre-commit\|pre-push\|pre-tool`, `--stdin`, `--paths`, `--hook git\|ci`, `--batch`, `--suite [path]`, `--json` | 0, 1, 2, 3, 4, 5 | Deterministic verdict; same input, same verdict. `--suite` exits 4 when a case disagrees with its expectation. `--batch` (requires `--stage pre-tool --json`, exit 1 usage otherwise) is the JSONL batch surface: one JSON string per stdin line — the command line to judge — one faust/v1 envelope per input line, byte-identical to the single-mode verdict for that line, aggregated exit 5 when any line denies (a malformed line fails closed with `guard_unreadable_input`), 0 otherwise; usage/config errors are served before stdin is read. Read-only: never executes a judged line. The pre-tool verdict paths append one audit event per judged decision to the machine state dir (§8.7) — the command line itself is never logged, only its sha256 fingerprint; an audit-write failure warns on stderr and never changes the verdict or its exit code. |
 | `diff check` | read | `--json` | 0, 1, 2, 3, 5 | Judges the working-tree diff against `deny_paths`, `deny_classes`, `protected_paths` and lifecycle script keys. Shells out to git only, never executes repository code. Two invocations against the same tree are byte-identical. |
 | `receipt verify` | read | `--json` | 0, 1, 2, 3 | Validates `faust-receipt.json` against the receipt contract and cross-checks declared commands. Never executes anything recorded; byte-identical on repeat. |
 | `suite plan` | read | `--json`, `--lock <path>` | 0, 2 | Deterministic diff of declared vs locked capabilities. Read-only, no spawn, no network. |
@@ -850,6 +850,54 @@ touching the corpus is an incomplete change. The corpus has already earned its
 keep: it found two real tier bypasses (a carrier nested beyond the unwrap
 depth, and an escaped quote inside a quoted run); both are now fail-closed
 refusals with named rules.
+
+### 8.7 The audit log (U3)
+
+Every judged pre-tool decision is appended as one event to an append-only
+JSONL log in the machine state dir: `<state dir>/audit.jsonl` — the same
+dir that carries `index.json` (`~/.local/state/jai_faust/`,
+`$FAUST_STATE_DIR` override). Writes stay inside the manifest/lockfile/state/
+grants surfaces: never the repo tree, never home config. The scope is the
+pre-tool verdict paths: single-line `--stage pre-tool` and every line of
+`--stage pre-tool --batch`, one event per judged line — malformed lines
+included, because a fail-closed refusal is a decision too. The
+`--stdin`/`--paths` shorthands are out of scope; `diff check` violations are
+an open follow-up, not part of this surface.
+
+**Event schema** (stable wire order, one JSON object per line):
+
+| Field | Meaning |
+|---|---|
+| `ts` | UTC timestamp, RFC3339 |
+| `stage` | always `pre-tool` |
+| `decision` | `allow` or `deny` |
+| `cmd_sha256` | hex sha256 fingerprint of the exact command line (see the secrets policy below) |
+| `rules` | array of the violated rule ids (`deny_commands[i]`, `deny_paths[i]`, `always_blocked`, …); empty array on allow, never null |
+| `reasons` | array of the jai_faust-generated reason texts; empty array on allow, never null |
+| `error_code` | `""` on allow, `guard_violations` on a boundary deny, `guard_unreadable_input` on a fail-closed refusal |
+| `exit_code` | the exit code the verdict serves: 0 or 5 |
+
+**Secrets policy.** Guard command lines can carry secrets (tokens, keys, URLs
+with credentials), so the command text is **never** logged. `cmd_sha256` is
+the sha256 of the exact command line judged: for a valid batch line, the
+judged command string; for a malformed batch line, the exact raw input line;
+for a single-line input the reader could not read, the bytes the reader
+received (the empty string). The `rules` and `reasons` strings are
+generated by jai_faust itself and are safe to log.
+
+**Rotation** is deterministic and on-write — invariant 11: no daemon, no
+watcher, no resident process. Before an append, if the live file is at or
+over 1 MiB (1048576 bytes), it is renamed to `audit-1.jsonl`, the previous
+generations shift up one, and the oldest is dropped; 5 generations are kept
+(`audit-1.jsonl` … `audit-5.jsonl`). Rotation is idempotent: after a
+rotation the live file is gone, so a second run at the same size does not
+rotate again.
+
+**Fail-open with warning.** The audit log is observability, never a gate. A
+write failure (an unwritable state dir, a full disk) emits one warning on
+stderr and changes nothing: the verdict, its exit code and stdout are
+untouched, and no new exit code is introduced (invariant 2). The log file is
+user-inspectable directly; there is no `audit show` command.
 
 ---
 

@@ -3,9 +3,15 @@ package cli
 // guard implements jai_faust guard (SPEC §4.3, v2 acceptance criterion 5).
 // It is an advisory boundary check: it inspects a command line and/or file
 // paths against the manifest's boundaries.deny_paths and deny_commands and
-// reports violations. Guard never blocks, modifies, spawns, or writes
-// anything (invariant 9: reads never execute). The real security boundary
-// is the grant (invariant 6, L9).
+// reports violations. Guard never blocks, modifies, or spawns anything
+// (invariant 9: reads never execute). The real security boundary
+// is the grant (invariant 6, L9). The only write the guard makes is the
+// audit event of a pre-tool verdict (U3, SPEC §8.7): one append-only JSONL
+// line in the machine state dir, carrying the sha256 fingerprint of the
+// command line (never the command text — no secrets in clear) plus the
+// verdict fields. An audit-write failure warns on stderr and never changes
+// the verdict or its exit code: the audit log is observability, never a
+// gate.
 //
 // Input modes (mutually exclusive):
 //
@@ -17,7 +23,9 @@ package cli
 //              verdict for that line), aggregated exit (5 when any line denies,
 //              a malformed line fails closed with guard_unreadable_input, 0
 //              otherwise). Requires --stage pre-tool and --json (exit 1 usage
-//              otherwise); spawns nothing, writes nothing.
+//              otherwise); spawns nothing, and its only write is the audit
+//              event per judged line in the machine state dir (§8.7), which
+//              never changes a verdict.
 //
 // Stage shorthand (optional):
 //
@@ -37,8 +45,9 @@ package cli
 //                        reader cannot read (over the documented 1 MiB cap
 //                        or a read error) fails closed: decision deny,
 //                        exit 5 — unknown never looks clean. Pure verdict:
-//                        it executes nothing, writes nothing, and has no
-//                        flag-based escape (S53); the verdict declares its
+//                        it executes nothing, has no flag-based escape
+//                        (S53), and its only write is the audit event in the
+//                        machine state dir (§8.7); the verdict declares its
 //                        lexical limits in data.limits (S50). Exit 5 on
 //                        deny, 0 on allow; jai_faust never wraps or kills the
 //                        process — the harness decides.
@@ -56,9 +65,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/Javi3Code/jai_faust/internal/audit"
 	"github.com/Javi3Code/jai_faust/internal/guard"
 	"github.com/Javi3Code/jai_faust/internal/hook"
+	"github.com/Javi3Code/jai_faust/internal/index"
 	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/internal/schema"
 	"github.com/Javi3Code/jai_faust/internal/validate"
@@ -290,12 +302,85 @@ func runGuardPreTool(f flags, prog string, manifestPath string, boundaries *mani
 	cmdline, err := readPreToolLine(os.Stdin)
 	if err != nil {
 		// Fail closed: over the scanner cap, a CRLF edge or a read error —
-		// unknown input is never judged clean.
-		return writePreToolUnreadable(f, err, stdout)
+		// unknown input is never judged clean. The fail-closed decision is
+		// audited too (one event per decision); the command line could not be
+		// read, so its fingerprint is of the bytes the reader received (the
+		// empty string).
+		unreadable := preToolData{
+			Stage:      "pre-tool",
+			Decision:   "deny",
+			Violations: []guard.Violation{},
+			Limits:     guard.PreToolLimits(),
+		}
+		code := writePreToolUnreadable(f, err, stdout)
+		writeAuditEvent(f, preToolAuditEvent("", unreadable, code, "guard_unreadable_input"), stderr)
+		return code
 	}
 	data, code := judgePreToolLine(cmdline, boundaries, manifestPath)
 	writePreToolVerdict(f, data, stdout)
+	writeAuditEvent(f, preToolAuditEvent(cmdline, data, code, preToolVerdictErrorCode(data)), stderr)
 	return code
+}
+
+// preToolVerdictErrorCode names the envelope error code an audit event
+// carries for a judged pre-tool verdict: "" on allow, guard_violations on a
+// boundary deny (the same code the envelope carries). Fail-closed refusals
+// pass guard_unreadable_input explicitly.
+func preToolVerdictErrorCode(data preToolData) string {
+	if data.Decision == "deny" {
+		return "guard_violations"
+	}
+	return ""
+}
+
+// preToolAuditEvent builds the audit event for one pre-tool decision. The
+// command line itself is never logged — guard command lines can carry
+// secrets — only its sha256 fingerprint (audit.Fingerprint of the exact
+// judged command line; for a fail-closed refusal, of the bytes the reader
+// received) plus the jai_faust-generated verdict fields: decision, rule and
+// reason texts, error code, exit code, timestamp and stage (SPEC §8.7).
+func preToolAuditEvent(cmdline string, data preToolData, code int, errorCode string) audit.Event {
+	ev := audit.Event{
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Stage:     "pre-tool",
+		Decision:  data.Decision,
+		CmdSHA256: audit.Fingerprint(cmdline),
+		Rules:     []string{},
+		Reasons:   []string{},
+		ErrorCode: errorCode,
+		ExitCode:  code,
+	}
+	for _, v := range data.Violations {
+		if v.Rule != "" {
+			ev.Rules = append(ev.Rules, v.Rule)
+		}
+		if v.Reason != "" {
+			ev.Reasons = append(ev.Reasons, v.Reason)
+		}
+	}
+	return ev
+}
+
+// auditStateDir resolves the machine state dir the audit log lives in:
+// --state when given, else the canonical state dir (index.StateDir,
+// $FAUST_STATE_DIR override). The audit log is a machine-state artifact:
+// writes stay inside the manifest/lockfile/state/grants surfaces, never the
+// repo tree and never home config.
+func auditStateDir(f flags) string {
+	if f.State != "" {
+		return f.State
+	}
+	return index.StateDir()
+}
+
+// writeAuditEvent appends one audit event for a pre-tool verdict. The audit
+// log is observability, never a gate: a write failure warns on stderr and
+// changes nothing — the verdict, its exit code and stdout are untouched, and
+// no new exit code is introduced (invariant 2).
+func writeAuditEvent(f flags, ev audit.Event, stderr io.Writer) {
+	if err := audit.Append(auditStateDir(f), ev); err != nil {
+		fmt.Fprintf(stderr, "jai_faust: audit log write failed (%v): the verdict stands — the audit log is observability, never a gate\n", err)
+	}
 }
 
 // judgePreToolLine judges ONE command line with the pre-tool rule and returns
@@ -354,9 +439,11 @@ func judgePreToolLine(cmdline string, boundaries *manifest.Boundaries, manifestP
 // guard_unreadable_input, exit 5 contribution — and the stream continues with
 // the next line. A read error mid-stream makes the remainder unreadable: one
 // fail-closed verdict line names the error and the stream stops. Empty stdin
-// serves zero verdict lines and exits 0. Batch spawns nothing and writes
-// nothing (invariant 9): it judges with the same guard checks as the verdict
-// paths and never executes a judged line.
+// serves zero verdict lines and exits 0. Batch spawns nothing (invariant 9):
+// it judges with the same guard checks as the verdict paths and never
+// executes a judged line. Its only write is the audit event per judged line
+// in the machine state dir (§8.7) — one event per judged line, malformed
+// lines included — which never changes a verdict.
 func runGuardPreToolBatch(f flags, prog string, manifestPath string, boundaries *manifest.Boundaries, stdout, stderr io.Writer) int {
 	exit := 0
 	reader := bufio.NewReader(os.Stdin)
@@ -365,14 +452,14 @@ func runGuardPreToolBatch(f flags, prog string, manifestPath string, boundaries 
 		switch {
 		case err == nil:
 			// A complete line (trailing newline included): judge it.
-			if code := judgeBatchLine(f, strings.TrimSuffix(line, "\n"), boundaries, manifestPath, stdout); code != 0 {
+			if code := judgeBatchLine(f, strings.TrimSuffix(line, "\n"), boundaries, manifestPath, stdout, stderr); code != 0 {
 				exit = 5
 			}
 		case err == io.EOF:
 			// End of stream: a final line without a trailing newline is still
 			// a line; an empty tail is not.
 			if line != "" {
-				if code := judgeBatchLine(f, line, boundaries, manifestPath, stdout); code != 0 {
+				if code := judgeBatchLine(f, line, boundaries, manifestPath, stdout, stderr); code != 0 {
 					exit = 5
 				}
 			}
@@ -392,22 +479,29 @@ func runGuardPreToolBatch(f flags, prog string, manifestPath string, boundaries 
 // malformed). A malformed line fails closed with the guard_unreadable_input
 // verdict; a valid JSON string is judged through the shared pre-tool path, so
 // the envelope is byte-identical to the single-mode verdict for the same
-// command line.
-func judgeBatchLine(f flags, line string, boundaries *manifest.Boundaries, manifestPath string, stdout io.Writer) int {
+// command line. Every judged line — malformed included — writes one audit
+// event (SPEC §8.7): the fingerprint is of the exact judged command line for
+// a valid line, and of the exact raw input line for a malformed one (the
+// bytes the reader received). An audit-write failure warns on stderr and
+// never changes the line's verdict or the aggregate exit.
+func judgeBatchLine(f flags, line string, boundaries *manifest.Boundaries, manifestPath string, stdout, stderr io.Writer) int {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		// Empty or whitespace-only line: not a JSON string — fail closed.
 		writeJSON(stdout, preToolUnreadableEnvelope(f, errors.New("input line is empty: a batch line must be one JSON string, the command line to judge")))
+		writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(), 5, "guard_unreadable_input"), stderr)
 		return 5
 	}
 	if len(line) > preToolScannerCap {
 		// Over the documented reader limit: unreadable, fail closed.
 		writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("input line exceeds the %d-byte reader limit", preToolScannerCap)))
+		writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(), 5, "guard_unreadable_input"), stderr)
 		return 5
 	}
 	var doc any
 	if err := json.Unmarshal([]byte(line), &doc); err != nil {
 		writeJSON(stdout, preToolUnreadableEnvelope(f, fmt.Errorf("input line is not valid JSON (%v)", err)))
+		writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(), 5, "guard_unreadable_input"), stderr)
 		return 5
 	}
 	cmdline, ok := doc.(string)
@@ -415,11 +509,24 @@ func judgeBatchLine(f flags, line string, boundaries *manifest.Boundaries, manif
 		// Valid JSON but not a string (number, object, array, null): the
 		// batch input is JSONL of command lines, so this fails closed.
 		writeJSON(stdout, preToolUnreadableEnvelope(f, errors.New("input line is not a JSON string: a batch line must be one JSON string, the command line to judge")))
+		writeAuditEvent(f, preToolAuditEvent(line, preToolBatchUnreadableData(), 5, "guard_unreadable_input"), stderr)
 		return 5
 	}
 	data, code := judgePreToolLine(strings.TrimSpace(cmdline), boundaries, manifestPath)
 	writeJSON(stdout, preToolEnvelope(f, data))
+	writeAuditEvent(f, preToolAuditEvent(strings.TrimSpace(cmdline), data, code, preToolVerdictErrorCode(data)), stderr)
 	return code
+}
+
+// preToolBatchUnreadableData is the verdict data of a fail-closed batch
+// line: the same deny shape the guard_unreadable_input envelope serves.
+func preToolBatchUnreadableData() preToolData {
+	return preToolData{
+		Stage:      "pre-tool",
+		Decision:   "deny",
+		Violations: []guard.Violation{},
+		Limits:     guard.PreToolLimits(),
+	}
 }
 
 // preToolScannerCap is the documented command-line size the pre-tool reader
