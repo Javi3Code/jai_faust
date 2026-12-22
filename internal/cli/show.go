@@ -82,6 +82,13 @@ type showData struct {
 	// omitted), and the whole key is omitted when the manifest declares no
 	// group, so an undeclared manifest's envelope is byte-identical.
 	Budgets *showBudgets `json:"budgets,omitempty"`
+	// AgentProfile is the additive U4 section: the restrict-only agent
+	// profile surface ({deny_paths?, deny_commands?, deny_classes?, why?})
+	// as declarative knowledge — it can only ADD restrictions on top of the
+	// manifest's own boundaries and never grants (invariants 6-7) — omitted
+	// when the manifest declares no surface or an empty one, so an
+	// undeclared manifest's envelope is byte-identical.
+	AgentProfile *agentProfileFace `json:"agent_profile,omitempty"`
 }
 
 type showCmd struct {
@@ -655,6 +662,11 @@ func buildShowData(res *validate.Result) showData {
 			MaxWritesBytes: b.MaxWritesBytes,
 		}
 	}
+	// U4: the restrict-only agent profile surface rides additively; the
+	// pointer stays nil when the manifest declares no surface (or an empty
+	// one — the key is never empty), so an undeclared manifest's bytes do
+	// not move.
+	d.AgentProfile = agentProfileFaceFrom(m)
 	return d
 }
 
@@ -999,6 +1011,25 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 	if b := m.Budgets; b != nil {
 		fmt.Fprintf(w, "\nbudgets: %s\n", budgetsLine(b.MaxTokens, b.MaxCommands, b.MaxWallSeconds, b.MaxWritesBytes))
 	}
+	// U4: the restrict-only agent profile surface renders as declarative
+	// knowledge — one `key: value` line per declared member — after budgets,
+	// the manifest's own encode order. A manifest without the surface (or
+	// with an empty one) is byte-identical.
+	if ap := agentProfileFaceFrom(m); ap != nil {
+		fmt.Fprintln(w, "\nagent_profile:")
+		if len(ap.DenyPaths) > 0 {
+			fmt.Fprintf(w, "  deny_paths: %s\n", agentProfileListText(ap.DenyPaths))
+		}
+		if len(ap.DenyCommands) > 0 {
+			fmt.Fprintf(w, "  deny_commands: %s\n", agentProfileListText(ap.DenyCommands))
+		}
+		if len(ap.DenyClasses) > 0 {
+			fmt.Fprintf(w, "  deny_classes: %s\n", agentProfileListText(ap.DenyClasses))
+		}
+		if ap.Why != "" {
+			fmt.Fprintf(w, "  why: %s\n", agentsLineSafe(ap.Why))
+		}
+	}
 	if note != "" {
 		fmt.Fprintln(w, note)
 	}
@@ -1025,6 +1056,94 @@ func budgetsLine(maxTokens, maxCommands, maxWallSeconds, maxWritesBytes *int) st
 	add("max_writes_bytes", maxWritesBytes)
 	if len(parts) == 0 {
 		return "unlimited"
+	}
+	return strings.Join(parts, " ")
+}
+
+// ── agent profile (U4): the restrict-only surface faces ──────────────────
+//
+// The agent_profile surface is RESTRICT-ONLY by construction: it has no
+// allow members, it can only ADD restrictions on top of the manifest's own
+// boundaries, and it NEVER grants (invariants 6-7): no capability, no
+// fingerprint, no lockfile entry, no grant interaction, no spawn, no
+// activation. It is declarative knowledge the harness loads and composes;
+// jai_faust renders it and nothing more — it never changes a guard verdict
+// and never exits differently because of one. The faces carry the declared
+// members only — an absent member is omitted, never empty — and the whole
+// key is omitted when the manifest declares no surface or an empty one, so
+// an undeclared manifest's envelope is byte-identical to what it was before
+// the surface existed.
+
+// agentProfileFace is the JSON face of the restrict-only agent profile
+// surface (U4): the declared members only. Shared by the show and session
+// faces.
+type agentProfileFace struct {
+	DenyPaths    []string `json:"deny_paths,omitempty"`
+	DenyCommands []string `json:"deny_commands,omitempty"`
+	DenyClasses  []string `json:"deny_classes,omitempty"`
+	Why          string   `json:"why,omitempty"`
+}
+
+// agentProfileFaceFrom maps the decoded manifest agent_profile surface to
+// its JSON face; nil when the manifest declares no surface or an empty one
+// (the key is absent, never empty).
+func agentProfileFaceFrom(m *manifest.Manifest) *agentProfileFace {
+	if m == nil || m.AgentProfile == nil {
+		return nil
+	}
+	ap := m.AgentProfile
+	if len(ap.DenyPaths) == 0 && len(ap.DenyCommands) == 0 && len(ap.DenyClasses) == 0 && ap.Why == "" {
+		return nil
+	}
+	return &agentProfileFace{
+		DenyPaths:    ap.DenyPaths,
+		DenyCommands: ap.DenyCommands,
+		DenyClasses:  ap.DenyClasses,
+		Why:          ap.Why,
+	}
+}
+
+// agentProfileListText renders one declared profile list as one line: the
+// entries comma-joined, each flattened by agentsLineSafe so a newline inside
+// an entry can never forge an additional contract line.
+func agentProfileListText(items []string) string {
+	flat := make([]string, 0, len(items))
+	for _, it := range items {
+		flat = append(flat, agentsLineSafe(it))
+	}
+	return strings.Join(flat, ", ")
+}
+
+// agentProfileLine renders the declared agent profile surface as one compact
+// session-text line: key=value per declared member in the fixed order
+// deny_paths, deny_commands, deny_classes, why (list entries comma-joined
+// WITHOUT a space so the pairs stay unambiguous against the space-joined
+// pair separator, like the budgets line), "-" when the surface is declared
+// but empty. Every declared string is flattened by agentsLineSafe so the
+// surface stays one line.
+func agentProfileLine(ap *agentProfileFace) string {
+	if ap == nil {
+		return "-"
+	}
+	var parts []string
+	addList := func(k string, items []string) {
+		if len(items) == 0 {
+			return
+		}
+		flat := make([]string, 0, len(items))
+		for _, it := range items {
+			flat = append(flat, agentsLineSafe(it))
+		}
+		parts = append(parts, k+"="+strings.Join(flat, ","))
+	}
+	addList("deny_paths", ap.DenyPaths)
+	addList("deny_commands", ap.DenyCommands)
+	addList("deny_classes", ap.DenyClasses)
+	if ap.Why != "" {
+		parts = append(parts, "why="+agentsLineSafe(ap.Why))
+	}
+	if len(parts) == 0 {
+		return "-"
 	}
 	return strings.Join(parts, " ")
 }

@@ -123,6 +123,16 @@ type Manifest struct {
 	// Absence means unlimited; a manifest without it decodes and encodes
 	// exactly as before.
 	Budgets *Budgets `yaml:"budgets,omitempty"`
+	// AgentProfile is the additive U4 surface (odd/tasks/faust-next-units.md,
+	// S3 of odd/tasks/faust-backlog-sweep.md): the optional top-level
+	// agent_profile object — RESTRICT-ONLY by construction (no allow
+	// members: it can only ADD restrictions on top of the manifest's own
+	// boundaries). A profile NEVER grants (invariants 6-7): no capability, no
+	// fingerprint, no lockfile entry, no grant interaction, no spawn, no
+	// activation — declarative knowledge the harness loads and composes as
+	// ADDITIONAL restrictions. Optional and omitempty: a manifest without it
+	// decodes and encodes exactly as before.
+	AgentProfile *AgentProfile `yaml:"agent_profile,omitempty"`
 	// RegistrySignature is the optional T43/S11 integrity attestation: a
 	// top-level string "sha256:<64 lowercase hex>" over the canonical form of
 	// the manifest (RegistrySignatureDigest). Optional and additive: absent
@@ -445,6 +455,12 @@ type rawManifest struct {
 	// struct gives unknown-member rejection (unknown_field) and type
 	// rejection (decode_error) at every member for free.
 	Budgets *Budgets `yaml:"budgets,omitempty"`
+	// AgentProfile is kept as a raw node (U4): the section is decoded by hand
+	// (decodeAgentProfile) because yaml.v3's struct decode is lenient where
+	// the contract is strict (scalars coerce into strings); decodeAgentProfile
+	// enforces the member types with the same strict unknown-field semantics
+	// as the rest of the document.
+	AgentProfile yaml.Node `yaml:"agent_profile"`
 	// RegistrySignature mirrors Manifest.RegistrySignature for strict decode.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
@@ -544,6 +560,17 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		mem, iss := decodeMemory(&raw.Memory)
 		issues = append(issues, iss...)
 		m.Memory = mem
+	}
+
+	// agent_profile is decoded by hand (U4): restrict-only by construction,
+	// strict member typing the lenient struct decode cannot express, strict
+	// unknown-field checking at every level, every problem reported as an
+	// Issue like the rest of Parse. A profile never grants (invariants 6-7):
+	// nothing here is executed, spawned or granted.
+	if raw.AgentProfile.Kind != 0 {
+		ap, iss := decodeAgentProfile(&raw.AgentProfile)
+		issues = append(issues, iss...)
+		m.AgentProfile = ap
 	}
 
 	keys := make([]string, 0, len(raw.Commands))
@@ -1269,6 +1296,10 @@ type manifestOut struct {
 	// (the canonical field order of SPEC §3.2), omitempty: a manifest without
 	// the group encodes byte-identically to what it encoded before.
 	Budgets *Budgets `yaml:"budgets,omitempty"`
+	// AgentProfile is emitted after budgets and before registry_signature
+	// (the canonical field order of SPEC §3.2), omitempty: a manifest without
+	// the surface encodes byte-identically to what it encoded before.
+	AgentProfile *AgentProfile `yaml:"agent_profile,omitempty"`
 	// RegistrySignature is emitted last (after budgets) so the canonical
 	// field order of SPEC §3.2 stays stable and the field is additive.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
@@ -1300,6 +1331,7 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Setup:        m.Setup,
 		Verification: m.Verification,
 		Budgets:      m.Budgets,
+		AgentProfile: m.AgentProfile,
 
 		RegistrySignature: m.RegistrySignature,
 	}, nil

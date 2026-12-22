@@ -126,6 +126,7 @@ silently drop a boundary.
 | `setup` | object | no | `dependencies`, `environment`, `validation_commands` (§3.3). |
 | `verification` | object | no | `checks`: lightweight state-check commands (§3.3). |
 | `budgets` | object | no | Declarative budget declarations: `max_tokens`, `max_commands`, `max_wall_seconds`, `max_writes_bytes` (§3.3). Absence = unlimited; never enforced by jai_faust. |
+| `agent_profile` | object | no | Restrict-only agent profile: `deny_paths`, `deny_commands`, `deny_classes`, `why` (§3.3, §10.14). Adds restrictions on top of `boundaries`; has no allow members and never grants (invariants 6-7). |
 | `registry_signature` | string | no | Optional integrity attestation, `sha256:<64 lowercase hex>`, over the canonical form of the manifest (§3.3). |
 
 No field is a shell expression. Strings are data; the only substitution is
@@ -209,6 +210,42 @@ that decodes with issues is `config_invalid` (2) carrying the violation
 text — never a silent nil that omits the additive `budgets` key with no
 warning. The absence floor is kept: a genuinely budget-free manifest yields
 no `budgets` key, exit 0.
+
+**`agent_profile`**: restrict-only agent profile — `deny_paths` (repo-relative
+globs, the same path semantics as `boundaries.deny_paths`), `deny_commands`
+(command-token prefixes, the same lexical semantics as the `boundaries`
+deny side), `deny_classes` (existing `boundaries.deny_classes` ids only — the
+class table lives in code, an unknown id is `unknown_class`) and `why`
+(documentation carried in `show`, never in matching — the same rule the
+boundary `why` follows). Every member is optional; the surface itself is
+optional. **RESTRICT-ONLY by construction**: the profile has NO allow
+members — it can only ADD restrictions on top of the manifest's own
+boundaries, never remove, widen or lift one. **A profile NEVER grants**
+(invariants 6-7): no capability, no fingerprint, no lockfile entry, no grant
+interaction, no spawn, no activation. It is declarative knowledge the harness
+loads and composes as ADDITIONAL restrictions; jai_faust renders it and
+nothing more — it never changes a guard verdict, never alters the resolved
+rules and never exits differently because of one. Strict decode like the rest
+of the document: an unknown member under `agent_profile` is `unknown_field`
+(exit 2); a non-mapping `agent_profile`, a non-list `deny_paths`/
+`deny_commands`/`deny_classes`, a non-string list entry or a non-string `why`
+is `decode_error` (exit 2); an unknown `deny_classes` id is `unknown_class`
+(exit 2, the existing class validation reused). The section is decoded by
+hand from the YAML node (like `boundaries`, `hooks`, `acp` and `memory`):
+yaml.v3's struct decode is lenient where the contract is strict, so the node
+tags are the authority. No exit-code meaning changes and no error code
+changes meaning. Rendered by `show` and `session`: the JSON `agent_profile`
+key carries the declared members only and is omitted when the manifest
+declares none or an empty surface (the key is never empty); text mode renders
+an `agent_profile:` section / one compact line when declared. A per-manifest
+declaration: `session` carries it from the nearest manifest only — it does
+not compose across `--parent` (the R1-003 rule the `budgets` re-read
+follows: an unreadable manifest on the re-read is `config_invalid` (2)
+classified as an I/O failure, a re-read that decodes with issues is
+`config_invalid` (2) carrying the violation text — never a silent nil). The
+absence floor is kept: a genuinely surface-free manifest yields no
+`agent_profile` key, exit 0. A manifest without `agent_profile` behaves
+byte-identically everywhere.
 
 **`registry_signature`**: canonicalization splits the manifest bytes on `\n`,
 drops every column-0 line starting with `registry_signature:`, rejoins, and
@@ -1043,8 +1080,9 @@ Read-only: no writes, no spawns, no network; two runs against the same inputs
 are byte-identical. Exit 0 ok, 1 usage, 2 invalid config (invalid nearest
 manifest, unusable grants file, or a `--parent` whose manifest is missing or
 invalid), 3 not found (no `jai_faust.yml` at `[path]`). The additive
-`budgets` group (§3.3) rides from the nearest manifest when declared — a
-per-manifest declaration that does not compose across `--parent`. The
+`budgets` group (§3.3) and the restrict-only `agent_profile` surface
+(§10.14) ride from the nearest manifest when declared — per-manifest
+declarations that do not compose across `--parent`. The
 additive `procedures` section (§10.8) composes by the same section-presence
 rule as prompts, with each document's content resolved from the repo that
 declared it; a declared document the layer cannot read fails the resolve
@@ -1339,6 +1377,56 @@ write memory.
   `memory: backend=… endpoint=… scope=… ttl_seconds=…` line. A manifest
   without `memory` renders byte-identically everywhere: the key is absent,
   not empty.
+
+### 10.14 The restrict-only agent profile surface (U4)
+
+The optional top-level `agent_profile` surface (U4 of
+`odd/tasks/faust-next-units.md`, S3 of `odd/tasks/faust-backlog-sweep.md`)
+is the declarative restriction profile a repository attaches to its agents:
+the restrictions an agent working in this repo must respect ON TOP of the
+manifest's own `boundaries`.
+
+- **Shape**: `{deny_paths?, deny_commands?, deny_classes?, why?}` —
+  `deny_paths` repo-relative globs (the same path semantics as
+  `boundaries.deny_paths`), `deny_commands` command-token prefixes (the same
+  lexical semantics as the `boundaries` deny side), `deny_classes` existing
+  `boundaries.deny_classes` ids only, `why` documentation carried in `show`,
+  never in matching (the same rule the boundary `why` follows). Every member
+  is optional; the surface itself is optional.
+- **RESTRICT-ONLY by construction**: the profile has NO allow members. It
+  can only ADD restrictions on top of the manifest's own boundaries — it
+  never removes, widens or lifts one. The composed view is monotonic: with
+  the profile the restriction set is the boundaries plus the profile; without
+  it, the boundaries alone.
+- **A profile NEVER grants** (invariants 6-7): no capability, no fingerprint,
+  no lockfile entry, no grant interaction, no spawn, no activation. It is
+  declarative knowledge the harness loads and composes as ADDITIONAL
+  restrictions; jai_faust renders it and nothing more — it never changes a
+  guard verdict, never alters the resolved session rules, and never exits
+  differently because of one (no new exit code, no new command; reads never
+  execute).
+- **Strict decode** like the rest of the document: an unknown member under
+  `agent_profile` is `unknown_field` (exit 2); a non-mapping `agent_profile`,
+  a non-list `deny_paths`/`deny_commands`/`deny_classes`, a non-string list
+  entry or a non-string `why` is `decode_error` (exit 2); an unknown
+  `deny_classes` id is `unknown_class` (exit 2 — the existing class
+  validation is reused: a profile can use a class, never invent one). The
+  section is decoded by hand from the YAML node (like `boundaries`, `hooks`,
+  `acp` and `memory`): yaml.v3's struct decode is lenient where the contract
+  is strict (scalars coerce into strings), so the node tags are the
+  authority. No exit-code meaning changes and no error code changes meaning:
+  the surface reuses the existing decode codes.
+- **Faces**: `show` and `session` carry the declared surface additively: the
+  `agent_profile` key carries the declared members only — an absent member
+  is omitted, never empty — and is omitted when the manifest declares none
+  or an empty surface; `session` carries it from the nearest manifest only,
+  like `budgets`, `hooks`, `harness`, `acp` and `memory` (it does not
+  compose across `--parent`; the nearest-manifest re-read is fail-closed,
+  the R1-003 rule). In text mode `show` renders an `agent_profile:` section
+  — one `key: value` line per declared member — and `session` renders one
+  `agent_profile: deny_paths=… deny_commands=… deny_classes=… why=…` line.
+  A manifest without `agent_profile` renders byte-identically everywhere:
+  the key is absent, not empty.
 
 ---
 
