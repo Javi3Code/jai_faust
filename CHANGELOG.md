@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [1.4.0](#140---2026-12-22) | 2026-12-22 | Add the guard batch JSONL mode, the append-only audit log and the restrict-only agent_profile surface. |
 | [1.3.0](#130---2026-12-22) | 2026-12-22 | Add declarative budgets, triggers/procedures, hooks, agent, harness, acp and memory surfaces; fix guard force-push and branch deletion. |
 | [1.2.3](#123---2026-12-20) | 2026-12-20 | Publish the audit and spec documentation. |
 | [1.2.2](#122---2026-12-20) | 2026-12-20 | Harden doc-refs validation and artifact handling in CI. |
@@ -25,6 +26,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | [1.0.0](#100---2026-12-20) | 2026-12-20 | First public release of the machine-checkable contract layer. |
 
 ## [Unreleased]
+
+## [1.4.0] - 2026-12-22
+
+### Added
+
+- **guard:** add the `--batch` JSONL mode to the pre-tool stage — one faust/v1 verdict line per input line, byte-identical to single mode, aggregated exit, malformed lines fail closed (3119058).
+- **audit:** add the append-only JSONL audit log for guard verdicts — one event per judged line, sha256 fingerprints instead of raw command text, deterministic rotation, fail-open writes that never change a verdict (462ca21).
+- **manifest:** add the restrict-only `agent_profile` surface — `deny_paths`, `deny_commands`, `deny_classes` and `why`; a profile only adds restrictions and never grants (03ee31e).
+
+### Tests
+
+- **guard:** pin the batch/single-mode trim parity and the audit pre-commit scope boundary (f9db91f, ff87d02).
+
+### Docs
+
+- **show:** document `--routes` and the minified JSON face in the SPEC 4.3 row (b0b6fec).
+
+---
 
 ## [1.3.0] - 2026-12-22
 
@@ -46,11 +65,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **docs:** refresh the bench records (n=12, provision and judge-leg flows), simplify the README and correct the red-team corpus count.
 
+---
+
 ## [1.2.3] - 2026-12-20
 
 ### Changed
 
 - **docs:** publish the audit and spec documentation to the repository.
+
+---
 
 ## [1.2.2] - 2026-12-20
 
@@ -58,12 +81,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **ci:** harden doc-refs validation and artifact handling.
 
+---
+
 ## [1.2.1] - 2026-12-20
 
 ### Changed
 
 - **ci:** refresh official doc refs with a hash cache.
 - **docs:** publish the internal audit summary and close the v5 shipping decision.
+
+---
 
 ## [1.2.0] - 2026-12-20
 
@@ -75,17 +102,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **docs:** sync the evidence flows and publish audit readiness.
 
+---
+
 ## [1.1.2] - 2026-12-20
 
 ### Changed
 
 - **test:** close the remaining truncation test advisories.
 
+---
+
 ## [1.1.1] - 2026-12-20
 
 ### Changed
 
 - **test:** derive the truncation budgets from the served slice.
+
+---
 
 ## [1.1.0] - 2026-12-20
 
@@ -108,6 +141,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs:** treat repo prompts as data and guard failures as deny.
 - **test:** pin the red-team corpus count.
 - **test:** pin null and explicit-empty section semantics.
+
+---
 
 ## [1.0.0] - 2026-12-20
 
