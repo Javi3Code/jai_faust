@@ -108,8 +108,9 @@ treats a failure to reach it as permission, gets no protection.
 
 `jai_faust acp connect` performs one bounded JSON-RPC 2.0 exchange. Over the
 HTTP transport it is one POST with no child process of any kind. Over the
-stdio transport (on `main` after the v1.5.0 release) it spawns the declared
-connector child for the single exchange. The risk model of that spawn:
+stdio transport — on `main` after the v1.5.0 release, NOT in the published
+v1.5.0 binary — it spawns the declared connector child for the single
+exchange. The risk model of that spawn:
 
 - **Absolute-path-only command.** The stdio endpoint must declare an absolute
   command path (`stdio:///<command>`); the bare-name authority form
@@ -121,12 +122,21 @@ connector child for the single exchange. The risk model of that spawn:
 - **Environment exposure (`env_policy`).** `minimal` gives the child ONLY
   `PATH` and `HOME` — nothing else from the parent environment; `inherit`
   (the default) passes the parent environment through. `minimal` reduces
-  environment exposure; it is not a sandbox.
+  environment exposure; it is not a sandbox. Operator guidance: prefer
+  `minimal` whenever the connector works with it; reserve `inherit` for
+  connectors that truly need the full parent environment. `env_policy`
+  applies to stdio connectors only: declaring it on an http(s) endpoint is
+  refused fail-closed with exit 2 ("env_policy applies to stdio connectors
+  only — remove acp.env_policy or declare a stdio endpoint") — never
+  silently ignored, and the exchange never runs. Like the stdio transport,
+  `env_policy` is main-only and is not in the published v1.5.0 binary.
 - **Process-group kill and bounded reap.** The child runs in its own process
   group. On every outcome — success, timeout, protocol error or spawn death —
   the invocation kills the group (SIGKILL) and reaps the child, with a
-  bounded wait (a few seconds) so the invocation never blocks indefinitely.
-  Nothing started inside the child's own group stays resident.
+  bounded wait (`reapDeadline` = 3 seconds, `internal/acp/acp.go`) so the
+  invocation never blocks indefinitely. Nothing started inside the child's
+  own process group stays resident, provided the child and its descendants
+  do not call `setsid()` (see the next bullet).
 - **The `setsid()` limit.** A child that calls `setsid()` escapes the process
   group and CAN survive the invocation: the group kill reaches only the
   child's own group, and the bounded reap prevents the invocation from
@@ -134,15 +144,32 @@ connector child for the single exchange. The risk model of that spawn:
   descendant is the connector's own doing. OS-level isolation (namespace,
   container) is the stronger guarantee; it is deferred, and no runtime
   isolation exists today (see *What guard is NOT*).
-- **The audit log is observability, never a gate.** Every grant-gated
-  execution invocation (`launch`, `memory put|get|list`, `acp connect`)
-  appends one event to the append-only JSONL audit log in the machine state
-  dir. The write is fail-open: a failed audit write warns on stderr and never
-  changes the verdict or exit code. The log rotates (1 MiB per generation, 5
-  generations kept). It is NOT tamper-resistant: it is a plain file with no
-  signature and no hash chain — anyone who can write the state dir can
-  rewrite or delete it. It records capability ids and fingerprints, never
-  raw values, request bodies or memory contents.
+## Audit log guarantees
+
+The audit log is observability, never a gate — but it is the run-receipt of
+every grant-gated execution invocation, so its guarantees and its limits are
+stated here once, for all of them.
+
+- **One event per invocation, appended after the verdict.** Every
+  grant-gated execution invocation (`launch`, `memory put|get|list`,
+  `acp connect`) appends one event to the append-only JSONL audit log
+  (`audit.jsonl`) in the machine state dir, after the verdict is decided —
+  including exit-5 refusals (capability id + fingerprint + verdict).
+- **Fail-open by default, configurable per manifest.** Under the default
+  policy (`fail_open`) a failed audit write warns on stderr and never
+  changes the verdict or exit code. The `audit.policy` manifest member can
+  flip this: `fail_closed` aborts the operation on a failed audit write and
+  exits 4 (`external_failure`) — no new exit code.
+- **Additive hash chain, still not tamper-resistant.** Every event carries a
+  tail field (`prev_sha256`) — the sha256 of the previous event's
+  serialized line — so an external reader can detect tampering with existing
+  lines (`VerifyChain`). The chain is strictly additive: events written
+  before it existed remain valid. It is NOT tamper-resistant: it is a plain
+  file with no signature — anyone who can write the state dir can rewrite or
+  delete the whole log and recompute the chain.
+- **Rotation and privacy.** The log rotates (1 MiB per generation, 5
+  generations kept). It records capability ids and fingerprints, never raw
+  values, request bodies or memory contents.
 
 ## Threat model
 

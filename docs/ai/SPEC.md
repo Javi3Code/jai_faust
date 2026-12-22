@@ -1680,17 +1680,22 @@ under the machine-grant trust model — the repo requests, the machine grants
   the invocation — its process group is killed (SIGKILL) and it is reaped
   when the invocation ends, on every outcome (success, timeout, protocol
   error, spawn death), so a connector that forked a background descendant
-  leaves nothing resident: the success path kills the group exactly like the
-  timeout path. The invocation itself does the reaping — there is no SIGKILL
-  waiter, no detached child and no resident process after exit — and the reap
-  is bounded: it kills the group, then waits for the child's `Wait` with a
-  short deadline (a few seconds) and proceeds regardless, so a descendant that
+  leaves nothing resident (provided the descendant has not escaped the
+  process group with `setsid()` — see below): the success path kills the
+  group exactly like the timeout path. The invocation itself does the reaping
+  — there is no SIGKILL waiter, no detached child and no resident process
+  after exit — and the reap is bounded: it kills the group, then waits for
+  the child's `Wait` with a short deadline (`reapDeadline` = 3 seconds,
+  `internal/acp/acp.go`) and proceeds regardless, so a descendant that
   escaped the process group (`setsid`) and keeps the stderr pipe open cannot
   hang the invocation. The bound is a block-prevention guarantee, not a kill
   guarantee: an escaped `setsid()` child CAN survive the invocation — the
   group kill reaches only the child's own process group, and an escaped
   descendant is the connector's own doing. OS-level isolation is the stronger
-  guarantee and is deferred (pursuing it would require a SPEC revision).
+  guarantee and is deferred: pursuing it would require a SPEC revision — SPEC
+  changes go through a SPEC-revision feature document under `odd/tasks/`
+  plus explicit human approval, following the faust skill stage order (as
+  `odd/tasks/faust-spec-revision-execution.md` did).
   The child's stderr
   never rides the JSON-RPC stream: it is discarded, so the protocol stream
   is stdout only. The timeout rule: the `--timeout` context deadline bounds
