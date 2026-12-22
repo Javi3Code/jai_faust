@@ -305,13 +305,82 @@ func VerifyChain(lines []string) error {
 	return err
 }
 
+// prevDigestChunkSize is the size of the trailing chunk prevDigest reads to
+// find the chain link: the last line of the log lives at the end of the
+// file, so reading the whole file (up to MaxBytes, 1 MiB) on every append
+// made a guard batch of L lines over an N-event log O(N·L). The trailing
+// read bounds each append's read cost; when the last line does not fit in
+// the chunk, prevDigest falls back to the full read (correctness over
+// speed on that edge).
+const prevDigestChunkSize = 64 << 10 // 64 KiB
+
 // prevDigest returns the chain link of the event about to be appended: the
 // sha256 of the serialized form of the last event in the live file, or ""
 // when the live file is absent or empty (a fresh log: the chain head carries
 // no prev). It is read BEFORE the rotation, so the chain continues across
 // generations: the first event of a new generation links to the last event
 // of the previous one.
+//
+// The read is stateless — it opens the file and seeks to the end on every
+// call, never caching chain state — so a second process appending between
+// calls cannot make the digest stale. It reads only the trailing
+// prevDigestChunkSize bytes; the semantics are byte-identical to the old
+// whole-file read (last non-empty line, trailing newlines trimmed).
 func (a *Appender) prevDigest() (string, error) {
+	f, err := os.Open(a.path(FileName))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := info.Size()
+	if size == 0 {
+		return "", nil // empty file: the chain head carries no prev
+	}
+	chunkSize := int64(prevDigestChunkSize)
+	if size < chunkSize {
+		chunkSize = size
+	}
+	chunk := make([]byte, chunkSize)
+	if _, err := f.ReadAt(chunk, size-chunkSize); err != nil {
+		return "", err
+	}
+	// Same semantics as the old whole-file read: trim the trailing newline
+	// run; the last line is what follows the last '\n' (or the whole
+	// trimmed data when it carries no '\n').
+	trimmed := bytes.TrimRight(chunk, "\n")
+	if len(trimmed) == 0 {
+		if size > chunkSize {
+			// The trailing newline run is longer than the chunk: the last
+			// non-empty line may sit before the chunk — fall back.
+			return a.prevDigestFull()
+		}
+		return "", nil // the file is newline-only: no prev
+	}
+	if idx := bytes.LastIndexByte(trimmed, '\n'); idx >= 0 {
+		return ChainDigest(trimmed[idx+1:]), nil
+	}
+	if size > chunkSize {
+		// The last line is longer than the trailing chunk: the chunk
+		// holds no '\n', so the last line starts before the chunk —
+		// fall back to the full read (correctness over speed).
+		return a.prevDigestFull()
+	}
+	return ChainDigest(trimmed), nil
+}
+
+// prevDigestFull is the whole-file fallback of prevDigest for the edge
+// where the trailing chunk does not contain the whole last line (the last
+// line, or the trailing newline run, is longer than the chunk). It is the
+// original implementation: read the whole file, take the last non-empty
+// line, digest it.
+func (a *Appender) prevDigestFull() (string, error) {
 	data, err := os.ReadFile(a.path(FileName))
 	if err != nil {
 		if os.IsNotExist(err) {
