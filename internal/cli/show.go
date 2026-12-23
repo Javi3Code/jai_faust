@@ -99,6 +99,26 @@ type showData struct {
 	// declares composition.refs, omitted otherwise so an undeclared manifest's
 	// envelope is byte-identical.
 	Composition *manifest.CompositionProvenance `json:"composition,omitempty"`
+	// Profiles is the additive discovery surface (faust-profiles T3, S5): the
+	// manifest's declared profiles with their inheritance, so a consumer can
+	// discover which profiles exist and how they inherit instead of reading the
+	// raw YAML ("el que llegue sabrá cuál debe usar o descubrir"). Present only
+	// when the manifest declares profiles, omitted otherwise so an undeclared
+	// manifest's envelope is byte-identical. It lists the DECLARED profiles
+	// (the selection's input), independent of any --profile selection; when a
+	// profile is selected the composed effective manifest does not carry the
+	// profiles member, so this face is built from the manifest as declared.
+	Profiles []showProfile `json:"profiles,omitempty"`
+}
+
+// showProfile is the JSON face of one declared profile for discovery (S5):
+// the profile's name (its identity and --profile selector) and its declared
+// inherits (the inheritance, an empty array — never null — when it stands
+// alone). Declarative knowledge: discovery only, never a grant and never an
+// activation.
+type showProfile struct {
+	Name     string   `json:"name"`
+	Inherits []string `json:"inherits"`
 }
 
 type showCmd struct {
@@ -331,6 +351,34 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	if code := manifestFailure("show", f, res, stdout); code != 0 {
 		return code
 	}
+	// faust-profiles T3 (S5 + the CLI surface of S2/S6): the show face computes
+	// from the EFFECTIVE profile-composed config when --profile selects one. The
+	// selected profiles compose over the base manifest (the standard, the bottom
+	// layer) through the one resolver — manifest.ResolveProfilesWithProvenance
+	// (combinatoria: later selections override earlier ones, last wins; each
+	// profile first resolved against its inherits chain). The base is ALWAYS the
+	// bottom layer: members a selected profile does not declare fall through to
+	// it. No --profile = the base manifest, byte-identical. Every profile failure
+	// (profile_not_found, composition_cycle, composition_depth, decode errors)
+	// fails closed through the same manifestFailure path: the named
+	// config_invalid, exit 2, no new exit code. The composed effective manifest
+	// does not carry the profiles member (the selection is consumed) nor the
+	// composition member, so the composition block below is effectively skipped
+	// when a profile is selected (combining the two axes is a later unit); with
+	// no --profile the composition path is untouched. The DECLARED profiles are
+	// captured before resolution for the discovery face (the effective manifest
+	// drops the profiles member).
+	declaredProfiles := res.Manifest.Profiles
+	var prov *manifest.CompositionProvenance
+	if len(f.Profiles) > 0 {
+		composed, p, iss := manifest.ResolveProfilesWithProvenance(res.Manifest, f.Profiles)
+		if len(iss) > 0 {
+			res.Violations = append(res.Violations, iss...)
+			return manifestFailure("show", f, res, stdout)
+		}
+		res.Manifest = composed
+		prov = p
+	}
 	// faust-composition-resolver L3(a): the show face computes from the
 	// EFFECTIVE composed config, exactly like the session faces
 	// (session.resolveSession): when the nearest manifest declares
@@ -348,7 +396,6 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	// fingerprint of the composed document); the show face serves it
 	// additively as data.composition, the same record the session face
 	// serves, and --composed-yaml re-emits the composed document itself.
-	var prov *manifest.CompositionProvenance
 	if res.Manifest.Composition != nil && len(res.Manifest.Composition.Refs) > 0 {
 		composed, p, iss := manifest.ResolveCompositionWithProvenance(res.Manifest, res.ManifestPath)
 		if len(iss) > 0 {
@@ -459,7 +506,7 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 			Schema:   "faust/v1",
 			Command:  "show",
 			OK:       true,
-			Data:     buildShowData(res, prov),
+			Data:     buildShowData(res, prov, declaredProfiles),
 			Warnings: warnings,
 			Error:    nil,
 			Meta:     Meta{ExitCode: 0},
@@ -467,7 +514,7 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 		})
 		return 0
 	default:
-		renderShowText(m, res.Warnings, note, stdout)
+		renderShowText(m, declaredProfiles, res.Warnings, note, stdout)
 		return 0
 	}
 }
@@ -534,7 +581,7 @@ func checksGrantNote(m *manifest.Manifest, repoRoot string) string {
 	return fmt.Sprintf("declared checks: not granted on this machine (%s); `jai_faust grant --allow %s` grants them", capabilityRef(checkSet), baseline.CheckSetID)
 }
 
-func buildShowData(res *validate.Result, prov *manifest.CompositionProvenance) showData {
+func buildShowData(res *validate.Result, prov *manifest.CompositionProvenance, declaredProfiles []manifest.Profile) showData {
 	m := res.Manifest
 	d := showData{
 		ManifestPath: res.ManifestPath,
@@ -735,10 +782,20 @@ func buildShowData(res *validate.Result, prov *manifest.CompositionProvenance) s
 	// declares no composition.refs, so the key is omitted and an undeclared
 	// manifest's envelope is byte-identical.
 	d.Composition = prov
+	// faust-profiles T3 (S5): the discovery face rides additively — the declared
+	// profiles with their inheritance, so a consumer can discover which profiles
+	// exist and how they inherit. The slice stays nil when the manifest declares
+	// no profiles, so the key is omitted and an undeclared manifest's envelope
+	// is byte-identical. Built from the manifest as declared (declaredProfiles),
+	// independent of any --profile selection: the composed effective manifest
+	// drops the profiles member, so this face never reads it from m.
+	for _, p := range declaredProfiles {
+		d.Profiles = append(d.Profiles, showProfile{Name: p.Name, Inherits: nonNilStrings(p.Inherits)})
+	}
 	return d
 }
 
-func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.Writer) {
+func renderShowText(m *manifest.Manifest, declaredProfiles []manifest.Profile, warnings []string, note string, w io.Writer) {
 	fmt.Fprintf(w, "%s (%s)\n", m.Short, m.Name)
 	fmt.Fprintf(w, "purpose: %s\n", m.Purpose)
 	fmt.Fprintf(w, "path: %s\n", m.Path)
@@ -1096,6 +1153,24 @@ func renderShowText(m *manifest.Manifest, warnings []string, note string, w io.W
 		}
 		if ap.Why != "" {
 			fmt.Fprintf(w, "  why: %s\n", agentsLineSafe(ap.Why))
+		}
+	}
+	// faust-profiles T3 (S5): the discovery face — the declared profiles with
+	// their inheritance, so a consumer can discover which profiles exist and how
+	// they inherit ("el que llegue sabrá cuál debe usar o descubrir"). Rendered
+	// only when the manifest declares profiles, so a manifest without them is
+	// byte-identical. Built from the manifest as declared (declaredProfiles),
+	// independent of any --profile selection. Declarative knowledge: discovery
+	// only, never a grant and never an activation.
+	if len(declaredProfiles) > 0 {
+		fmt.Fprintln(w, "\nprofiles:")
+		for _, p := range declaredProfiles {
+			fmt.Fprintf(w, "  - %s\n", agentsLineSafe(p.Name))
+			if len(p.Inherits) > 0 {
+				fmt.Fprintf(w, "    inherits: %s\n", agentsLineSafe(strings.Join(p.Inherits, ", ")))
+			} else {
+				fmt.Fprintf(w, "    inherits: -\n")
+			}
 		}
 	}
 	if note != "" {
@@ -1957,10 +2032,12 @@ func joinOrNone(items []string) string {
 
 // plainShowBody renders the same body plain show renders — header plus every
 // declared section — without the machine-state note or the warnings tail, so
-// the no-match fallback stays a pure function of the manifest.
+// the no-match fallback stays a pure function of the manifest. The profiles
+// discovery face is a plain-show discovery surface, not a contract section, so
+// the task-slice fallback does not carry it (nil declared profiles).
 func plainShowBody(m *manifest.Manifest) string {
 	var b strings.Builder
-	renderShowText(m, nil, "", &b)
+	renderShowText(m, nil, nil, "", &b)
 	return b.String()
 }
 

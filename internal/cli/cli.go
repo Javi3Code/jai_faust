@@ -60,6 +60,13 @@ type flags struct {
 	// manifest as Faust YAML (faust-external-review-consolidation T2/S2).
 	ComposedYAML bool
 	Routes       bool // --routes: show lists the declared context.tasks routes deterministically (faust-audit-round2 S2)
+	// Profiles is the --profile selection (faust-profiles T3, S5 + the CLI
+	// surface of S2/S6): the ordered list of profile names selected via
+	// --profile (repeatable, comma-separated) on the read commands that resolve
+	// the effective manifest (show, session, validate). Combinatoria: later
+	// selections override earlier ones (last wins). Empty = the base manifest
+	// (the standard), byte-identical to before the flag existed.
+	Profiles []string
 	// Schema-tree flags declared for show but never implemented
 	// (faust-audit-round2 S6, R3-001): the parser accepts them only in the
 	// argv shapes where show --routes can pair with them, and the combination
@@ -248,6 +255,7 @@ Add/edit/rm flags:
   --if-exists        rm: exit 0 with no write when the key is absent
 
 Show flags:
+  --profile <name>   show|session|validate: select the named profile(s) composed over the base manifest (the standard, the bottom layer) — --profile a,b (or repeated) combines in order, last wins (combinatoria); each profile is first resolved against its inherits chain (multiple inheritance). The base is ALWAYS the bottom layer: members a selected profile does not declare fall through to it. No --profile = the base manifest, byte-identical. show also lists the available profiles + their inheritance (discovery: data.profiles on --json, a profiles section in text). Profile resolution failures (profile_not_found, composition_cycle, composition_depth, decode errors) exit 2 (fail-closed, reusing config_invalid — no new exit code). The flag belongs to show, session and validate alone — every other command refuses it.
   --task <s>         show: render only the contract sections that context.tasks routes to tasks like <s>, measured against a token budget, plus the additive compact digest (route, sections, commands, boundaries, capability/grant status) in data.digest and the additive matched_route_ids (every route id whose triggers match <s>, in declaration order; [] when none match); a task matching no route falls back to the full render, marked route: none; plan: embed the same slice, digest included, under data.task_slice for a one-call landing (read-only); launch: select the prompts[] whose when==task_match triggers match <s> (lowercase substring, the context.tasks rule) into the provisioning document — the when==always prompts are always selected and when==check_failed never is; without --task only the always prompts are selected
   --mode <pointer|compiled>  show|init --agents-md: pointer emits a short block naming the contract and the commands that expand it (no compiled copy to rot); compiled is the default and the full delivery block; show is read-only, init installs the chosen block atomically and idempotently
   --cost             show --agents-md: report the deterministic token cost of the rendered block on stderr —
@@ -274,6 +282,7 @@ Detect flags:
   3 not_found; repeated invocations are byte-identical and write nothing.
 
 Session flags:
+  --profile <name>   session: select the named profile(s) composed over the nearest manifest (the base, the bottom layer) before section composition — --profile a,b (or repeated) combines in order, last wins (combinatoria). The base is ALWAYS the bottom layer: members a selected profile does not declare fall through to it. No --profile = the nearest manifest, byte-identical. Profile resolution failures exit 2 (fail-closed). See the Show flags section for the full contract.
   --parent <dir>   session: the optional parent repository root; sections absent
                    in the nearest manifest fall back to it (fail-closed: a
                    missing or invalid --parent manifest is exit 2). The flag
@@ -681,7 +690,7 @@ var valueFlagNames = map[string]bool{
 	"--timeout": true, "--signal": true, "--watch": true, "--service": true,
 	"--stage": true, "--lock": true, "--allow": true, "--revoke": true,
 	"--hook": true, "--ref": true, "--only": true, "--task": true, "--mode": true,
-	"--parent": true, "--request": true,
+	"--parent": true, "--request": true, "--profile": true,
 }
 
 // commandToken returns the first positional argument (the command name),
@@ -753,6 +762,15 @@ func suiteSubcommand(args []string) string {
 	return ""
 }
 
+// splitProfileSelection splits one --profile value into its ordered selection:
+// comma-separated names (`--profile a,b` selects a then b, last wins). The
+// segments ride verbatim — no trimming, no empty filtering — so an unknown or
+// empty name fails closed at resolution (profile_not_found, exit 2), never a
+// silent normalization. The documented form is `a,b` without spaces.
+func splitProfileSelection(value string) []string {
+	return strings.Split(value, ",")
+}
+
 // parseFlags parses argv. Init-only flags (--name, --short, --purpose, --path,
 // --stack, --print, --force) are accepted only when the command is init;
 // every other command rejects them as unknown flags (usage, exit 1), so a
@@ -775,6 +793,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	checkCmd := cmdName == "check"
 	deltaCmd := cmdName == "delta"
 	showCmd := cmdName == "show"
+	validateCmd := cmdName == "validate"
 	planCmd := cmdName == "plan"
 	launchCmd := cmdName == "launch"
 	sessionCmd := cmdName == "session"
@@ -971,6 +990,22 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				i++
 				f.Task = args[i]
 				f.HasTask = true
+			case "--profile":
+				// faust-profiles T3 (S5 + the CLI surface of S2/S6): --profile
+				// belongs to the read commands that resolve the effective manifest
+				// (show, session, validate) alone — it selects the named profile(s)
+				// composed over the base manifest (the standard, the bottom layer).
+				// Every other command keeps the plain unknown-flag refusal. The
+				// flag is repeatable and comma-separated: `--profile a,b` (or
+				// repeated) combines in order, last wins (combinatoria).
+				if !showCmd && !sessionCmd && !validateCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				if i+1 >= len(args) {
+					return f, positional, fmt.Errorf("flag needs an argument: %s", a)
+				}
+				i++
+				f.Profiles = append(f.Profiles, splitProfileSelection(args[i])...)
 			case "--mode":
 				if !showCmd && !initCmd {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
@@ -1342,6 +1377,24 @@ func runValidate(f flags, positional []string, stdout io.Writer) int {
 	applyIndexUniqueness(f, res)
 	if code := manifestFailure("validate", f, res, stdout); code != 0 {
 		return code
+	}
+	// faust-profiles T3 (S5 + the CLI surface of S2/S6): --profile resolves the
+	// effective manifest and validates the selection. The base manifest
+	// (including the profiles section, validated at decode) already passed;
+	// manifest.ResolveProfiles composes the selected profiles over the base (the
+	// bottom layer) and fails closed on an unknown selection, an inherits cycle
+	// or a chain beyond the depth bound (profile_not_found, composition_cycle,
+	// composition_depth — exit 2, reusing the config_invalid class, no new exit
+	// code). The composed effective manifest does not carry the profiles member;
+	// the success face reports it (the active profile's name is the effective
+	// manifest name). No --profile = the base manifest, byte-identical.
+	if len(f.Profiles) > 0 {
+		effective, iss := manifest.ResolveProfiles(res.Manifest, f.Profiles)
+		if len(iss) > 0 {
+			res.Violations = append(res.Violations, iss...)
+			return manifestFailure("validate", f, res, stdout)
+		}
+		res.Manifest = effective
 	}
 
 	if f.JSON {

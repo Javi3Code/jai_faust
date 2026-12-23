@@ -78,7 +78,7 @@ func runSession(f flags, prog string, positional []string, stdout, stderr io.Wri
 		}
 	}
 
-	s, err := session.Resolve(session.Options{RepoRoot: repoRoot, ParentRoot: f.Parent})
+	s, err := session.Resolve(session.Options{RepoRoot: repoRoot, ParentRoot: f.Parent, Profiles: f.Profiles})
 	if err != nil {
 		// An invalid manifest, an unreadable manifest or an unusable grants
 		// file: config_invalid (2), the same class every core reader serves.
@@ -253,21 +253,9 @@ type sessionNearestData struct {
 // declaration: it comes from the nearest manifest only and never composes
 // across --parent.
 func nearestManifestBudgets(f flags, manifestPath string, stdout io.Writer) (*sessionBudgets, int) {
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		// An I/O failure reading the manifest: config_invalid (2), but an
-		// unreadable file — never reported as a manifest violation.
-		return nil, sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestUnreadableNext(), stdout)
-	}
-	m, issues := manifest.Parse(data)
-	if len(issues) > 0 {
-		// A re-read that decodes with issues: a manifest violation,
-		// config_invalid (2), never a silent omission of the additive key.
-		msgs := make([]string, 0, len(issues))
-		for _, iss := range issues {
-			msgs = append(msgs, iss.Code+": "+iss.Message)
-		}
-		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
+	m, code := nearestManifestEffective(f, manifestPath, stdout)
+	if code != 0 {
+		return nil, code
 	}
 	if m.Budgets == nil {
 		// The absence floor: a genuinely budget-free manifest yields nil
@@ -297,21 +285,9 @@ func nearestManifestBudgets(f flags, manifestPath string, stdout io.Writer) (*se
 // per-manifest declaration: it comes from the nearest manifest only and
 // never composes across --parent (the same rule budgets follow).
 func nearestManifestHooks(f flags, manifestPath string, stdout io.Writer) (*hooksFace, int) {
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		// An I/O failure reading the manifest: config_invalid (2), but an
-		// unreadable file — never reported as a manifest violation.
-		return nil, sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestUnreadableNext(), stdout)
-	}
-	m, issues := manifest.Parse(data)
-	if len(issues) > 0 {
-		// A re-read that decodes with issues: a manifest violation,
-		// config_invalid (2), never a silent omission of the additive key.
-		msgs := make([]string, 0, len(issues))
-		for _, iss := range issues {
-			msgs = append(msgs, iss.Code+": "+iss.Message)
-		}
-		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
+	m, code := nearestManifestEffective(f, manifestPath, stdout)
+	if code != 0 {
+		return nil, code
 	}
 	return hooksFaceFrom(m), 0
 }
@@ -330,21 +306,9 @@ func nearestManifestHooks(f flags, manifestPath string, stdout io.Writer) (*hook
 // only and never composes across --parent (the same rule budgets and hooks
 // follow).
 func nearestManifestHarness(f flags, manifestPath string, stdout io.Writer) ([]harnessStageFace, int) {
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		// An I/O failure reading the manifest: config_invalid (2), but an
-		// unreadable file — never reported as a manifest violation.
-		return nil, sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestUnreadableNext(), stdout)
-	}
-	m, issues := manifest.Parse(data)
-	if len(issues) > 0 {
-		// A re-read that decodes with issues: a manifest violation,
-		// config_invalid (2), never a silent omission of the additive key.
-		msgs := make([]string, 0, len(issues))
-		for _, iss := range issues {
-			msgs = append(msgs, iss.Code+": "+iss.Message)
-		}
-		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
+	m, code := nearestManifestEffective(f, manifestPath, stdout)
+	if code != 0 {
+		return nil, code
 	}
 	return harnessFaceFrom(m), 0
 }
@@ -363,21 +327,9 @@ func nearestManifestHarness(f flags, manifestPath string, stdout io.Writer) ([]h
 // and never composes across --parent (the same rule budgets, hooks and
 // harness follow).
 func nearestManifestACP(f flags, manifestPath string, stdout io.Writer) (*acpFace, int) {
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		// An I/O failure reading the manifest: config_invalid (2), but an
-		// unreadable file — never reported as a manifest violation.
-		return nil, sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestUnreadableNext(), stdout)
-	}
-	m, issues := manifest.Parse(data)
-	if len(issues) > 0 {
-		// A re-read that decodes with issues: a manifest violation,
-		// config_invalid (2), never a silent omission of the additive key.
-		msgs := make([]string, 0, len(issues))
-		for _, iss := range issues {
-			msgs = append(msgs, iss.Code+": "+iss.Message)
-		}
-		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
+	m, code := nearestManifestEffective(f, manifestPath, stdout)
+	if code != 0 {
+		return nil, code
 	}
 	return acpFaceFrom(m), 0
 }
@@ -396,21 +348,9 @@ func nearestManifestACP(f flags, manifestPath string, stdout io.Writer) (*acpFac
 // composes across --parent (the same rule budgets, hooks, harness and acp
 // follow).
 func nearestManifestMemory(f flags, manifestPath string, stdout io.Writer) (*memoryFace, int) {
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		// An I/O failure reading the manifest: config_invalid (2), but an
-		// unreadable file — never reported as a manifest violation.
-		return nil, sessionConfigInvalidFailure(f, err.Error(), manifestPath, manifestUnreadableNext(), stdout)
-	}
-	m, issues := manifest.Parse(data)
-	if len(issues) > 0 {
-		// A re-read that decodes with issues: a manifest violation,
-		// config_invalid (2), never a silent omission of the additive key.
-		msgs := make([]string, 0, len(issues))
-		for _, iss := range issues {
-			msgs = append(msgs, iss.Code+": "+iss.Message)
-		}
-		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
+	m, code := nearestManifestEffective(f, manifestPath, stdout)
+	if code != 0 {
+		return nil, code
 	}
 	return memoryFaceFrom(m), 0
 }
@@ -430,6 +370,28 @@ func nearestManifestMemory(f flags, manifestPath string, stdout io.Writer) (*mem
 // manifest only and never composes across --parent (the same rule budgets,
 // hooks, harness, acp and memory follow).
 func nearestManifestAgentProfile(f flags, manifestPath string, stdout io.Writer) (*agentProfileFace, int) {
+	m, code := nearestManifestEffective(f, manifestPath, stdout)
+	if code != 0 {
+		return nil, code
+	}
+	return agentProfileFaceFrom(m), 0
+}
+
+// nearestManifestEffective reads the nearest manifest the session was composed
+// from and returns the EFFECTIVE manifest the session faces compute from: the
+// base manifest, with the --profile selection composed over it when one is
+// given (faust-profiles T3, S5 + the CLI surface of S2/S6 — the same resolver
+// session.Resolve applies, so the additive nearest-manifest faces agree with
+// the resolved session document). Fail-closed (mirrors the R1-003 hooks fix):
+// session.Resolve has already decoded the file successfully, so a re-read
+// failure or a decode issue is unreachable in practice — but it is never a
+// silent nil either: an I/O failure is config_invalid (2) classified as an
+// unreadable manifest, a re-read that decodes with issues is config_invalid
+// (2) carrying the violation text, and a profile resolution failure is
+// config_invalid (2) carrying the profile issue — the same classifications the
+// individual faces use. An empty selection is the identity: the base manifest
+// is returned unchanged, byte-identical to before the flag existed.
+func nearestManifestEffective(f flags, manifestPath string, stdout io.Writer) (*manifest.Manifest, int) {
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
 		// An I/O failure reading the manifest: config_invalid (2), but an
@@ -446,7 +408,22 @@ func nearestManifestAgentProfile(f flags, manifestPath string, stdout io.Writer)
 		}
 		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
 	}
-	return agentProfileFaceFrom(m), 0
+	if len(f.Profiles) > 0 {
+		// faust-profiles T3: compose the --profile selection over the base
+		// manifest (the bottom layer) so the additive faces agree with the
+		// resolved session document. Fail-closed: a profile resolution failure
+		// is config_invalid (2), carrying the profile issue.
+		effective, iss := manifest.ResolveProfiles(m, f.Profiles)
+		if len(iss) > 0 {
+			msgs := make([]string, 0, len(iss))
+			for _, i := range iss {
+				msgs = append(msgs, i.Code+": "+i.Message)
+			}
+			return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
+		}
+		return effective, 0
+	}
+	return m, 0
 }
 
 // sessionFailure writes the failure envelope (JSON) or the message line
