@@ -952,6 +952,71 @@ func manifestSchema() map[string]any {
 		"description": "Optional composition section (faust-composition-resolver T1/S1): {refs} — an ordered list of paths to other Faust manifests this manifest composes with, relative to the referring manifest's directory (SPEC §13 principle 5: declarative composition). The composed effective manifest is what the session faces compute from: later refs override earlier refs, the referring manifest's own members override all refs (nearest wins), and LIST members are REPLACED by the nearest layer that sets them, never concatenated. Cycle (composition_cycle) and depth (composition_depth, limit 8) fail closed with exit 2, like every composition failure. A manifest without the section behaves byte-identically everywhere.",
 	}
 
+	// profilesSchema (faust-profiles T1/S2, S2/S3/S6): the additive profiles
+	// member. An ordered list of named faust-yaml fragments nested INLINE
+	// within the manifest — each profile carries every base faust field
+	// inline (the same subschemas as the root, reused so the served schema
+	// cannot drift from the decoder) plus the one profile-only member
+	// inherits. name is the required unique identity (the --profile selector
+	// and the effective manifest name when active); version is fixed at the
+	// base (a profile declaring a version other than "1" is decode_error,
+	// exit 2). ResolveProfiles composes the selected profiles over the base
+	// manifest (the default bottom layer), reusing the composition merge:
+	// selection order is the composition order (last wins), each profile
+	// first resolved against its inherits chain, LIST members REPLACED
+	// wholesale, fail-closed (composition_cycle / composition_depth, exit 2).
+	// Profiles never grant, never activate — no capability, no new exit code.
+	profilesSchema := map[string]any{
+		"type": "array",
+		"items": map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"name"},
+			"properties": map[string]any{
+				"name": map[string]any{
+					"type": "string", "minLength": 1,
+					"description": "The profile's identity: required, unique within the section (profile_name_dup), the --profile selector and the effective manifest name when the profile is active.",
+				},
+				"inherits": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optional: the profiles this profile inherits from (multiple inheritance). Each inherited profile is itself resolved (recursively) first, the inherited profiles compose in declaration order (last wins) and the profile's own members override all of them (nearest wins). An entry naming an undeclared profile is profile_inherit_unknown, an empty entry is decode_error, an inherits cycle is composition_cycle and a chain beyond the depth limit of 8 is composition_depth — all exit 2, fail closed, reusing the composition codes. The member is consumed by the resolution and never rides into the composed effective manifest.",
+				},
+				"version": map[string]any{
+					"type": "integer", "enum": []int{1},
+					"description": "The contract version is fixed at the base (\"1\"): a profile cannot change it. A profile declaring a version other than the base is decode_error (exit 2, fail-closed at decode). Absent: the base version applies.",
+				},
+				"short":              map[string]any{"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,15}$", "description": "The base short member, as a fragment member: when the profile is active and declares it, it composes into the effective manifest."},
+				"purpose":            map[string]any{"type": "string", "description": "The base purpose member, as a fragment member."},
+				"path":               map[string]any{"type": "string", "description": "The base path member, as a fragment member. " + varNote},
+				"stack":              map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The base stack member, as a fragment member: LIST members are REPLACED wholesale by the nearest layer that declares them, never concatenated."},
+				"commands":           commandsSchema,
+				"services":           servicesSchema,
+				"boundaries":         boundariesSchema,
+				"tooling":            toolingSchema,
+				"tools":              toolsSchema,
+				"handoff":            handoffSchema,
+				"context":            contextSchema,
+				"prompts":            promptsSchema,
+				"jobs":               jobsSchema,
+				"procedures":         proceduresSchema,
+				"hooks":              hooksSchema,
+				"harness":            harnessSchema,
+				"memory":             memorySchema,
+				"acp":                acpSchema,
+				"setup":              setupSchema,
+				"verification":       verificationSchema,
+				"budgets":            budgetsSchema,
+				"agent_profile":      agentProfileSchema,
+				"audit":              auditSchema,
+				"guard":              guardSchema,
+				"composition":        compositionSchema,
+				"registry_signature": map[string]any{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "The base registry_signature member, as a fragment member. The root document's signature is verified against the raw document bytes; a profile-level value is fragment data composed into the effective manifest."},
+			},
+		},
+		"description": "Optional profiles section (faust-profiles T1/S2, S2/S3/S6): an ordered list of named faust-yaml fragments nested INLINE within the manifest — \"faust yaml dentro de faust yaml\". Each profile carries every base faust field inline plus the one profile-only member inherits; name is the required unique identity (the --profile selector and the effective manifest name when active); version is fixed at the base. ResolveProfiles composes the selected profiles over the base manifest (the default bottom layer, the \"standard\"): selection order is the composition order (combinatoria, last wins), each profile first resolved against its inherits chain (multiple inheritance, resolved recursively first), reusing the composition merge — nearest-wins, LIST members REPLACED wholesale, fail-closed. An unknown member under a profile is unknown_field (exit 2); a profile declaring a version other than the base \"1\" is decode_error (exit 2); an unknown selection, an inherits cycle (composition_cycle) or a chain beyond the depth limit of 8 (composition_depth) fail closed with exit 2. Profiles never grant, never activate — no capability, no new exit code. A manifest without the section behaves byte-identically everywhere.",
+	}
+
 	return map[string]any{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"title":   "jai_faust.yml",
@@ -988,6 +1053,7 @@ func manifestSchema() map[string]any {
 			"audit":         auditSchema,
 			"guard":         guardSchema,
 			"composition":   compositionSchema,
+			"profiles":      profilesSchema,
 			"registry_signature": map[string]any{
 				"type":        "string",
 				"pattern":     "^sha256:[0-9a-f]{64}$",

@@ -376,8 +376,12 @@ func violationCodes() map[string]string {
 		"agent_inherit_unknown": "A tooling.agents[].inherits entry names an agent no tooling.agents entry declares (Faust Agent Spec): inheritance addresses declared agents, like jobs[].depends_on. Reported at decode time, exit 2.",
 		"agent_inherit_cycle":   "A tooling.agents[].inherits chain contains a cycle (Faust Agent Spec): the inheritance graph must be acyclic, like the job dependency graph. Reported at decode time, exit 2.",
 		"agent_inherit_depth":   "A tooling.agents[].inherits chain exceeds the depth limit of 8 (Faust Agent Spec, consistent with the composition depth limit): the chain itself is depth 1, so a chain of exactly 8 agents resolves clean and the next link fails. Reported at decode time, exit 2.",
-		"unknown_tool_cost":     "A tools.allowed cost is outside the documented enum cheap|moderate|expensive (T7): the enum lives in code and the served schema derives from it, so a manifest can use a cost, never invent one.",
-		"unknown_handoff_item":  "A handoff.must_report item is outside the documented vocabulary changed_files|proof|assumptions|open_loops (T7): the vocabulary lives in code and a manifest can use an item, never invent one.",
+		// faust-profiles T1 (odd/tasks/faust-profiles.md, S2/S3/S6): the
+		// profiles member codes, fail-closed at decode time (exit 2).
+		"profile_name_dup":        "Two profiles[] entries share a name (faust-profiles T1): a profile's name is its identity and its --profile selector, so it must be unique. Reported at decode time, exit 2.",
+		"profile_inherit_unknown": "A profiles[].inherits entry names a profile no profiles[] entry declares (faust-profiles T1): inheritance addresses declared profiles, like jobs[].depends_on. Reported at decode time, exit 2.",
+		"unknown_tool_cost":       "A tools.allowed cost is outside the documented enum cheap|moderate|expensive (T7): the enum lives in code and the served schema derives from it, so a manifest can use a cost, never invent one.",
+		"unknown_handoff_item":    "A handoff.must_report item is outside the documented vocabulary changed_files|proof|assumptions|open_loops (T7): the vocabulary lives in code and a manifest can use an item, never invent one.",
 		// v5 provisioning (W1 of odd/tasks/faust-v5-provisioning.md): the
 		// prompts[] and jobs[] declaration codes, fail-closed at decode time.
 		"prompt_id_dup":       "Two prompts[] entries share an id (v5 provisioning): prompt ids address prompts, so they must be unique. Reported at decode time, exit 2.",

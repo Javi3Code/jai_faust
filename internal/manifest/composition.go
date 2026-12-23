@@ -116,6 +116,14 @@ type CompositionProvenance struct {
 	// Sources are the contributing layers in merge order (refs in declaration
 	// order, then the referring manifest itself); never nil.
 	Sources []CompositionSource `json:"sources"`
+	// Profiles is the additive profiles-resolution record (faust-profiles
+	// T2): one entry per SELECTED profile, in selection order (the merge
+	// order), recording which top-level members that profile's fragment
+	// contributed to the composed effective manifest (the nearest layer that
+	// declares a member wins). Nil for composition resolutions — the key is
+	// absent from their JSON (additive-only: existing consumers are
+	// unchanged).
+	Profiles []ProfileSource `json:"profiles,omitempty"`
 }
 
 // validateComposition fails closed at decode time like the rest of the

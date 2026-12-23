@@ -165,6 +165,23 @@ type Manifest struct {
 	// and omitempty: a manifest without the section decodes and encodes
 	// exactly as before.
 	Composition *Composition `yaml:"composition,omitempty"`
+	// Profiles is the additive profiles member (faust-profiles T1/S2,
+	// S2/S3/S6): the optional top-level profiles list — named faust-yaml
+	// fragments nested INLINE within the manifest, combinable
+	// ("combinatoria"), with optional (multiple) inheritance and no
+	// "current"/default marker. Each profile carries every base faust
+	// manifest field inline (a full faust-yaml fragment) plus the one
+	// profile-only member inherits; name is the required unique identity —
+	// the profile's identity, its --profile selector and its effective
+	// manifest name when active. ResolveProfiles composes the selected
+	// profiles over this base manifest (the default bottom layer), reusing
+	// the composition merge: selection order is the composition order (last
+	// wins), each profile first resolved against its inherits chain, LIST
+	// members REPLACED wholesale, fail-closed (composition_cycle /
+	// composition_depth, exit 2). Profiles never grant, never activate — no
+	// capability, no new exit code. Optional and omitempty: a manifest
+	// without the section decodes and encodes exactly as before.
+	Profiles []Profile `yaml:"profiles,omitempty"`
 	// RegistrySignature is the optional T43/S11 integrity attestation: a
 	// top-level string "sha256:<64 lowercase hex>" over the canonical form of
 	// the manifest (RegistrySignatureDigest). Optional and additive: absent
@@ -567,6 +584,14 @@ type rawManifest struct {
 	// struct gives unknown-member rejection (unknown_field) and type
 	// rejection (decode_error for a non-list refs) at every level for free.
 	Composition *Composition `yaml:"composition,omitempty"`
+	// Profiles mirrors Manifest.Profiles for the strict top-level decode
+	// (faust-profiles T1/S2): each entry is a rawProfile — the closed member
+	// set (unknown_field) and the member types (decode_error) come from the
+	// struct decode for free, and the hand-decoded sections (boundaries,
+	// tooling, hooks, memory, acp, agent_profile) and the commands union go
+	// through the same decoders the root uses, so a profile is a full
+	// faust-yaml fragment with the root's strictness.
+	Profiles []rawProfile `yaml:"profiles,omitempty"`
 	// RegistrySignature mirrors Manifest.RegistrySignature for strict decode.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
 }
@@ -692,69 +717,24 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		m.Tooling = tooling
 	}
 
-	keys := make([]string, 0, len(raw.Commands))
-	for k := range raw.Commands {
-		keys = append(keys, k)
+	// profiles is decoded from the raw mirror (faust-profiles T1/S2): each
+	// profile is a full faust-yaml fragment — every base field inline plus
+	// inherits — strict-decoded with the same semantics as the rest of the
+	// document (the closed member set by the struct decode, the hand-decoded
+	// sections and the commands union by the same decoders the root uses).
+	// Declarative knowledge: never granted, never activated.
+	if raw.Profiles != nil {
+		profiles, iss := decodeProfiles(raw.Profiles)
+		issues = append(issues, iss...)
+		m.Profiles = profiles
 	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		node := raw.Commands[key]
-		cmd := &Command{}
-		switch node.Kind {
-		case yaml.ScalarNode:
-			switch node.Tag {
-			case "!!str", "!!null":
-				cmd.Shorthand = node.Value
-			default:
-				issues = append(issues, Issue{
-					Code:    "decode_error",
-					Message: fmt.Sprintf("commands.%s must be a string or an object", key),
-					Field:   "commands." + key,
-				})
-			}
-		case yaml.MappingNode:
-			b, merr := yaml.Marshal(node)
-			if merr != nil {
-				issues = append(issues, Issue{
-					Code:    "decode_error",
-					Message: fmt.Sprintf("commands.%s: %v", key, merr),
-					Field:   "commands." + key,
-				})
-				break
-			}
-			sub := yaml.NewDecoder(bytes.NewReader(b))
-			sub.KnownFields(true)
-			if serr := sub.Decode(cmd); serr != nil {
-				var ste *yaml.TypeError
-				if errors.As(serr, &ste) {
-					for _, e := range ste.Errors {
-						code := "decode_error"
-						if strings.Contains(e, "not found in type") {
-							code = "unknown_field"
-						}
-						issues = append(issues, Issue{
-							Code:    code,
-							Message: e,
-							Field:   "commands." + key,
-						})
-					}
-				} else {
-					issues = append(issues, Issue{
-						Code:    "decode_error",
-						Message: serr.Error(),
-						Field:   "commands." + key,
-					})
-				}
-			}
-		default:
-			issues = append(issues, Issue{
-				Code:    "decode_error",
-				Message: fmt.Sprintf("commands.%s must be a string or an object", key),
-				Field:   "commands." + key,
-			})
-		}
-		m.Commands[key] = cmd
-	}
+
+	// The commands map is decoded through the shared strict decoder (the
+	// string-or-object union of SPEC §3.3), reused by the profiles member so
+	// a profile's commands get the root's exact semantics.
+	cmds, cmdIss := decodeCommandMap(raw.Commands, "commands")
+	m.Commands = cmds
+	issues = append(issues, cmdIss...)
 
 	// ── context.tasks validation (T6) ────────────────────────────────────
 	// Routing declarations fail closed at decode time: an unknown section,
@@ -855,6 +835,16 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	// nothing; the member types and the closed member set are enforced by
 	// the strict decoder itself.
 	issues = append(issues, validateComposition(m.Composition)...)
+	// faust-profiles T1/S2: the profiles member fails closed at decode time
+	// like the rest of the document — a missing or duplicate name, a version
+	// other than the base "1" and an inherits entry that is empty or names
+	// an undeclared profile are reported as Issues, so every manifest reader
+	// (validate, show, guard, …) exits 2 on them. Cycle detection and the
+	// depth bound are the resolver's (composition_cycle/composition_depth).
+	// An absent section is the default (no profiles) and reports nothing.
+	if len(m.Profiles) > 0 {
+		issues = append(issues, validateProfiles(m.Profiles)...)
+	}
 
 	// ── registry_signature verification (T43/S11) ────────────────────────
 	// Optional field, fail-closed when present: verify against the raw
@@ -865,6 +855,86 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		}
 	}
 	return m, issues
+}
+
+// decodeCommandMap strictly decodes a commands map: each value is a bare
+// string (the shorthand form, SPEC §3.3) or an object {cmd, ...} with the
+// closed member set (unknown members are unknown_field, type errors are
+// decode_error). fieldPrefix names the member for the issue field paths
+// ("commands" at the root, "profiles[i].commands" under a profile). A key
+// whose value cannot be decoded still gets an entry (the empty Command),
+// exactly like the root decode always did.
+func decodeCommandMap(raw map[string]yaml.Node, fieldPrefix string) (map[string]*Command, []Issue) {
+	cmds := map[string]*Command{}
+	var issues []Issue
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		node := raw[key]
+		field := key
+		if fieldPrefix != "" {
+			field = fieldPrefix + "." + key
+		}
+		cmd := &Command{}
+		switch node.Kind {
+		case yaml.ScalarNode:
+			switch node.Tag {
+			case "!!str", "!!null":
+				cmd.Shorthand = node.Value
+			default:
+				issues = append(issues, Issue{
+					Code:    "decode_error",
+					Message: fmt.Sprintf("%s must be a string or an object", field),
+					Field:   field,
+				})
+			}
+		case yaml.MappingNode:
+			b, merr := yaml.Marshal(node)
+			if merr != nil {
+				issues = append(issues, Issue{
+					Code:    "decode_error",
+					Message: fmt.Sprintf("%s: %v", field, merr),
+					Field:   field,
+				})
+				break
+			}
+			sub := yaml.NewDecoder(bytes.NewReader(b))
+			sub.KnownFields(true)
+			if serr := sub.Decode(cmd); serr != nil {
+				var ste *yaml.TypeError
+				if errors.As(serr, &ste) {
+					for _, e := range ste.Errors {
+						code := "decode_error"
+						if strings.Contains(e, "not found in type") {
+							code = "unknown_field"
+						}
+						issues = append(issues, Issue{
+							Code:    code,
+							Message: e,
+							Field:   field,
+						})
+					}
+				} else {
+					issues = append(issues, Issue{
+						Code:    "decode_error",
+						Message: serr.Error(),
+						Field:   field,
+					})
+				}
+			}
+		default:
+			issues = append(issues, Issue{
+				Code:    "decode_error",
+				Message: fmt.Sprintf("%s must be a string or an object", field),
+				Field:   field,
+			})
+		}
+		cmds[key] = cmd
+	}
+	return cmds, issues
 }
 
 // ── boundaries (T1: optional why per entry) ───────────────────────────────
@@ -1454,6 +1524,11 @@ type manifestOut struct {
 	// section encodes byte-identically to what it encoded before
 	// (faust-composition-resolver T1/S1).
 	Composition *Composition `yaml:"composition,omitempty"`
+	// Profiles is emitted after composition and before registry_signature
+	// (the canonical field order of SPEC §3.2), omitempty: a manifest without
+	// the section encodes byte-identically to what it encoded before
+	// (faust-profiles T1/S2).
+	Profiles []Profile `yaml:"profiles,omitempty"`
 	// RegistrySignature is emitted last (after guard) so the canonical
 	// field order of SPEC §3.2 stays stable and the field is additive.
 	RegistrySignature string `yaml:"registry_signature,omitempty"`
@@ -1489,6 +1564,7 @@ func (m *Manifest) MarshalYAML() (any, error) {
 		Audit:        m.Audit,
 		Guard:        m.Guard,
 		Composition:  m.Composition,
+		Profiles:     m.Profiles,
 
 		RegistrySignature: m.RegistrySignature,
 	}, nil
