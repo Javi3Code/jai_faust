@@ -238,6 +238,65 @@ func manifestSchema() map[string]any {
 		"description": "Optional handoff obligations (T7): what a work unit must report at the end. Rendered declaratively as a checklist by `jai_faust show` and the AGENTS.md block; the receipt cross-check belongs to `jai_faust receipt verify`, which stays untouched.",
 	}
 
+	// restrictProfileProperties is the closed member set of the restrict-only
+	// profile shape, shared by the top-level agent_profile surface (U4) and
+	// the per-agent constraints member of the Faust Agent Spec surface (S1 of
+	// faust-external-review-consolidation): the deny model is REUSED, never
+	// duplicated, so the served schema cannot drift between the two. The
+	// deny_classes enum is derived from the code table
+	// (manifest.BoundaryClassOrder) so the served schema cannot drift from
+	// the strict decoder.
+	restrictProfileProperties := map[string]any{
+		"deny_paths": map[string]any{
+			"type":        "array",
+			"items":       map[string]any{"type": "string"},
+			"description": "Optional: repo-relative globs with the same path semantics as boundaries.deny_paths, composed by the harness as ADDITIONAL restrictions on top of the manifest's own boundaries. A non-string entry is decode_error (exit 2, fail-closed at decode). Restrict-only: the profile can only add restrictions, never remove or widen a boundary.",
+		},
+		"deny_commands": map[string]any{
+			"type":        "array",
+			"items":       map[string]any{"type": "string"},
+			"description": "Optional: command-token prefixes with the same lexical semantics as the boundaries deny_commands side. A non-string entry is decode_error (exit 2, fail-closed at decode). Restrict-only: the profile can only add restrictions, never remove or widen a boundary.",
+		},
+		"deny_classes": map[string]any{
+			"type": "array",
+			"items": map[string]any{
+				"type": "string",
+				// The enum is derived from the code table (internal/manifest)
+				// so the served schema cannot drift from the expansion.
+				"enum": manifest.BoundaryClassOrder,
+			},
+			"description": "Optional: existing boundaries.deny_classes ids only — the class table lives in code and a profile can use a class, never define or extend one (an unknown id is unknown_class, exit 2, reusing the existing class validation). Restrict-only: the profile can only add restrictions, never remove or widen a boundary.",
+		},
+		"why": map[string]any{
+			"type":        "string",
+			"description": "Optional documentation of why the profile exists, carried in `jai_faust show` and never in matching — the same rule the boundary why follows. A non-string value is decode_error (exit 2, fail-closed at decode).",
+		},
+	}
+
+	// agentProfileSchema (U4 of odd/tasks/faust-next-units.md, S3 of
+	// odd/tasks/faust-backlog-sweep.md): the optional top-level agent_profile
+	// surface. Closed object with four optional members — the profile has NO
+	// allow members, it can only ADD restrictions on top of the manifest's
+	// own boundaries. A profile NEVER grants (invariants 6-7).
+	agentProfileSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties":           restrictProfileProperties,
+		"description":          "Optional restrict-only agent profile surface (U4): {deny_paths?, deny_commands?, deny_classes?, why?} — declarative restrictions an agent working in this repository must respect ON TOP of the manifest's own boundaries. The profile has NO allow members: it can only ADD restrictions, never remove, widen or lift one. A profile NEVER grants (invariants 6-7): no capability, no fingerprint, no lockfile entry, no grant interaction, no spawn, no activation — declarative knowledge the harness loads and composes; jai_faust renders it and nothing more, never changes a guard verdict and never exits differently because of one. Strict decode like the rest of the document: an unknown member under agent_profile is unknown_field (exit 2); a non-mapping agent_profile, a non-list deny_paths/deny_commands/deny_classes, a non-string list entry or a non-string why is decode_error (exit 2); an unknown deny_classes id is unknown_class (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the agent_profile key carries the declared members only and is omitted when the manifest declares none or declares an empty surface; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without agent_profile behaves byte-identically everywhere.",
+	}
+
+	// agentConstraintsSchema (S1 of faust-external-review-consolidation): the
+	// per-agent constraints member of the Faust Agent Spec surface REUSES the
+	// agent_profile deny model — the same closed member set, the same strict
+	// decode and the same unknown_class rule — so the served schema cannot
+	// drift from the decoder that shares it.
+	agentConstraintsSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties":           restrictProfileProperties,
+		"description":          "Optional per-agent constraints (Faust Agent Spec, S1 of faust-external-review-consolidation): {deny_paths?, deny_commands?, deny_classes?, why?} — the agent_profile deny model REUSED, never duplicated: the same restrict-only members, the same strict decode (an unknown member is unknown_field, a non-list member or a non-string entry is decode_error, an unknown deny_classes id is unknown_class — all exit 2) and the same rule that it can only ADD restrictions on top of the manifest's own boundaries, never remove or widen one (invariants 6-7). Inheritance composes constraints MONOTONICALLY: a child agent can add restrictions, never lift one its parent declared. Declarative knowledge: never a grant, never an activation surface.",
+	}
+
 	toolingSchema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
@@ -308,9 +367,43 @@ func manifestSchema() map[string]any {
 							"description": "Repo-relative working directory of the launched agent; defaults to \".\". An absolute path or a .. escape is containment_violation (exit 2, fail-closed at decode). " + varNote,
 						},
 						"env": strMap(varNote),
+						// The Faust Agent Spec surface (S1 of
+						// faust-external-review-consolidation): the additive
+						// agent-definition fields — identity, capabilities,
+						// references, constraints (the agent_profile deny model
+						// reused) and inheritance. Optional and additive: an
+						// agent without them decodes and encodes exactly as
+						// before.
+						"id": map[string]any{
+							"type":        "string",
+							"description": "Optional identity id (Faust Agent Spec): a stable machine-readable identifier distinct from the section-unique name. Declarative knowledge: never a grant, never an activation. A non-string value is decode_error (exit 2, fail-closed at decode).",
+						},
+						"version": map[string]any{
+							"type":        "string",
+							"description": "Optional version string of the agent definition (Faust Agent Spec). A non-string value is decode_error (exit 2, fail-closed at decode).",
+						},
+						"description": map[string]any{
+							"type":        "string",
+							"description": "Optional human-readable description of the agent (Faust Agent Spec): what it is for, rendered by `jai_faust show`, never executed. A non-string value is decode_error (exit 2, fail-closed at decode).",
+						},
+						"capabilities": map[string]any{
+							"type":        "array",
+							"items":       map[string]any{"type": "string"},
+							"description": "Optional declared tool/capability references the agent works with (Faust Agent Spec): declarative knowledge like tools.allowed — never a grant, never resolved to a binary path, never an activation surface. An empty entry is decode_error (exit 2, fail-closed at decode).",
+						},
+						"references": map[string]any{
+							"type":        "array",
+							"items":       map[string]any{"type": "string"},
+							"description": "Optional links to other Faust documents or agents (Faust Agent Spec): repo-relative paths in the composition.refs grammar or the name of an agent declared in this section. Declarative knowledge: jai_faust renders it and never resolves it (unlike composition.refs, which the resolver consumes). An empty entry is decode_error (exit 2, fail-closed at decode).",
+						},
+						"constraints": agentConstraintsSchema,
+						"inherits": map[string]any{
+							"type":        "string",
+							"description": "Optional parent agent reference (Faust Agent Spec): the name of another agent declared in tooling.agents whose fields this declaration inherits and overrides. Resolution is deterministic (the parent's effective declaration first, the child's declared fields winning, LIST members replaced, constraints composed monotonically — a child can add restrictions, never lift one its parent declared) and the link is consumed by the resolution. An inherits cycle is agent_inherit_cycle, a chain beyond the depth limit of 8 is agent_inherit_depth and an unknown parent is agent_inherit_unknown — all fail closed at decode (exit 2), reusing the composition cycle conventions. An empty value is decode_error (exit 2).",
+						},
 					},
 				},
-				"description": "Optional agent declarations (S1 of faust-agent-contract-ergonomics, extended by v5 provisioning): declarative knowledge rendered by `jai_faust show` (text, --json). The optional cmd/cwd/env fields declare how `jai_faust launch` spawns the agent — the declaration itself never spawns; launch does, only under a matching agents/<name> machine grant. Faust never writes another harness's configuration.",
+				"description": "Optional agent declarations (S1 of faust-agent-contract-ergonomics, extended by v5 provisioning and by the Faust Agent Spec surface, S1 of faust-external-review-consolidation): declarative knowledge rendered by `jai_faust show` (text, --json). The optional cmd/cwd/env fields declare how `jai_faust launch` spawns the agent — the declaration itself never spawns; launch does, only under a matching agents/<name> machine grant. The optional id/version/description/capabilities/references/constraints/inherits fields are the Faust Agent Spec surface: identity, declared capabilities, references to other Faust documents or agents, the agent_profile deny model reused as per-agent constraints, and deterministic inheritance with cycle detection and a depth limit. Faust never writes another harness's configuration.",
 			},
 			"permissions": map[string]any{
 				"type":                 "object",
@@ -793,47 +886,6 @@ func manifestSchema() map[string]any {
 			},
 		},
 		"description": "Optional declarative memory protocol surface (harness-major T6): {backend, endpoint?, scope?, ttl_seconds?} — a user-configurable memory protocol pointer that DECLARES how a memory protocol would be reached (\"especie de hermes\" pointed at from the faust YAML), provider-agnostic. DECLARED ONLY: jai_faust never reads or writes memory, never opens a socket, never starts a memory backend and never calls a memory provider (execution is a later unit). Config/knowledge, never an activation surface: nothing executes, no capability, no fingerprint, no grant interaction, no exit-code change, no spawn behavior. Strict decode like the rest of the document: an unknown member under memory is unknown_field (exit 2); a memory surface without a backend is missing_field (exit 2); a non-string backend/endpoint/scope or a non-integer ttl_seconds is decode_error (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the memory key carries the declared members only and is omitted when the manifest declares none; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without memory behaves byte-identically everywhere.",
-	}
-
-	// agentProfileSchema (U4 of odd/tasks/faust-next-units.md, S3 of
-	// odd/tasks/faust-backlog-sweep.md): the restrict-only agent profile
-	// surface. Closed object with four optional members — the profile has NO
-	// allow members, it can only ADD restrictions on top of the manifest's
-	// own boundaries. A profile NEVER grants (invariants 6-7): no capability,
-	// no fingerprint, no lockfile entry, no grant interaction, no spawn, no
-	// activation. The deny_classes enum is derived from the code table
-	// (manifest.BoundaryClassOrder) so the served schema cannot drift from
-	// the strict decoder.
-	agentProfileSchema := map[string]any{
-		"type":                 "object",
-		"additionalProperties": false,
-		"properties": map[string]any{
-			"deny_paths": map[string]any{
-				"type":        "array",
-				"items":       map[string]any{"type": "string"},
-				"description": "Optional: repo-relative globs with the same path semantics as boundaries.deny_paths, composed by the harness as ADDITIONAL restrictions on top of the manifest's own boundaries. A non-string entry is decode_error (exit 2, fail-closed at decode). Restrict-only: the profile can only add restrictions, never remove or widen a boundary.",
-			},
-			"deny_commands": map[string]any{
-				"type":        "array",
-				"items":       map[string]any{"type": "string"},
-				"description": "Optional: command-token prefixes with the same lexical semantics as the boundaries deny_commands side. A non-string entry is decode_error (exit 2, fail-closed at decode). Restrict-only: the profile can only add restrictions, never remove or widen a boundary.",
-			},
-			"deny_classes": map[string]any{
-				"type": "array",
-				"items": map[string]any{
-					"type": "string",
-					// The enum is derived from the code table (internal/manifest)
-					// so the served schema cannot drift from the expansion.
-					"enum": manifest.BoundaryClassOrder,
-				},
-				"description": "Optional: existing boundaries.deny_classes ids only — the class table lives in code and a profile can use a class, never define or extend one (an unknown id is unknown_class, exit 2, reusing the existing class validation). Restrict-only: the profile can only add restrictions, never remove or widen a boundary.",
-			},
-			"why": map[string]any{
-				"type":        "string",
-				"description": "Optional documentation of why the profile exists, carried in `jai_faust show` and never in matching — the same rule the boundary why follows. A non-string value is decode_error (exit 2, fail-closed at decode).",
-			},
-		},
-		"description": "Optional restrict-only agent profile surface (U4): {deny_paths?, deny_commands?, deny_classes?, why?} — declarative restrictions an agent working in this repository must respect ON TOP of the manifest's own boundaries. The profile has NO allow members: it can only ADD restrictions, never remove, widen or lift one. A profile NEVER grants (invariants 6-7): no capability, no fingerprint, no lockfile entry, no grant interaction, no spawn, no activation — declarative knowledge the harness loads and composes; jai_faust renders it and nothing more, never changes a guard verdict and never exits differently because of one. Strict decode like the rest of the document: an unknown member under agent_profile is unknown_field (exit 2); a non-mapping agent_profile, a non-list deny_paths/deny_commands/deny_classes, a non-string list entry or a non-string why is decode_error (exit 2); an unknown deny_classes id is unknown_class (exit 2). Rendered by `jai_faust show` and `jai_faust session` (the agent_profile key carries the declared members only and is omitted when the manifest declares none or declares an empty surface; `session` carries it from the nearest manifest only — it does not compose across --parent). A manifest without agent_profile behaves byte-identically everywhere.",
 	}
 
 	// auditSchema (audit priority 3): the additive audit policy member. Closed

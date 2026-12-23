@@ -57,30 +57,43 @@ type AgentProfile struct {
 	Why string `yaml:"why,omitempty"`
 }
 
-// decodeAgentProfile strictly decodes the agent_profile node: the only keys
-// are deny_paths, deny_commands, deny_classes and why; each list is a
-// sequence of strings (deny_classes entries are validated against the
-// existing class table), why is a string. A null or absent node yields a nil
-// *AgentProfile; an empty mapping yields a non-nil profile with no members
-// and no issues.
+// decodeAgentProfile strictly decodes the agent_profile node by delegating
+// to the shared restrict-profile decoder (decodeRestrictProfile): the same
+// contract the per-agent constraints member of the Faust Agent Spec reuses —
+// the deny model is REUSED, never duplicated. See decodeRestrictProfile for
+// the full decode contract.
+func decodeAgentProfile(node *yaml.Node) (*AgentProfile, []Issue) {
+	return decodeRestrictProfile(node, "agent_profile")
+}
+
+// decodeRestrictProfile strictly decodes one restrict-only profile node —
+// the agent_profile surface and the per-agent constraints member of the
+// Faust Agent Spec share it, so the deny model is REUSED, never duplicated:
+// the only keys are deny_paths, deny_commands, deny_classes and why; each
+// list is a sequence of strings (deny_classes entries are validated against
+// the existing class table), why is a string. prefix names the section in
+// every field path ("agent_profile" for the top-level surface,
+// "tooling.agents[i].constraints" for an agent's constraints). A null or
+// absent node yields a nil *AgentProfile; an empty mapping yields a non-nil
+// profile with no members and no issues.
 //
 // The section is decoded by hand rather than through the struct decode
 // because yaml.v3's struct decoding is lenient where the contract is strict:
 // it coerces any scalar into a string (deny_paths: 5 would decode as "5").
-// The node tags are the authority here: a non-mapping agent_profile, a
-// non-list member, a non-string entry and a non-string why are
-// decode_error, an unknown member is unknown_field and an unknown class id
-// is unknown_class — all exit 2 at every reader, fail-closed, like every
-// other section of the document.
-func decodeAgentProfile(node *yaml.Node) (*AgentProfile, []Issue) {
+// The node tags are the authority here: a non-mapping profile, a non-list
+// member, a non-string entry and a non-string why are decode_error, an
+// unknown member is unknown_field and an unknown class id is unknown_class —
+// all exit 2 at every reader, fail-closed, like every other section of the
+// document.
+func decodeRestrictProfile(node *yaml.Node, prefix string) (*AgentProfile, []Issue) {
 	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
 		return nil, nil
 	}
 	if node.Kind != yaml.MappingNode {
 		return nil, []Issue{{
 			Code:    "decode_error",
-			Message: "agent_profile must be a mapping",
-			Field:   "agent_profile",
+			Message: prefix + " must be a mapping",
+			Field:   prefix,
 		}}
 	}
 	ap := &AgentProfile{}
@@ -88,7 +101,7 @@ func decodeAgentProfile(node *yaml.Node) (*AgentProfile, []Issue) {
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key := node.Content[i].Value
 		val := node.Content[i+1]
-		field := "agent_profile." + key
+		field := prefix + "." + key
 		switch key {
 		case "deny_paths":
 			strs, iss := decodeAgentProfileStringList(val, field)

@@ -91,6 +91,14 @@ type showData struct {
 	// when the manifest declares no surface or an empty one, so an
 	// undeclared manifest's envelope is byte-identical.
 	AgentProfile *agentProfileFace `json:"agent_profile,omitempty"`
+	// Composition is the additive T2/S2 section (faust-external-review-
+	// consolidation): the composition provenance + fingerprint of the resolved
+	// composition — which layer contributed which top-level member, and the
+	// sha256 of the composed effective manifest's canonical Faust YAML — the
+	// same record the session face serves. Present only when the manifest
+	// declares composition.refs, omitted otherwise so an undeclared manifest's
+	// envelope is byte-identical.
+	Composition *manifest.CompositionProvenance `json:"composition,omitempty"`
 }
 
 type showCmd struct {
@@ -332,15 +340,45 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	// manifestFailure path: the named config_invalid, exit 2, no new exit
 	// code. A manifest without the section is untouched — ResolveComposition
 	// returns it unchanged — so its render stays byte-identical.
+	// faust-external-review-consolidation T2/S2: the resolver call carries the
+	// provenance (which layer contributed which top-level member, plus the
+	// fingerprint of the composed document); the show face serves it
+	// additively as data.composition, the same record the session face
+	// serves, and --composed-yaml re-emits the composed document itself.
+	var prov *manifest.CompositionProvenance
 	if res.Manifest.Composition != nil && len(res.Manifest.Composition.Refs) > 0 {
-		composed, iss := manifest.ResolveComposition(res.Manifest, res.ManifestPath)
+		composed, p, iss := manifest.ResolveCompositionWithProvenance(res.Manifest, res.ManifestPath)
 		if len(iss) > 0 {
 			res.Violations = append(res.Violations, iss...)
 			return manifestFailure("show", f, res, stdout)
 		}
 		res.Manifest = composed
+		prov = p
 	}
 	m := res.Manifest
+	// faust-external-review-consolidation T2/S2: --composed-yaml re-emits the
+	// composed effective manifest as Faust YAML — the same document the
+	// composition face fingerprints — as exactly one deterministic document on
+	// stdout: the canonical encoding of the effective manifest, so the emitted
+	// document re-parses and re-encodes to the same fingerprint the composition
+	// face carries. A manifest without composition.refs re-emits itself (the
+	// effective manifest is the manifest). Text-only and mutually exclusive
+	// with the other show output modes (refused in Main, exit 1); warnings go
+	// to stderr, like the --toolkit branch: stdout stays exactly the document.
+	if f.ComposedYAML {
+		encoded, encErr := manifest.Encode(m)
+		if encErr != nil {
+			fmt.Fprintf(stderr, "jai_faust: show: cannot encode the composed manifest: %v\n", encErr)
+			return 1
+		}
+		if _, werr := stdout.Write(encoded); werr != nil {
+			return 1
+		}
+		for _, wmsg := range res.Warnings {
+			fmt.Fprintf(stderr, "jai_faust: warning: %s\n", wmsg)
+		}
+		return 0
+	}
 	// faust-audit-round2 S2: --routes lists the manifest's declared
 	// context.tasks routes deterministically — route id, sections, budget,
 	// trigger count, hint count — without the full render. Pure read: no
@@ -418,7 +456,7 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 			Schema:   "faust/v1",
 			Command:  "show",
 			OK:       true,
-			Data:     buildShowData(res),
+			Data:     buildShowData(res, prov),
 			Warnings: warnings,
 			Error:    nil,
 			Meta:     Meta{ExitCode: 0},
@@ -493,7 +531,7 @@ func checksGrantNote(m *manifest.Manifest, repoRoot string) string {
 	return fmt.Sprintf("declared checks: not granted on this machine (%s); `jai_faust grant --allow %s` grants them", capabilityRef(checkSet), baseline.CheckSetID)
 }
 
-func buildShowData(res *validate.Result) showData {
+func buildShowData(res *validate.Result, prov *manifest.CompositionProvenance) showData {
 	m := res.Manifest
 	d := showData{
 		ManifestPath: res.ManifestPath,
@@ -689,6 +727,11 @@ func buildShowData(res *validate.Result) showData {
 	// one — the key is never empty), so an undeclared manifest's bytes do
 	// not move.
 	d.AgentProfile = agentProfileFaceFrom(m)
+	// faust-external-review-consolidation T2/S2: the composition provenance +
+	// fingerprint ride additively; the pointer stays nil when the manifest
+	// declares no composition.refs, so the key is omitted and an undeclared
+	// manifest's envelope is byte-identical.
+	d.Composition = prov
 	return d
 }
 
@@ -1283,15 +1326,22 @@ const taskDigestBudget = 300
 // the capability/grant status on this machine — the cheap expansion inside
 // the slice object, never a substitute for the slice itself.
 type showTaskDigest struct {
-	Route          string   `json:"route"`
-	Sections       []string `json:"sections"`
-	Commands       []string `json:"commands"`
-	Boundaries     []string `json:"boundaries"`
-	Capabilities   []string `json:"capabilities"`
-	TokensEstimate int      `json:"tokens_estimate"`
-	BudgetTokens   int      `json:"budget_tokens"`
-	Truncated      bool     `json:"truncated"`
-	Content        string   `json:"content"`
+	Route        string   `json:"route"`
+	Sections     []string `json:"sections"`
+	Commands     []string `json:"commands"`
+	Boundaries   []string `json:"boundaries"`
+	Capabilities []string `json:"capabilities"`
+	// CapabilityStates (faust-review-consolidation T3/S6) is the additive
+	// SPEC §14 lifecycle state per capability id — authorized when granted,
+	// resolved when not_granted or expired — derived from the grant status
+	// the Capabilities entries already carry by the one mapping every
+	// capability face uses (manifest.LifecycleStateForGrant). One entry per
+	// capability, alongside — never instead of — the grant status.
+	CapabilityStates map[string]string `json:"capability_states"`
+	TokensEstimate   int               `json:"tokens_estimate"`
+	BudgetTokens     int               `json:"budget_tokens"`
+	Truncated        bool              `json:"truncated"`
+	Content          string            `json:"content"`
 }
 
 func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.Writer) int {
@@ -1830,12 +1880,13 @@ func emittedProcedureEntries(content string, rendered []string, entryLines []int
 // builder's caller expects of a read.
 func buildTaskDigest(m *manifest.Manifest, repoRoot, routeID string, sections []string) *showTaskDigest {
 	d := &showTaskDigest{
-		Route:        routeID,
-		Sections:     append([]string{}, sections...),
-		Commands:     []string{},
-		Boundaries:   []string{},
-		Capabilities: []string{},
-		BudgetTokens: taskDigestBudget,
+		Route:            routeID,
+		Sections:         append([]string{}, sections...),
+		Commands:         []string{},
+		Boundaries:       []string{},
+		Capabilities:     []string{},
+		CapabilityStates: map[string]string{},
+		BudgetTokens:     taskDigestBudget,
 	}
 	for _, k := range sortedKeys(m.Commands) {
 		if m.Commands[k] != nil {
@@ -1862,6 +1913,9 @@ func buildTaskDigest(m *manifest.Manifest, repoRoot, routeID string, sections []
 			status = "expired"
 		}
 		d.Capabilities = append(d.Capabilities, cap.ID+" "+status)
+		// T3/S6: the additive §14 lifecycle state per capability id, derived
+		// from the grant status by the one mapping every capability face uses.
+		d.CapabilityStates[cap.ID] = manifest.LifecycleStateForGrant(status)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "route: %s\n", routeID)

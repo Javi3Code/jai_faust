@@ -644,3 +644,348 @@ func readFileString(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+// ---- T1/S2: composition provenance and fingerprint -------------------------
+//
+// ResolveCompositionWithProvenance records, per layer of the resolution, which
+// top-level members that layer contributed to the composed effective manifest
+// (the nearest layer that declares a member wins, so a member is credited to
+// the one layer whose declaration survived), plus the fingerprint of the
+// composed document: sha256 of its canonical Faust YAML encoding. The
+// resolution semantics are unchanged — nearest-wins, list replacement, cycle
+// detection and the depth bound are the resolver's, provenance only observes
+// them.
+
+// provOwnManifest is the referring manifest: it declares composition.refs and
+// its own boundaries; everything else it inherits from the refs. It lives at
+// own/jai_faust.yml, so the refs are relative to that directory (../base.yml,
+// ../later.yml name the manifests at the repo root).
+const provOwnManifest = `version: 1
+name: own-repo
+short: own
+purpose: The referring contract.
+path: "."
+composition:
+  refs:
+    - ../base.yml
+    - ../later.yml
+boundaries:
+  deny_paths:
+    - "own-secret/**"
+`
+
+// provBaseRef is the earlier ref: it declares commands, tools and prompts.
+const provBaseRef = `version: 1
+name: base-repo
+short: base
+purpose: The base contract.
+path: "."
+commands:
+  build: go build ./...
+tools:
+  allowed:
+    - name: rg
+      why: "fast search"
+prompts:
+  - id: p-base
+    triggers: ["base"]
+    when: always
+    text: "base text"
+`
+
+// provLaterRef is the later ref: it declares services (and does not touch the
+// members the base ref contributed, so the base ref's members survive).
+const provLaterRef = `version: 1
+name: later-repo
+short: later
+purpose: The later contract.
+path: "."
+services:
+  - name: api
+    cmd: serve
+`
+
+// TestResolveCompositionProvenancePerRef: the provenance records which layer
+// contributed which top-level member. The base ref contributes commands/tools/
+// prompts (the later ref and the referring manifest do not declare them), the
+// later ref contributes services, and the referring manifest contributes its
+// own boundaries plus the scalar identity members it declares last (nearest
+// wins).
+func TestResolveCompositionProvenancePerRef(t *testing.T) {
+	root := t.TempDir()
+	writeCompManifest(t, root, "base.yml", provBaseRef)
+	writeCompManifest(t, root, "later.yml", provLaterRef)
+	ownPath := writeCompManifest(t, root, "own/jai_faust.yml", provOwnManifest)
+
+	m, issues := Parse([]byte(provOwnManifest))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	effective, prov, issues := ResolveCompositionWithProvenance(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveCompositionWithProvenance issues = %v, want none", issues)
+	}
+	if effective == nil || prov == nil {
+		t.Fatalf("effective = %v, prov = %v, want both", effective, prov)
+	}
+	// Three sources: the two refs in declaration order, then the referring
+	// manifest itself (merge order: farthest layer first, nearest last).
+	if len(prov.Sources) != 3 {
+		t.Fatalf("sources = %+v, want 3 (two refs + self)", prov.Sources)
+	}
+	byRole := map[string]CompositionSource{}
+	for _, s := range prov.Sources {
+		key := s.Role
+		if s.Role == "ref" {
+			key = "ref:" + s.Ref
+		}
+		byRole[key] = s
+	}
+	base := byRole["ref:../base.yml"]
+	if base.Role != "ref" || base.Ref != "../base.yml" {
+		t.Fatalf("base source = %+v, want role=ref ref=../base.yml", base)
+	}
+	if !equalStrings(base.Members, []string{"commands", "prompts", "tools"}) {
+		t.Fatalf("base members = %v, want [commands prompts tools] (the members the later ref and self do not declare)", base.Members)
+	}
+	later := byRole["ref:../later.yml"]
+	if later.Role != "ref" || later.Ref != "../later.yml" {
+		t.Fatalf("later source = %+v, want role=ref ref=../later.yml", later)
+	}
+	if !equalStrings(later.Members, []string{"services"}) {
+		t.Fatalf("later members = %v, want [services]", later.Members)
+	}
+	self := byRole["self"]
+	if self.Role != "self" || self.Ref != "" {
+		t.Fatalf("self source = %+v, want role=self ref=\"\"", self)
+	}
+	// The referring manifest wins the scalar identity members (it declares
+	// them last) plus its own boundaries.
+	if !equalStrings(self.Members, []string{"boundaries", "name", "path", "purpose", "short", "version"}) {
+		t.Fatalf("self members = %v, want [boundaries name path purpose short version] (nearest wins the scalars it declares, plus its own boundaries)", self.Members)
+	}
+	// Every source path is the resolved absolute path of the layer's manifest.
+	if self.Path != ownPath {
+		t.Fatalf("self path = %q, want %q", self.Path, ownPath)
+	}
+	if base.Path != filepath.Join(root, "base.yml") {
+		t.Fatalf("base path = %q, want %q", base.Path, filepath.Join(root, "base.yml"))
+	}
+}
+
+// TestResolveCompositionProvenanceNoRefsIsNil: a manifest without the section
+// (or with an empty refs list) has no composition, so the provenance is nil —
+// the additive member stays absent and the resolve is the identity.
+func TestResolveCompositionProvenanceNoRefsIsNil(t *testing.T) {
+	m, issues := Parse([]byte(compositionBase))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	effective, prov, issues := ResolveCompositionWithProvenance(m, "/nonexistent/jai_faust.yml")
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	if effective != m {
+		t.Fatal("a manifest without composition.refs must be returned unchanged (identity)")
+	}
+	if prov != nil {
+		t.Fatalf("provenance = %+v, want nil (no composition)", prov)
+	}
+}
+
+// TestResolveCompositionProvenanceTransitiveCreditsDirectRef: in a transitive
+// chain (own refs mid, mid refs deep), the member deep declares is credited to
+// the DIRECT ref (mid) at the referring manifest's level — mid's effective
+// manifest carried it — not to the grandchild.
+func TestResolveCompositionProvenanceTransitiveCreditsDirectRef(t *testing.T) {
+	root := t.TempDir()
+	writeCompManifest(t, root, "deep.yml", `version: 1
+name: deep
+short: deep
+purpose: Deep.
+path: "."
+prompts:
+  - id: p-deep
+    triggers: ["deep"]
+    when: always
+    text: "deep text"
+`)
+	writeCompManifest(t, root, "mid.yml", `version: 1
+name: mid
+short: mid
+purpose: Mid.
+path: "."
+composition:
+  refs:
+    - deep.yml
+tools:
+  allowed:
+    - name: rg
+      why: "fast search"
+`)
+	ownPath := writeCompManifest(t, root, "own/jai_faust.yml", `version: 1
+name: own
+short: own
+purpose: Own.
+path: "."
+composition:
+  refs:
+    - ../mid.yml
+boundaries:
+  deny_paths:
+    - "own-secret/**"
+`)
+	m, issues := Parse([]byte(`version: 1
+name: own
+short: own
+purpose: Own.
+path: "."
+composition:
+  refs:
+    - ../mid.yml
+boundaries:
+  deny_paths:
+    - "own-secret/**"
+`))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	_, prov, issues := ResolveCompositionWithProvenance(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	if len(prov.Sources) != 2 {
+		t.Fatalf("sources = %+v, want 2 (one ref + self): the grandchild is not a source at this level", prov.Sources)
+	}
+	mid := prov.Sources[0]
+	if mid.Role != "ref" || mid.Ref != "../mid.yml" {
+		t.Fatalf("mid source = %+v, want role=ref ref=../mid.yml", mid)
+	}
+	// mid's effective manifest carried prompts (from deep) and tools (its own),
+	// so the direct ref is credited with both.
+	if !equalStrings(mid.Members, []string{"prompts", "tools"}) {
+		t.Fatalf("mid members = %v, want [prompts tools] (the direct ref is credited with what its effective manifest carried)", mid.Members)
+	}
+	self := prov.Sources[1]
+	if self.Role != "self" || !equalStrings(self.Members, []string{"boundaries", "name", "path", "purpose", "short", "version"}) {
+		t.Fatalf("self source = %+v, want role=self with the scalar identity members + boundaries", self)
+	}
+}
+
+// TestResolveCompositionFingerprintDeterministic: the fingerprint is a pure
+// function of the composed document — the same composition always yields the
+// same digest, a different composed document yields a different one, and the
+// digest is the "sha256:"-prefixed hex of the canonical encoding.
+func TestResolveCompositionFingerprintDeterministic(t *testing.T) {
+	root := t.TempDir()
+	writeCompManifest(t, root, "base.yml", provBaseRef)
+	writeCompManifest(t, root, "later.yml", provLaterRef)
+	ownPath := writeCompManifest(t, root, "own/jai_faust.yml", provOwnManifest)
+	m, issues := Parse([]byte(provOwnManifest))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+
+	_, prov1, issues := ResolveCompositionWithProvenance(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	_, prov2, issues := ResolveCompositionWithProvenance(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	// Same inputs, same digest.
+	if prov1.Fingerprint != prov2.Fingerprint {
+		t.Fatalf("fingerprint not deterministic: %q vs %q", prov1.Fingerprint, prov2.Fingerprint)
+	}
+	// The digest is the "sha256:"-prefixed 64-hex form.
+	if len(prov1.Fingerprint) != len("sha256:")+64 || prov1.Fingerprint[:7] != "sha256:" {
+		t.Fatalf("fingerprint = %q, want sha256:<64 hex>", prov1.Fingerprint)
+	}
+	// A different composed document yields a different digest: drop the later
+	// ref so the composed manifest loses the services member.
+	oneRefSrc := `version: 1
+name: own-repo
+short: own
+purpose: The referring contract.
+path: "."
+composition:
+  refs:
+    - ../base.yml
+boundaries:
+  deny_paths:
+    - "own-secret/**"
+`
+	ownPath2 := writeCompManifest(t, root, "own2/jai_faust.yml", oneRefSrc)
+	m2, issues := Parse([]byte(oneRefSrc))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	_, prov3, issues := ResolveCompositionWithProvenance(m2, ownPath2)
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	if prov1.Fingerprint == prov3.Fingerprint {
+		t.Fatalf("different composed documents must yield different digests, both = %q", prov1.Fingerprint)
+	}
+}
+
+// TestComposedFingerprintMatchesCanonicalEncoding: ComposedFingerprint is the
+// sha256 of the canonical Faust YAML encoding of the composed manifest, and it
+// is stable across re-encodes (the round-trip the re-emission relies on).
+func TestComposedFingerprintMatchesCanonicalEncoding(t *testing.T) {
+	root := t.TempDir()
+	writeCompManifest(t, root, "base.yml", provBaseRef)
+	writeCompManifest(t, root, "later.yml", provLaterRef)
+	ownPath := writeCompManifest(t, root, "own/jai_faust.yml", provOwnManifest)
+	m, issues := Parse([]byte(provOwnManifest))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	effective, _, issues := ResolveCompositionWithProvenance(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	fp, err := ComposedFingerprint(effective)
+	if err != nil {
+		t.Fatalf("ComposedFingerprint: %v", err)
+	}
+	// The fingerprint equals the sha256 of the canonical encoding, and the
+	// encoding round-trips byte-stably (re-emitted YAML re-parses identically).
+	encoded, err := Encode(effective)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	fp2, err := ComposedFingerprint(effective)
+	if err != nil || fp2 != fp {
+		t.Fatalf("ComposedFingerprint not stable: %q vs %q (err %v)", fp, fp2, err)
+	}
+	if fp == "" || fp[:7] != "sha256:" {
+		t.Fatalf("fingerprint = %q, want sha256:<hex>", fp)
+	}
+	// The re-emitted YAML re-parses to a manifest with the same fingerprint.
+	m2, issues := Parse(encoded)
+	if len(issues) != 0 {
+		t.Fatalf("re-parse issues = %v, want none", issues)
+	}
+	fp3, err := ComposedFingerprint(m2)
+	if err != nil {
+		t.Fatalf("ComposedFingerprint(re-parsed): %v", err)
+	}
+	if fp3 != fp {
+		t.Fatalf("round-trip fingerprint drifted: %q vs %q", fp, fp3)
+	}
+}
+
+// equalStrings reports whether two string slices are equal element-wise.
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

@@ -1,10 +1,11 @@
-// Package cli owns the command tree, the faust/v1 JSON envelope and the
-// exit-code contract (SPEC §4). With --json, stdout is exactly one JSON
-// document and nothing else; logs and progress go to stderr.
+// Package cli owns the command tree and the exit-code contract (SPEC §4).
+// The faust/v1 JSON envelope contract lives in internal/runtime (the runtime
+// commands emit it); the CLI re-exports its types below so every command
+// shares one shape. With --json, stdout is exactly one JSON document and
+// nothing else; logs and progress go to stderr.
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,51 +14,19 @@ import (
 	"strings"
 
 	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/runtime"
 	"github.com/Javi3Code/jai_faust/internal/schema"
 	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
-// Envelope is the faust/v1 document. Every member is always present; the
-// shape never varies by command, result count or outcome.
-type Envelope struct {
-	Schema   string         `json:"schema"`
-	Command  string         `json:"command"`
-	OK       bool           `json:"ok"`
-	Data     any            `json:"data"`
-	Warnings []string       `json:"warnings"`
-	Error    *EnvelopeError `json:"error"`
-	Meta     Meta           `json:"meta"`
-	Next     []NextEntry    `json:"next"`
-}
+// The faust/v1 envelope contract lives in internal/runtime (the runtime
+// commands emit it); the CLI re-exports the types so every command shares
+// one shape (faust-external-review-consolidation T4/S5).
 
-type Meta struct {
-	ExitCode int `json:"exit_code"`
-}
-
-// EnvelopeError.code is one of the exit-code names of SPEC §4.4 plus
-// internal. The stable §3.5 violation codes are carried additively in
-// Violations so machine consumers can switch on them while error.code
-// stays within the documented enumeration.
-type EnvelopeError struct {
-	Code       string           `json:"code"`
-	Message    string           `json:"message"`
-	Path       string           `json:"path,omitempty"`
-	Field      string           `json:"field,omitempty"`
-	Hint       string           `json:"hint,omitempty"`
-	Retryable  bool             `json:"retryable"`
-	Violations []manifest.Issue `json:"violations,omitempty"`
-	// Details carries the machine-readable facts that must not be spelled into
-	// the message: today the full capability fingerprint of the exit-5 refusal
-	// (`details.fingerprint`, S27.3), so the refusal names the capability as
-	// type/name and the hash stays where a machine compares it.
-	Details map[string]any `json:"details,omitempty"`
-}
-
-type NextEntry struct {
-	By          string  `json:"by"`
-	Command     *string `json:"command"`
-	Description string  `json:"description"`
-}
+type Envelope = runtime.Envelope
+type Meta = runtime.Meta
+type EnvelopeError = runtime.EnvelopeError
+type NextEntry = runtime.NextEntry
 
 type validateData struct {
 	Path  string `json:"path"`
@@ -87,7 +56,10 @@ type flags struct {
 	HasMode bool
 	Cost    bool // --cost: show --agents-md reports the block's deterministic token cost on stderr (faust-context-budget S1)
 	Toolkit bool // --toolkit: show renders the deterministic toolkit pseudo-language block (faust-toolkit-language S1)
-	Routes  bool // --routes: show lists the declared context.tasks routes deterministically (faust-audit-round2 S2)
+	// ComposedYAML is --composed-yaml: show re-emits the composed effective
+	// manifest as Faust YAML (faust-external-review-consolidation T2/S2).
+	ComposedYAML bool
+	Routes       bool // --routes: show lists the declared context.tasks routes deterministically (faust-audit-round2 S2)
 	// Schema-tree flags declared for show but never implemented
 	// (faust-audit-round2 S6, R3-001): the parser accepts them only in the
 	// argv shapes where show --routes can pair with them, and the combination
@@ -208,7 +180,7 @@ Commands:
   schema                       serve the contract as JSON: command tree, exit/error codes, jai_faust.yml schema (--json mandatory)
   detect [path]                print an inferred boundaries candidate list with the evidence behind each row. A DRAFT for a human, never authority: every row carries provenance "inferred", nothing is written, granted or locked, and no code path reaches manifest edit/save, the lockfile or grants. Read-only, --json mandatory (as on schema), byte-identical on repeat; exit 0 ok, 1 usage, 2 config_invalid, 3 not_found. The manifest is never modified by this command.
   ls                           list the contract surfaces of jai_faust.yml
-  show [path]                  render jai_faust.yml (text, --json, --agents-md, or the --toolkit block)
+  show [path]                  render jai_faust.yml (text, --json, --agents-md, --composed-yaml, or the --toolkit block)
   init                         create jai_faust.yml (and the AGENTS.md block) in this repository
   add <section> ...            add an entry to the manifest
   edit <key> --set k=v         edit a manifest key
@@ -532,6 +504,28 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		}
 		if f.Toolkit && f.HasTask {
 			return usageError(prog, f, "flags --toolkit and --task are mutually exclusive", cmdName, stdout, stderr)
+		}
+		// faust-external-review-consolidation T2/S2: --composed-yaml re-emits the
+		// composed effective manifest as Faust YAML — text-only and alone, so it is
+		// a usage error with --json (no JSON document is emitted — the envelope
+		// would be the document — the refusal goes to stderr like the --cost and
+		// --toolkit refusals above) and mutually exclusive with the other show
+		// output modes (the existing show-flag mutual-exclusion pattern).
+		if f.ComposedYAML && f.JSON {
+			fmt.Fprintf(stderr, "jai_faust: --composed-yaml is text-only: --json is a usage error, no JSON document is emitted\n")
+			return 1
+		}
+		if f.ComposedYAML && f.AgentsMD {
+			return usageError(prog, f, "flags --composed-yaml and --agents-md are mutually exclusive", cmdName, stdout, stderr)
+		}
+		if f.ComposedYAML && f.Toolkit {
+			return usageError(prog, f, "flags --composed-yaml and --toolkit are mutually exclusive", cmdName, stdout, stderr)
+		}
+		if f.ComposedYAML && f.HasTask {
+			return usageError(prog, f, "flags --composed-yaml and --task are mutually exclusive", cmdName, stdout, stderr)
+		}
+		if f.ComposedYAML && f.Routes {
+			return usageError(prog, f, "flags --composed-yaml and --routes are mutually exclusive", cmdName, stdout, stderr)
 		}
 		if f.AgentsMD && f.JSON {
 			return usageError(prog, f, "flags --agents-md and --json are mutually exclusive", cmdName, stdout, stderr)
@@ -1003,6 +997,14 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.Toolkit = true
+			case "--composed-yaml":
+				// faust-external-review-consolidation T2/S2: --composed-yaml belongs to
+				// show alone — it re-emits the composed effective manifest as Faust
+				// YAML — and every other command keeps the plain unknown-flag refusal.
+				if !showCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.ComposedYAML = true
 			case "--routes":
 				// faust-audit-round2 S2: --routes belongs to show alone — it lists
 				// the declared context.tasks routes, and every other command keeps
@@ -1362,23 +1364,8 @@ func runValidate(f flags, positional []string, stdout io.Writer) int {
 	return 0
 }
 
-func writeJSON(w io.Writer, env Envelope) {
-	b, err := json.Marshal(env)
-	if err != nil {
-		// The envelope is built from plain data; this cannot happen in
-		// practice. If it does, stdout stays empty and stderr carries it.
-		fmt.Fprintf(os.Stderr, "jai_faust: internal envelope error: %v\n", err)
-		return
-	}
-	b = append(b, '\n')
-	w.Write(b)
-}
+func writeJSON(w io.Writer, env Envelope) { runtime.WriteJSON(w, env) }
 
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
-}
+func nonNil(s []string) []string { return runtime.NonNil(s) }
 
-func strPtr(s string) *string { return &s }
+func strPtr(s string) *string { return runtime.StrPtr(s) }

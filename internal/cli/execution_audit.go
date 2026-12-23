@@ -44,6 +44,7 @@ import (
 
 	"github.com/Javi3Code/jai_faust/internal/audit"
 	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/runtime"
 	"github.com/Javi3Code/jai_faust/internal/suite"
 )
 
@@ -51,7 +52,8 @@ import (
 // 4 external_failure. The six-code contract (SPEC §4.4) already assigns 4 to
 // a failed invoked operation, and the audit write is failed I/O on the
 // machine state dir — no new exit code, no new envelope code (invariant 2).
-const auditAbortExit = 4
+// The runtime commands share the same constant (internal/runtime).
+const auditAbortExit = runtime.AuditAbortExit
 
 // auditPolicyOf resolves the audit policy of a manifest: the declared
 // audit.policy, defaulting to fail_open when the section, the member or the

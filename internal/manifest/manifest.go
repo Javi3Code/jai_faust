@@ -347,18 +347,33 @@ type Subagent struct {
 }
 
 // AgentDecl is one optional tooling.agents entry (S1 of
-// faust-agent-contract-ergonomics, extended by v5 provisioning): declarative
-// knowledge of an agent the project works with — name required and unique
-// within the section, why and when optional documentation. The optional
-// cmd/cwd/env fields (v5 W1b) declare how `jai_faust launch` (a later unit)
-// spawns the agent: cmd is run via sh -c (invariant 11), cwd is repo-relative
-// under the jobs containment rule, and env is subject to the ${VAR} whitelist.
-// A declared agent is the agents/<name> capability (W2): the declaration
-// itself never spawns and never writes another harness's configuration —
-// launch does, only under a matching machine grant. cmd stays optional at
-// decode so existing declarations remain valid; the launch runtime rejects an
-// agent that declares none. jai_faust renders the declaration in `show` (text and
-// --json).
+// faust-agent-contract-ergonomics, extended by v5 provisioning and by the
+// Faust Agent Spec surface, S1 of faust-external-review-consolidation):
+// declarative knowledge of an agent the project works with — name required
+// and unique within the section, why and when optional documentation. The
+// optional cmd/cwd/env fields (v5 W1b) declare how `jai_faust launch` (a
+// later unit) spawns the agent: cmd is run via sh -c (invariant 11), cwd is
+// repo-relative under the jobs containment rule, and env is subject to the
+// ${VAR} whitelist. A declared agent is the agents/<name> capability (W2):
+// the declaration itself never spawns and never writes another harness's
+// configuration — launch does, only under a matching machine grant. cmd
+// stays optional at decode so existing declarations remain valid; the launch
+// runtime rejects an agent that declares none. jai_faust renders the
+// declaration in `show` (text and --json).
+//
+// The Faust Agent Spec surface (id, version, description, capabilities,
+// references, constraints, inherits) is the additive agent-definition
+// surface of S1 of faust-external-review-consolidation: identity, declared
+// tool/capability references, links to other Faust documents or agents, the
+// agent_profile deny model reused as per-agent constraints, and a parent
+// agent reference whose fields the child inherits/overrides. Every member is
+// optional and omitempty: an agent without them decodes and encodes exactly
+// as before. The section is decoded strictly by hand (decodeAgentEntry):
+// an unknown member is unknown_field, a non-string member is decode_error,
+// and an inheritance cycle, an over-deep chain or an unknown parent fail
+// closed at decode (agent_inherit_cycle / agent_inherit_depth /
+// agent_inherit_unknown). ResolveAgentSpecs resolves the inheritance
+// deterministically; the surface never grants, never activates.
 type AgentDecl struct {
 	Name string `yaml:"name"`
 	Why  string `yaml:"why,omitempty"`
@@ -374,6 +389,42 @@ type AgentDecl struct {
 	// Env is the environment passed to the launched agent, subject to the
 	// ${VAR} whitelist like every other manifest string.
 	Env map[string]string `yaml:"env,omitempty"`
+	// ID is the agent's identity id (Faust Agent Spec, S1): a stable
+	// machine-readable identifier distinct from the section-unique name.
+	// Declarative knowledge: never a grant, never an activation.
+	ID string `yaml:"id,omitempty"`
+	// Version is the agent definition's version string (Faust Agent Spec).
+	Version string `yaml:"version,omitempty"`
+	// Description is the agent's human-readable description (Faust Agent
+	// Spec): what the agent is for, rendered by `show`, never executed.
+	Description string `yaml:"description,omitempty"`
+	// Capabilities declares the tool/capability references the agent works
+	// with (Faust Agent Spec): declared knowledge, like tools.allowed — never
+	// a grant, never resolved to a binary path, never an activation surface.
+	Capabilities []string `yaml:"capabilities,omitempty"`
+	// References links the agent to other Faust documents or agents (Faust
+	// Agent Spec): repo-relative paths in the composition.refs grammar or the
+	// name of an agent declared in this section. Declarative knowledge: jai_faust
+	// renders it and never resolves it (unlike composition.refs, which the
+	// resolver consumes).
+	References []string `yaml:"references,omitempty"`
+	// Constraints is the agent's restrict-only constraint profile (Faust
+	// Agent Spec): the agent_profile deny model REUSED, never duplicated —
+	// the same members, the same strict decode and the same unknown_class rule
+	// as the top-level agent_profile. It can only ADD restrictions on top of
+	// the manifest's own boundaries, never remove or widen one (invariants
+	// 6-7), and inheritance composes them monotonically: a child can add
+	// restrictions, never lift one its parent declared.
+	Constraints *AgentProfile `yaml:"constraints,omitempty"`
+	// Inherits names the parent agent (Faust Agent Spec) whose fields this
+	// declaration inherits and overrides: ResolveAgentSpecs resolves the
+	// chain deterministically (the parent's effective declaration first, the
+	// child's declared fields winning, lists replaced, constraints composed
+	// monotonically). A cycle is agent_inherit_cycle, a chain beyond
+	// AgentInheritMaxDepth is agent_inherit_depth and an unknown parent is
+	// agent_inherit_unknown — all fail closed at decode (exit 2), reusing the
+	// composition cycle conventions.
+	Inherits string `yaml:"inherits,omitempty"`
 }
 
 type Permissions struct {
@@ -446,7 +497,14 @@ type rawManifest struct {
 	// plain struct decode cannot express; decodeBoundaries decodes it with
 	// the same strict unknown-field semantics as the rest of the document.
 	Boundaries yaml.Node `yaml:"boundaries"`
-	Tooling    *Tooling  `yaml:"tooling"`
+	// Tooling is kept as a raw node (S1 of faust-external-review-consolidation):
+	// its agents section is the Faust Agent Spec surface, decoded by hand
+	// (decodeTooling) because the strict member typing the lenient struct
+	// decode cannot express (and the constraints member reusing the
+	// agent_profile deny model) needs the node tags as the authority. The
+	// remaining members keep the struct-decode semantics through the
+	// node→bytes→struct pattern.
+	Tooling yaml.Node `yaml:"tooling"`
 	// Tools and Handoff mirror Manifest for the strict top-level decode.
 	Tools   *Tools   `yaml:"tools,omitempty"`
 	Handoff *Handoff `yaml:"handoff,omitempty"`
@@ -556,7 +614,6 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		Path:              raw.Path,
 		Stack:             raw.Stack,
 		Services:          raw.Services,
-		Tooling:           raw.Tooling,
 		Tools:             raw.Tools,
 		Handoff:           raw.Handoff,
 		Context:           raw.Context,
@@ -619,6 +676,17 @@ func Parse(data []byte) (*Manifest, []Issue) {
 		ap, iss := decodeAgentProfile(&raw.AgentProfile)
 		issues = append(issues, iss...)
 		m.AgentProfile = ap
+	}
+
+	// tooling is decoded by hand (S1 of faust-external-review-consolidation):
+	// its agents section is the Faust Agent Spec surface, decoded strictly by
+	// hand like boundaries and agent_profile; the remaining members keep the
+	// struct-decode semantics through the node→bytes→struct pattern. The
+	// surface never grants, never activates — declarative knowledge only.
+	if raw.Tooling.Kind != 0 {
+		tooling, iss := decodeTooling(&raw.Tooling)
+		issues = append(issues, iss...)
+		m.Tooling = tooling
 	}
 
 	keys := make([]string, 0, len(raw.Commands))
@@ -711,9 +779,13 @@ func Parse(data []byte) (*Manifest, []Issue) {
 	// S1 (agent contract ergonomics): the declarative agents section fails
 	// closed at decode time like the rest of the document — a duplicate
 	// agent name is agent_name_dup, reported as an Issue so every manifest
-	// reader (validate, show, guard, …) exits 2 on it.
+	// reader (validate, show, guard, …) exits 2 on it. The Faust Agent Spec
+	// inheritance (S1 of faust-external-review-consolidation) fails closed
+	// with it: an unknown parent, a cycle and an over-deep chain are
+	// agent_inherit_unknown / agent_inherit_cycle / agent_inherit_depth.
 	if m.Tooling != nil && len(m.Tooling.Agents) > 0 {
 		issues = append(issues, validateAgents(m.Tooling.Agents)...)
+		issues = append(issues, validateAgentInheritance(m.Tooling.Agents)...)
 	}
 
 	// ── prompts / jobs validation (v5 provisioning, W1) ────────────────────
