@@ -10,12 +10,24 @@
 // imports this package observes exactly the behavior the jai_faust binary
 // implements.
 //
+// # Experimental status (user decision, 2026-12-23)
+//
+// This package is EXPERIMENTAL. The facade is subject to change without
+// notice and is not a stable public contract: no stability guarantee attaches
+// to it, and consumers should not build on it as one. `session/` (repo root)
+// remains the only STABLE public Go library boundary of jai_faust
+// (docs/ai/CORE-BOUNDARY.md). The additive-only rule of §15.6 still binds
+// experimental members — nothing exported here is removed or reinterpreted
+// inside a major version — but an experimental member has not yet proven a
+// full release cycle, so a consumer that needs a guarantee waits for the
+// next major release.
+//
 // # Stability and the additive-only contract (SPEC §15.6)
 //
-// Everything exported by this package is the STABLE PUBLIC SURFACE of the
-// library interface, governed by the same versioning rule as every other
-// Faust interface (§15.6): within a major version the surface is ADDITIVE-
-// ONLY. New functions, new type aliases and new constants may be added;
+// Everything exported by this package is the public surface of the library
+// interface, governed by the same versioning rule as every other Faust
+// interface (§15.6): within a major version the surface is ADDITIVE-ONLY.
+// New functions, new type aliases and new constants may be added;
 // existing identifiers are never removed, renamed, re-signatured or
 // semantically changed inside a major version. A breaking change requires a
 // new major version and a SPEC revision first.

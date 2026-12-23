@@ -35,6 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **manifest:** composition provenance and fingerprint (faust-review-consolidation T1/S2): the `composition.refs` resolver now records which layer (the referring manifest or each ref, in merge order) contributed which top-level member of the composed effective manifest, plus a sha256 fingerprint of the composed document's canonical Faust YAML encoding, and a SPEC §14 lifecycle-state vocabulary for capability faces; the `session` and `show` faces expose the provenance and fingerprint additively (`composition.fingerprint`, `composition.sources[]`), and `show --composed-yaml` re-emits the composed result as Faust YAML (text mode only — a usage error with `--json`, which stays exactly one JSON document). Resolution semantics are unchanged (nearest-wins, list replacement, cycle detection, depth bound) and a manifest without `composition.refs` renders byte-identically (65e2617, 0386db2, 5d58e92).
 - **cli:** tag every capability on the `plan`, `session` and `show` faces with its SPEC §14 lifecycle state — `authorized` when granted, `resolved` when not_granted or expired — additively alongside the existing grant status (faust-review-consolidation T2/S3); the external review's "Enforced" maps to §14 "applied", and no existing field is renamed or repurposed (65e2617, 0386db2, f33c03e).
 
+### Changed
+
+- **docs/faust:** mark `pkg/faust` experimental (faust-review-consolidation T8/S4, user decision 2026-12-23): the facade is subject to change without notice and is not a stable public contract; `session/` remains the only stable public Go library boundary. The package doc carries the explicit notice, `docs/ai/CORE-BOUNDARY.md` records the decision update, and SPEC §15.6 notes that `pkg/faust` is experimental and not covered by the stable additive-only contract.
+
+### Fixed
+
+- **schema:** the served command tree (`schema --json`) now lists `--composed-yaml` for `show`, mirroring SPEC §4.3 (faust-review-consolidation T7/S4); additive — no existing command, flag, code or schema member changed name, type or meaning, and the computed `contract_generation` reflects the corrected registry (f2f3070).
+
 ## [1.6.1] - 2026-12-22
 
 ### Changed
