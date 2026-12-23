@@ -15,9 +15,11 @@ package manifest
 // coerce into strings), so the node tags are the authority. An unknown member
 // under an agent entry or under constraints is unknown_field, a non-string
 // member, a non-list capabilities/references, a non-mapping constraints and a
-// non-string list entry are decode_error, and an unknown constraints
-// deny_classes id is unknown_class — the existing class validation is reused
-// exactly like agent_profile. All exit 2 at every reader, fail closed.
+// non-string list entry are decode_error (the PRE-EXISTING members name,
+// why, when, cmd, cwd and env keep the baseline lenient scalar acceptance),
+// and an unknown constraints deny_classes id is unknown_class — the existing
+// class validation is reused exactly like agent_profile. All exit 2 at every
+// reader, fail closed.
 //
 // Inheritance (inherits) names another agent declared in the same
 // tooling.agents section. It fails closed at decode time like the rest of
@@ -176,10 +178,13 @@ func decodeAgents(node *yaml.Node) ([]AgentDecl, []Issue) {
 // Agent Spec surface. The closed member set is name, why, when, cmd, cwd,
 // env (the existing declaration) plus id, version, description,
 // capabilities, references, constraints and inherits (the additive agent
-// spec): an unknown member is unknown_field naming the member, a non-string
-// scalar member is decode_error (the node tags are the authority — yaml.v3's
-// struct decode would coerce 42 into "42"), a null member is absent, and
-// constraints is decoded by the shared restrict-profile decoder with the
+// spec): an unknown member is unknown_field naming the member. The NEW
+// members are strict — a non-string scalar is decode_error (the node tags
+// are the authority — yaml.v3's struct decode would coerce 42 into "42") —
+// while the PRE-EXISTING members (name, why, when, cmd, cwd, env) keep the
+// baseline lenient acceptance (any scalar coerces), so a manifest that
+// parsed clean at baseline never fails closed here. A null member is absent,
+// and constraints is decoded by the shared restrict-profile decoder with the
 // agent_profile semantics reused verbatim (including the unknown_class rule
 // for deny_classes). An entry that is not a mapping is decode_error.
 func decodeAgentEntry(node *yaml.Node, field string) (AgentDecl, []Issue) {
@@ -197,8 +202,8 @@ func decodeAgentEntry(node *yaml.Node, field string) (AgentDecl, []Issue) {
 		val := node.Content[i+1]
 		member := field + "." + key
 		switch key {
-		case "name", "why", "when", "cmd", "cwd", "id", "version", "description":
-			s, ok, iss := decodeAgentString(val, member)
+		case "name", "why", "when", "cmd", "cwd":
+			s, ok, iss := decodeAgentLegacyString(val, member)
 			issues = append(issues, iss...)
 			if !ok {
 				continue
@@ -214,6 +219,14 @@ func decodeAgentEntry(node *yaml.Node, field string) (AgentDecl, []Issue) {
 				ag.Cmd = s
 			case "cwd":
 				ag.Cwd = s
+			}
+		case "id", "version", "description":
+			s, ok, iss := decodeAgentString(val, member)
+			issues = append(issues, iss...)
+			if !ok {
+				continue
+			}
+			switch key {
 			case "id":
 				ag.ID = s
 			case "version":
@@ -238,7 +251,8 @@ func decodeAgentEntry(node *yaml.Node, field string) (AgentDecl, []Issue) {
 				k := val.Content[j].Value
 				v := val.Content[j+1]
 				envField := member + "." + k
-				if v.Kind != yaml.ScalarNode || (v.Tag != "!!str" && v.Tag != "!!null") {
+				if v.Kind != yaml.ScalarNode {
+					// the baseline lenient decode coerced any scalar env value.
 					issues = append(issues, Issue{
 						Code:    "decode_error",
 						Message: envField + " must be a string",
@@ -296,12 +310,33 @@ func decodeAgentEntry(node *yaml.Node, field string) (AgentDecl, []Issue) {
 // decodeAgentString decodes one string member of an agent entry: a null node
 // is absent (ok false, no issue); a non-string scalar is decode_error (the
 // node tag is the authority — 42 is not "42" here, unlike the lenient struct
-// decode the section used before the agent spec).
+// decode the section used before the agent spec). It applies only to the NEW
+// members (id, version, description, inherits).
 func decodeAgentString(node *yaml.Node, field string) (string, bool, []Issue) {
 	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
 		return "", false, nil
 	}
 	if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
+		return "", false, []Issue{{
+			Code:    "decode_error",
+			Message: field + " must be a string",
+			Field:   field,
+		}}
+	}
+	return node.Value, true, nil
+}
+
+// decodeAgentLegacyString decodes one string member of the PRE-EXISTING agent
+// declaration (name, why, when, cmd, cwd): the baseline lenient struct decode
+// accepted any scalar here (yaml.v3 coerces 42 into "42") and that
+// acceptance is part of the contract (review finding
+// R4-STRICT-LEGACY-AGENT-SCALARS). A null node is absent (ok false, no
+// issue); a non-scalar is decode_error, as the baseline also refused it.
+func decodeAgentLegacyString(node *yaml.Node, field string) (string, bool, []Issue) {
+	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
+		return "", false, nil
+	}
+	if node.Kind != yaml.ScalarNode {
 		return "", false, []Issue{{
 			Code:    "decode_error",
 			Message: field + " must be a string",

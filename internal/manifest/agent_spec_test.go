@@ -252,6 +252,52 @@ func TestAgentSpecStrictDecode(t *testing.T) {
 	}
 }
 
+// ---- baseline lenient acceptance: the legacy six members ---------------------
+
+// TestAgentSpecLegacyMembersKeepBaselineLenientAcceptance pins the R1
+// correction (review finding R4-STRICT-LEGACY-AGENT-SCALARS): the
+// PRE-EXISTING agent members (name, why, when, cmd, cwd, env) keep the
+// baseline lenient acceptance (any scalar coerces, as yaml.v3's struct decode
+// did), while the NEW members stay strict (TestAgentSpecStrictDecode). A
+// manifest that parsed clean at baseline must not fail closed.
+func TestAgentSpecLegacyMembersKeepBaselineLenientAcceptance(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+
+	src := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: legacy
+      why: 42
+      when: true
+      cmd: 7
+      cwd: 42
+      env:
+        PORT: 8080
+        DEBUG: true
+`
+	m, issues := Parse([]byte(src))
+	if len(issues) != 0 {
+		t.Fatalf("baseline-valid legacy agent members must decode clean: %v", issues)
+	}
+	if len(m.Tooling.Agents) != 1 {
+		t.Fatalf("want 1 agent, got %d", len(m.Tooling.Agents))
+	}
+	ag := m.Tooling.Agents[0]
+	if ag.Cwd != "42" {
+		t.Errorf("cwd: want the baseline coercion %q, got %q", "42", ag.Cwd)
+	}
+	if ag.Why != "42" || ag.When != "true" || ag.Cmd != "7" {
+		t.Errorf("legacy string members: want baseline coercion, got why=%q when=%q cmd=%q", ag.Why, ag.When, ag.Cmd)
+	}
+	if ag.Env["PORT"] != "8080" || ag.Env["DEBUG"] != "true" {
+		t.Errorf("env: want the baseline coercion, got %v", ag.Env)
+	}
+}
+
 // ---- inheritance: cycle, depth and unknown parent -----------------------------
 
 func TestAgentSpecInheritanceCycle(t *testing.T) {
