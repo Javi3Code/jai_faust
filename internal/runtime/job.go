@@ -28,7 +28,6 @@ package runtime
 // (spawn failure), 5 capability_not_granted / grant_expired.
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -308,11 +307,11 @@ func checkJobGrants(h Host, caps []suite.Capability) int {
 	stdout := h.Stdout()
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
-		var modeErr *grant.ErrGrantsMode
-		if errors.As(err, &modeErr) {
-			return h.GrantsModeError("job", modeErr, nil)
-		}
-		// A missing grants file is OK: no grants → exit 5 below.
+		// A grants file the machine cannot load is a config error (exit 2),
+		// never a silent "no grants" (exit 5): the same config-invalid path
+		// plan serves (finding 2.4). A missing file loads clean and keeps the
+		// exit-5 path below.
+		return grantsLoadRefusal(h, "job", err)
 	}
 	var ungranted []string
 	var expired []ExpiredGrantItem

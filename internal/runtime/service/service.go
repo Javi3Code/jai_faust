@@ -985,35 +985,54 @@ func Stop(stateDir, key string, currentFP string, sig syscall.Signal, timeout ti
 			Detail: fmt.Sprintf("pid %d does not run the recorded command; not signalled (pid reuse protection)", pf.PID),
 		}
 	}
-	if err := syscall.Kill(-pf.PID, sig); err != nil {
+	// The guards above passed: this pid runs the recorded command. Signal
+	// the whole group through the one group-kill helper (the same helper the
+	// runtime's readiness-failure cleanup calls for a child it just started).
+	return KillGroup(stateDir, key, pf.PID, sig, timeout)
+}
+
+// KillGroup is the group-kill tail of Stop, extracted so the group kill
+// lives in ONE place: signal the whole process group led by pid
+// (kill -pgid), wait for the group to drain, then escalate to SIGKILL on
+// timeout. On a drained group the pidfile at stateDir/key is removed; an
+// already-gone group (ESRCH) is a successful stop, not an error. The group
+// is the unit of liveness, not the leader: the leader may exit while a
+// descendant that ignores the signal is still in the group.
+//
+// KillGroup carries NO pid-reuse guards — those live in Stop, before this
+// helper is reached. Callers that signal a pid they cannot vouch for (a pid
+// read from a stale pidfile) must go through Stop; callers that just
+// started the child themselves (the runtime's readiness-failure cleanup) may
+// call KillGroup directly, because pid reuse is impossible there and Stop's
+// IdentityVerified guard would refuse a legitimate kill — an exec-ing child
+// no longer runs its recorded cmd.
+func KillGroup(stateDir, key string, pid int, sig syscall.Signal, timeout time.Duration) StopResult {
+	if err := syscall.Kill(-pid, sig); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			// The whole group is gone: a successful stop, not an error.
 			RemovePidFile(stateDir, key)
-			return StopResult{Action: StopAlreadyStopped, PID: pf.PID, Detail: "process group was already gone; stale pidfile removed"}
+			return StopResult{Action: StopAlreadyStopped, PID: pid, Detail: "process group was already gone; stale pidfile removed"}
 		}
-		return StopResult{Action: StopNotSignalled, PID: pf.PID, Detail: fmt.Sprintf("cannot send %s to process group %d: %v", sig, pf.PID, err)}
+		return StopResult{Action: StopNotSignalled, PID: pid, Detail: fmt.Sprintf("cannot send %s to process group %d: %v", sig, pid, err)}
 	}
-	// Wait for the group to drain, then escalate. The group is the unit of
-	// liveness, not the leader: the leader may exit while a descendant that
-	// ignores the signal is still in the group.
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if !groupAlive(pf.PID) {
+		if !groupAlive(pid) {
 			RemovePidFile(stateDir, key)
-			return StopResult{Action: StopStopped, PID: pf.PID}
+			return StopResult{Action: StopStopped, PID: pid}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	syscall.Kill(-pf.PID, syscall.SIGKILL)
+	syscall.Kill(-pid, syscall.SIGKILL)
 	killDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(killDeadline) {
-		if !groupAlive(pf.PID) {
+		if !groupAlive(pid) {
 			RemovePidFile(stateDir, key)
-			return StopResult{Action: StopStopped, PID: pf.PID, Detail: "escalated to SIGKILL after timeout"}
+			return StopResult{Action: StopStopped, PID: pid, Detail: "escalated to SIGKILL after timeout"}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return StopResult{Action: StopNotSignalled, PID: pf.PID, Detail: fmt.Sprintf("process group %d survived SIGKILL", pf.PID)}
+	return StopResult{Action: StopNotSignalled, PID: pid, Detail: fmt.Sprintf("process group %d survived SIGKILL", pid)}
 }
 
 // ── status inspection ─────────────────────────────────────────────────────

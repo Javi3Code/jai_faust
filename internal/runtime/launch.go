@@ -33,7 +33,6 @@ package runtime
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -310,11 +309,11 @@ func resolveAgentCapability(h Host, ld *Loaded, name string) (suite.Capability, 
 func checkAgentGrant(h Host, cap suite.Capability) (int, GrantState) {
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
-		var modeErr *grant.ErrGrantsMode
-		if errors.As(err, &modeErr) {
-			return h.GrantsModeError("launch", modeErr, nil), GrantStateUnknown
-		}
-		// A missing grants file is OK: no grants → exit 5 below.
+		// A grants file the machine cannot load is a config error (exit 2),
+		// never a silent "no grants" (exit 5): the same config-invalid path
+		// plan serves (finding 2.4). A missing file loads clean and keeps the
+		// exit-5 path below.
+		return grantsLoadRefusal(h, "launch", err), GrantStateUnknown
 	}
 	switch store.State(cap.Fingerprint) {
 	case grant.GrantActive:

@@ -228,9 +228,13 @@ func Up(h Host, positional []string) int {
 
 		probe := service.ProbeWait(svc, opts, time.Now().Add(timeout), hnd)
 		if !probe.Ready {
-			// No orphan (v2 acceptance criterion 1): kill the child and drop
-			// the pidfile before reporting.
-			killStarted(hnd)
+			// No orphan (v2 acceptance criterion 1): kill the child's whole
+			// process group and drop the pidfile before reporting.
+			stopTimeout := service.DefaultStopTimeout
+			if svc.Stop != nil && svc.Stop.TimeoutS != nil {
+				stopTimeout = time.Duration(*svc.Stop.TimeoutS) * time.Second
+			}
+			killStarted(opts, key, hnd.PID, stopTimeout)
 			service.RemovePidFile(opts.StateDir, key)
 			retryable := !strings.Contains(probe.Detail, "exited before readiness")
 			return runtimeExternal(h, "up",
@@ -272,32 +276,46 @@ func Up(h Host, positional []string) int {
 		return 0
 	}
 	if f.RtFollow {
-		followLogs(handles, stdout)
+		warnings = append(warnings, followLogs(handles, stdout)...)
 	}
 	writeRuntimeSuccess(h, "up", data, warnings)
 	return 0
 }
 
-// killStarted terminates a child that failed readiness: SIGTERM, then SIGKILL.
-func killStarted(h *service.Handle) {
-	syscall.Kill(h.PID, syscall.SIGTERM)
-	select {
-	case <-h.Done:
-		return
-	case <-time.After(2 * time.Second):
-		syscall.Kill(h.PID, syscall.SIGKILL)
-		<-h.Done
-	}
+// killStarted terminates a child that failed readiness through the one
+// group-kill helper: service.KillGroup signals the child's WHOLE process
+// group (kill -pgid), waits for the group to drain and escalates to SIGKILL
+// — the same group-kill `down` reaches through service.Stop
+// (TestStopKillsGrandchildren pins it). The group-kill logic is NOT
+// duplicated here.
+//
+// Unlike service.Stop, this path carries no pid-reuse guards (fingerprint,
+// IdentityVerified): the child was started by THIS invocation milliseconds
+// ago, so pid reuse is impossible — and the guards would refuse a
+// legitimate kill, because an exec-ing child (`echo $$ > f; exec sleep 30`)
+// no longer runs its recorded cmd. A service that spawns grandchildren and
+// then fails readiness leaves no orphan (v2 acceptance criterion 1).
+func killStarted(opts service.Options, key string, pid int, timeout time.Duration) {
+	service.KillGroup(opts.StateDir, key, pid, syscall.SIGTERM, timeout)
 }
 
 // followLogs streams the started children's logs to stdout until every child
-// exits (--follow, text mode only).
-func followLogs(handles []*service.Handle, stdout io.Writer) {
+// exits (--follow, text mode only). It returns the warnings collected from
+// log reads: a log that cannot be read is reported, never silent.
+func followLogs(handles []*service.Handle, stdout io.Writer) []string {
 	if len(handles) == 0 {
-		return
+		return nil
 	}
 	stdOffsets := make([]int64, len(handles))
 	errOffsets := make([]int64, len(handles))
+	seen := map[string]bool{}
+	var warnings []string
+	warn := func(msg string) {
+		if !seen[msg] {
+			seen[msg] = true
+			warnings = append(warnings, msg)
+		}
+	}
 	for {
 		allDone := true
 		for i, h := range handles {
@@ -306,36 +324,72 @@ func followLogs(handles []*service.Handle, stdout io.Writer) {
 			default:
 				allDone = false
 			}
-			b := tailRead(h.LogStd, stdOffsets[i])
+			b, err := tailRead(h.LogStd, stdOffsets[i])
+			if err != nil {
+				warn(fmt.Sprintf("cannot read stdout log %s: %v", h.LogStd, err))
+			}
 			stdOffsets[i] += int64(len(b))
 			if len(b) > 0 {
 				stdout.Write(b)
 			}
-			b = tailRead(h.LogErr, errOffsets[i])
+			b, err = tailRead(h.LogErr, errOffsets[i])
+			if err != nil {
+				warn(fmt.Sprintf("cannot read stderr log %s: %v", h.LogErr, err))
+			}
 			errOffsets[i] += int64(len(b))
 			if len(b) > 0 {
 				stdout.Write(b)
 			}
 		}
 		if allDone {
-			// Drain once more, then finish.
-			for i, h := range handles {
-				b := tailRead(h.LogStd, stdOffsets[i])
-				stdout.Write(b)
-			}
-			return
+			// Final drain: BOTH streams, mirroring the per-handle loop —
+			// bytes written after the last poll must not be lost (finding
+			// 2.5). Read failures are warnings, never silent.
+			warnings = append(warnings, drainLogs(handles, stdOffsets, errOffsets, stdout)...)
+			return warnings
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 }
 
-func tailRead(path string, offset int64) []byte {
+// drainLogs reads the bytes each handle's logs gained since the recorded
+// offsets and writes them to stdout. It drains BOTH streams: the final pass
+// after the last poll must not drop the stderr bytes a child wrote just
+// before exiting (finding 2.5). Log-read failures are returned as warnings,
+// never silent.
+func drainLogs(handles []*service.Handle, stdOffsets, errOffsets []int64, stdout io.Writer) []string {
+	var warnings []string
+	for i, h := range handles {
+		b, err := tailRead(h.LogStd, stdOffsets[i])
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("cannot read stdout log %s: %v", h.LogStd, err))
+		}
+		if len(b) > 0 {
+			stdout.Write(b)
+		}
+		b, err = tailRead(h.LogErr, errOffsets[i])
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("cannot read stderr log %s: %v", h.LogErr, err))
+		}
+		if len(b) > 0 {
+			stdout.Write(b)
+		}
+	}
+	return warnings
+}
+
+// tailRead reads the bytes of path from offset to EOF. A file that cannot be
+// opened or seeked is an error the caller surfaces as a warning, never
+// silence (finding 2.5: Seek failures used to be dropped).
+func tailRead(path string, offset int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer f.Close()
-	f.Seek(offset, io.SeekStart)
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, err
+	}
 	var b strings.Builder
 	buf := make([]byte, 4096)
 	for {
@@ -345,7 +399,7 @@ func tailRead(path string, offset int64) []byte {
 			break
 		}
 	}
-	return []byte(b.String())
+	return []byte(b.String()), nil
 }
 
 // ── down ──────────────────────────────────────────────────────────────────
@@ -621,6 +675,38 @@ func runtimeConfigInvalid(h Host, cmdName string, err error) int {
 	})
 }
 
+// grantsLoadRefusal is the exit-2 config_invalid refusal for a grants file
+// the machine cannot load — the config-invalid path plan and session serve
+// for the same failure (SPEC §5.1; cli's mcpGrantsLoadError): an unparseable
+// or unreadable grants file is a named config error, never a per-capability
+// "no grants" verdict that misreports the cause as exit 5 (finding 2.4).
+// ErrGrantsMode keeps its own named refusal through the Host. A missing
+// grants file is not a load error — store.Load returns nil for it — so the
+// exit-5 no-grants path is preserved.
+func grantsLoadRefusal(h Host, cmdName string, err error) int {
+	var modeErr *grant.ErrGrantsMode
+	if errors.As(err, &modeErr) {
+		return h.GrantsModeError(cmdName, modeErr, nil)
+	}
+	msg := "cannot load grants: " + err.Error()
+	f := h.Flags()
+	stdout := h.Stdout()
+	if f.JSON {
+		WriteJSON(stdout, Envelope{
+			Schema: "faust/v1", Command: cmdName, OK: false,
+			// The envelope shape never varies (cli.go): a refusal carries an
+			// empty warnings array, never null.
+			Warnings: []string{},
+			Error:    &EnvelopeError{Code: "config_invalid", Message: msg, Retryable: false},
+			Meta:     Meta{ExitCode: 2},
+			Next:     []NextEntry{},
+		})
+	} else {
+		fmt.Fprintf(stdout, "%s: %s\n", cmdName, msg)
+	}
+	return 2
+}
+
 // runtimeExternal is exit 4: a tool jai_faust invoked failed or timed out.
 func runtimeExternal(h Host, cmdName, msg string, retryable bool) int {
 	return WriteExternalFailure(h.Flags().JSON, cmdName, msg, retryable, h.Stdout())
@@ -669,12 +755,11 @@ func checkServiceGrants(h Host, ld *Loaded, svcs []manifest.Service) int {
 
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
-		// Missing grants file is OK (no grants → exit 5 below).
-		var modeErr *grant.ErrGrantsMode
-		if errors.As(err, &modeErr) {
-			// Wrong mode: hard error (SPEC §5.1).
-			return h.GrantsModeError("up", modeErr, nil)
-		}
+		// A grants file the machine cannot load is a config error (exit 2),
+		// never a silent "no grants" (exit 5): the same config-invalid path
+		// plan serves (finding 2.4). A missing file loads clean and keeps the
+		// exit-5 path below.
+		return grantsLoadRefusal(h, "up", err)
 	}
 
 	var ungranted []string
@@ -755,11 +840,11 @@ func checkSetupValidationGrant(h Host, m *manifest.Manifest) int {
 
 	store := grant.NewStore(grant.GrantsPath())
 	if err := store.Load(); err != nil {
-		var modeErr *grant.ErrGrantsMode
-		if errors.As(err, &modeErr) {
-			return h.GrantsModeError("up", modeErr, nil)
-		}
-		// Any other load problem (missing file included) means no grants.
+		// A grants file the machine cannot load is a config error (exit 2),
+		// never a silent "no grants" (exit 5): the same config-invalid path
+		// plan serves (finding 2.4). A missing file loads clean and keeps the
+		// exit-5 path below.
+		return grantsLoadRefusal(h, "up", err)
 	}
 
 	if store.State(setupSet.Fingerprint) == grant.GrantActive {

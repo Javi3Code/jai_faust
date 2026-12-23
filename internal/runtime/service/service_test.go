@@ -390,3 +390,63 @@ func TestProbeWaitDetectsCrash(t *testing.T) {
 		t.Fatalf("crash detail missing: %q", res.Detail)
 	}
 }
+
+// TestKillGroupKillsExecingChild pins the readiness-cleanup fix (finding
+// 2.6 regression): an exec-ing child (echo $$ > f; exec sleep 300) no
+// longer runs its recorded cmd, so Stop's IdentityVerified guard refuses to
+// signal it. That guard is correct and UNCHANGED for `down` — a reused pid
+// must never be signalled. The readiness-failure cleanup kills a child THIS
+// invocation just started, where pid reuse is impossible, so it calls
+// KillGroup directly: the group is killed and the pidfile removed.
+func TestKillGroupKillsExecingChild(t *testing.T) {
+	o := testOpts(t)
+	pidPath := filepath.Join(t.TempDir(), "child.pid")
+	svc := manifest.Service{
+		Name: "execer",
+		Cmd:  fmt.Sprintf("echo $$ > %s; exec sleep 300", pidPath),
+	}
+	h, err := Start(svc, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Kill(-h.PID, syscall.SIGKILL) })
+
+	// Wait until the exec has landed: the child's live identity no longer
+	// contains the recorded cmd — the situation IdentityVerified refuses.
+	deadline := time.Now().Add(5 * time.Second)
+	for IdentityVerified(h.PID, svc.Cmd) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if IdentityVerified(h.PID, svc.Cmd) {
+		t.Fatal("child never exec'd away from its recorded cmd")
+	}
+
+	key := Key(o.RepoRoot, svc.Name)
+	pf, err := ReadPidFile(o.StateDir, key)
+	if err != nil || pf == nil {
+		t.Fatalf("pidfile wrong: %+v %v", pf, err)
+	}
+
+	// Root cause, pinned: Stop refuses an exec-ing child (pid-reuse guard).
+	// This behavior is unchanged — `down` must keep the guard.
+	res := Stop(o.StateDir, key, pf.Fingerprint, syscall.SIGTERM, 2*time.Second)
+	if res.Action != StopNotSignalled {
+		t.Fatalf("Stop on an exec-ing child = %v (%s), want not_signalled (IdentityVerified refuses)", res.Action, res.Detail)
+	}
+	if !strings.Contains(res.Detail, "does not run the recorded command") {
+		t.Fatalf("Stop detail = %q, want the pid-reuse refusal", res.Detail)
+	}
+	if !Alive(h.PID) {
+		t.Fatal("the refused child must still be alive after Stop")
+	}
+
+	// The fix: KillGroup signals the group regardless of identity.
+	res = KillGroup(o.StateDir, key, h.PID, syscall.SIGTERM, 2*time.Second)
+	if res.Action != StopStopped {
+		t.Fatalf("KillGroup on an exec-ing child = %v (%s), want stopped", res.Action, res.Detail)
+	}
+	waitDead(t, h.PID)
+	if _, err := ReadPidFile(o.StateDir, key); err != nil {
+		t.Fatal("KillGroup must remove the pidfile on success")
+	}
+}
