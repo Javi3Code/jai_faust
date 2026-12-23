@@ -1053,3 +1053,77 @@ func TestCapabilitiesProvenance(t *testing.T) {
 		}
 	}
 }
+
+// ---- T2/S3: the session face tags each capability with its §14 state --------
+
+// TestSessionCapabilityStateTagging: every capability in the resolved session
+// document carries its current SPEC §14 lifecycle state alongside the grant
+// status. A granted capability is authorized; a not_granted or expired one is
+// resolved (declared and composed, but no grant currently permits it). The
+// existing status field (granted|not_granted|expired) is untouched.
+func TestSessionCapabilityStateTagging(t *testing.T) {
+	hermetic(t)
+	nearest := t.TempDir()
+	writeManifest(t, nearest, nearestManifest)
+
+	expired := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	gp := filepath.Join(t.TempDir(), "grants.yml")
+	store := grant.NewStore(gp)
+	// helper granted, helper2 ungranted, helper3 expired.
+	for _, spec := range []struct{ id, expires string }{
+		{"agents/helper", ""},
+		{"agents/helper3", expired},
+	} {
+		m, issues := parseFile(t, filepath.Join(nearest, "jai_faust.yml"))
+		if len(issues) > 0 {
+			t.Fatalf("manifest invalid: %v", issues)
+		}
+		caps := suite.Resolve(m, nearest)
+		var target *suite.Capability
+		for i := range caps {
+			if caps[i].ID == spec.id {
+				target = &caps[i]
+				break
+			}
+		}
+		if target == nil {
+			t.Fatalf("capability %s not declared", spec.id)
+		}
+		store.Add(target.Fingerprint, nearest, target.Type, target.Name, target.Doc, m.Short, spec.expires, "tester")
+	}
+	if err := store.Save(); err != nil {
+		t.Fatalf("grant save: %v", err)
+	}
+
+	s, err := Resolve(Options{RepoRoot: nearest, GrantsPath: gp})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	byID := map[string]Capability{}
+	for _, c := range s.Capabilities {
+		byID[c.ID] = c
+	}
+	// The grant status vocabulary is unchanged.
+	if byID["agents/helper"].Status != "granted" || byID["agents/helper2"].Status != "not_granted" ||
+		byID["agents/helper3"].Status != "expired" {
+		t.Fatalf("statuses = %+v, want granted/not_granted/expired", byID)
+	}
+	// The §14 state tags: granted → authorized; not_granted/expired → resolved.
+	if byID["agents/helper"].State != "authorized" {
+		t.Errorf("helper state = %q, want authorized (granted)", byID["agents/helper"].State)
+	}
+	if byID["agents/helper2"].State != "resolved" {
+		t.Errorf("helper2 state = %q, want resolved (not_granted)", byID["agents/helper2"].State)
+	}
+	if byID["agents/helper3"].State != "resolved" {
+		t.Errorf("helper3 state = %q, want resolved (expired grant no longer authorizes)", byID["agents/helper3"].State)
+	}
+	// Every capability carries a state from the §14 vocabulary.
+	for _, c := range s.Capabilities {
+		switch c.State {
+		case "declared", "resolved", "authorized", "exposed", "applied", "verified":
+		default:
+			t.Errorf("capability %s state = %q, outside the §14 vocabulary", c.ID, c.State)
+		}
+	}
+}

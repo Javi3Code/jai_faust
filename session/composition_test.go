@@ -308,4 +308,104 @@ tools:
 	if len(s.Prompts) != 0 {
 		t.Fatalf("prompts = %+v, want empty (no composition: nothing is inherited)", s.Prompts)
 	}
+	// T1/S2: a manifest without composition carries no composition face — the
+	// additive member stays absent and the document is byte-identical.
+	if s.Composition != nil {
+		t.Fatalf("Composition = %+v, want nil (no composition)", s.Composition)
+	}
+}
+
+// ---- T1/S2: the session face carries the composition provenance ------------
+
+// TestSessionFaceCarriesCompositionProvenance: the resolved session document
+// carries the additive composition face — the per-ref provenance (which layer
+// contributed which top-level member) and the fingerprint of the composed
+// effective manifest.
+func TestSessionFaceCarriesCompositionProvenance(t *testing.T) {
+	// resolveCompRepo lays out root/jai_faust.yml (nearest: refs base/jai_faust.yml
+	// + its own boundaries) and root/base/jai_faust.yml (the ref: boundaries,
+	// tools, prompts). The nearest wins the boundaries section and the scalar
+	// identity members; the ref contributes tools and prompts.
+	root := t.TempDir()
+	writeCompFile(t, root, "base/jai_faust.yml", compBaseRefManifest)
+	writeManifest(t, root, compBaseManifest)
+	hermetic(t)
+	gp := filepath.Join(t.TempDir(), "grants.yml")
+	s, err := Resolve(Options{RepoRoot: root, GrantsPath: gp})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if s.Composition == nil {
+		t.Fatal("Composition = nil, want the provenance face")
+	}
+	// The fingerprint is the sha256-prefixed digest of the composed document.
+	if len(s.Composition.Fingerprint) != len("sha256:")+64 || s.Composition.Fingerprint[:7] != "sha256:" {
+		t.Fatalf("fingerprint = %q, want sha256:<64 hex>", s.Composition.Fingerprint)
+	}
+	// Two sources: the ref (declaration order), then the referring manifest.
+	if len(s.Composition.Sources) != 2 {
+		t.Fatalf("sources = %+v, want 2 (one ref + self)", s.Composition.Sources)
+	}
+	ref := s.Composition.Sources[0]
+	if ref.Role != "ref" || ref.Ref != "base/jai_faust.yml" {
+		t.Fatalf("source[0] = %+v, want role=ref ref=base/jai_faust.yml", ref)
+	}
+	if ref.Path != filepath.Join(root, "base/jai_faust.yml") {
+		t.Fatalf("ref path = %q, want %q", ref.Path, filepath.Join(root, "base/jai_faust.yml"))
+	}
+	// The ref contributed the members the nearest does not declare: tools and
+	// prompts (the nearest declares boundaries, which wins whole, and the
+	// scalar identity members, which the nearest declares last).
+	if !equalStrSlices(ref.Members, []string{"prompts", "tools"}) {
+		t.Fatalf("ref members = %v, want [prompts tools]", ref.Members)
+	}
+	self := s.Composition.Sources[1]
+	if self.Role != "self" || self.Ref != "" {
+		t.Fatalf("source[1] = %+v, want role=self ref=\"\"", self)
+	}
+	if self.Path != filepath.Join(root, "jai_faust.yml") {
+		t.Fatalf("self path = %q, want %q", self.Path, filepath.Join(root, "jai_faust.yml"))
+	}
+	if !equalStrSlices(self.Members, []string{"boundaries", "name", "path", "purpose", "short", "version"}) {
+		t.Fatalf("self members = %v, want [boundaries name path purpose short version]", self.Members)
+	}
+}
+
+// TestSessionFaceCompositionFingerprintDeterministic: the same composition
+// always yields the same fingerprint (a pure function of the composed
+// document).
+func TestSessionFaceCompositionFingerprintDeterministic(t *testing.T) {
+	root := t.TempDir()
+	writeCompFile(t, root, "base/jai_faust.yml", compBaseRefManifest)
+	writeManifest(t, root, compBaseManifest)
+	hermetic(t)
+	gp := filepath.Join(t.TempDir(), "grants.yml")
+	opts := Options{RepoRoot: root, GrantsPath: gp}
+	s1, err := Resolve(opts)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	s2, err := Resolve(opts)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if s1.Composition == nil || s2.Composition == nil {
+		t.Fatal("Composition = nil, want the provenance face")
+	}
+	if s1.Composition.Fingerprint != s2.Composition.Fingerprint {
+		t.Fatalf("fingerprint not deterministic: %q vs %q", s1.Composition.Fingerprint, s2.Composition.Fingerprint)
+	}
+}
+
+// equalStrSlices reports whether two string slices are equal element-wise.
+func equalStrSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

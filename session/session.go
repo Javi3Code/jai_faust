@@ -155,15 +155,46 @@ type Procedure struct {
 }
 
 // Capability is one resolved capability with its store-computed grant status
-// (granted | not_granted | expired) and the repo that declared it.
+// (granted | not_granted | expired), its current SPEC §14 lifecycle state
+// (manifest.LifecycleStateForGrant: authorized when granted, resolved when
+// not_granted or expired), and the repo that declared it. State is the
+// additive T2/S3 face: it tags the capability with the §14 vocabulary the
+// plan/session/show faces serve, alongside — never instead of — the grant
+// status, which keeps its name, type and meaning.
 type Capability struct {
 	ID          string `json:"id"`
 	Type        string `json:"type"`
 	Name        string `json:"name"`
 	Fingerprint string `json:"fingerprint"`
 	Status      string `json:"status"`
+	State       string `json:"state"`
 	ExpiresAt   string `json:"expires_at,omitempty"`
 	Source      Source `json:"source"`
+}
+
+// CompositionSource records one layer of the nearest manifest's composition
+// resolution (T1/S2): the referring manifest itself (Role "self") or one
+// declared ref (Role "ref"), and the top-level members that layer contributed
+// to the composed effective manifest. It is the session face of the resolver's
+// provenance record (internal/manifest.CompositionSource); the JSON shape is
+// identical.
+type CompositionSource struct {
+	Role    string   `json:"role"`
+	Ref     string   `json:"ref"`
+	Path    string   `json:"path"`
+	Members []string `json:"members"`
+}
+
+// Composition is the additive composition provenance + fingerprint of the
+// resolved session (T1/S2): present only when the nearest manifest declares
+// composition.refs. Fingerprint is the sha256 of the composed effective
+// manifest's canonical Faust YAML encoding; Sources are the contributing
+// layers in merge order (refs in declaration order, then the referring
+// manifest). It is the session face of the resolver's provenance record
+// (internal/manifest.CompositionProvenance); the JSON shape is identical.
+type Composition struct {
+	Fingerprint string              `json:"fingerprint"`
+	Sources     []CompositionSource `json:"sources"`
 }
 
 // Session is the resolved session document: the sections an agent session at
@@ -183,6 +214,12 @@ type Session struct {
 	Procedures         []Procedure  `json:"procedures,omitempty"`
 	Capabilities       []Capability `json:"capabilities"`
 	ContractGeneration string       `json:"contract_generation"`
+	// Composition is the additive composition provenance + fingerprint
+	// (T1/S2): present only when the nearest manifest declares
+	// composition.refs, omitted otherwise so an undeclared manifest's document
+	// is byte-identical. It records which layer contributed which top-level
+	// member and the fingerprint of the composed effective manifest.
+	Composition *Composition `json:"composition,omitempty"`
 }
 
 // loadedManifest is one decoded manifest with the root, path and repo role
@@ -249,8 +286,14 @@ func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 	// composition_depth) fails the resolve closed — the caller serves
 	// config_invalid, exit 2 — like an invalid manifest does. A manifest
 	// without the section is untouched: the resolver returns it unchanged.
+	// T1/S2: the composition provenance face. The resolver returns the per-ref
+	// provenance (which layer contributed which top-level member) and the
+	// fingerprint of the composed document alongside the composed manifest;
+	// the session face carries them additively. The resolution semantics are
+	// unchanged — the provenance only observes the merge.
+	var compositionFace *Composition
 	if nearest.m.Composition != nil && len(nearest.m.Composition.Refs) > 0 {
-		composed, iss := manifest.ResolveComposition(nearest.m, nearest.path)
+		composed, prov, iss := manifest.ResolveCompositionWithProvenance(nearest.m, nearest.path)
 		if len(iss) > 0 {
 			msgs := make([]string, 0, len(iss))
 			for _, i := range iss {
@@ -259,6 +302,7 @@ func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 			return nil, nil, fmt.Errorf("session: manifest %s composition: %s", nearest.path, strings.Join(msgs, "; "))
 		}
 		nearest.m = composed
+		compositionFace = compositionFaceFrom(prov)
 	}
 	var parent *loadedManifest
 	if opts.ParentRoot != "" {
@@ -316,7 +360,33 @@ func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// T1/S2: the additive composition provenance face, present only when the
+	// nearest manifest declared composition.refs.
+	s.Composition = compositionFace
 	return s, nearest, nil
+}
+
+// compositionFaceFrom converts the resolver's provenance record (internal/
+// manifest) into the session face type, copying every slice so the session
+// document never aliases the resolver's record. A nil provenance (no
+// composition) yields nil: the additive face stays absent.
+func compositionFaceFrom(prov *manifest.CompositionProvenance) *Composition {
+	if prov == nil {
+		return nil
+	}
+	face := &Composition{
+		Fingerprint: prov.Fingerprint,
+		Sources:     make([]CompositionSource, 0, len(prov.Sources)),
+	}
+	for _, s := range prov.Sources {
+		face.Sources = append(face.Sources, CompositionSource{
+			Role:    s.Role,
+			Ref:     s.Ref,
+			Path:    s.Path,
+			Members: append([]string{}, s.Members...),
+		})
+	}
+	return face
 }
 
 // ResolveRepo is the one-call integration entry point (faust-audit-v112 S3):
@@ -650,6 +720,10 @@ func capabilityOf(c suite.Capability, repo, root string, store *grant.Store) Cap
 	default:
 		cap.Status = "not_granted"
 	}
+	// T2/S3: the additive §14 lifecycle state, derived from the grant status
+	// by the one mapping every capability face uses (manifest.
+	// LifecycleStateForGrant): authorized when granted, resolved otherwise.
+	cap.State = manifest.LifecycleStateForGrant(cap.Status)
 	if state != grant.GrantMissing {
 		cap.ExpiresAt = store.Expiry(c.Fingerprint)
 	}
