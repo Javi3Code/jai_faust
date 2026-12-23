@@ -87,7 +87,10 @@ type flags struct {
 	HasMode bool
 	Cost    bool // --cost: show --agents-md reports the block's deterministic token cost on stderr (faust-context-budget S1)
 	Toolkit bool // --toolkit: show renders the deterministic toolkit pseudo-language block (faust-toolkit-language S1)
-	Routes  bool // --routes: show lists the declared context.tasks routes deterministically (faust-audit-round2 S2)
+	// ComposedYAML is --composed-yaml: show re-emits the composed effective
+	// manifest as Faust YAML (faust-external-review-consolidation T2/S2).
+	ComposedYAML bool
+	Routes       bool // --routes: show lists the declared context.tasks routes deterministically (faust-audit-round2 S2)
 	// Schema-tree flags declared for show but never implemented
 	// (faust-audit-round2 S6, R3-001): the parser accepts them only in the
 	// argv shapes where show --routes can pair with them, and the combination
@@ -208,7 +211,7 @@ Commands:
   schema                       serve the contract as JSON: command tree, exit/error codes, jai_faust.yml schema (--json mandatory)
   detect [path]                print an inferred boundaries candidate list with the evidence behind each row. A DRAFT for a human, never authority: every row carries provenance "inferred", nothing is written, granted or locked, and no code path reaches manifest edit/save, the lockfile or grants. Read-only, --json mandatory (as on schema), byte-identical on repeat; exit 0 ok, 1 usage, 2 config_invalid, 3 not_found. The manifest is never modified by this command.
   ls                           list the contract surfaces of jai_faust.yml
-  show [path]                  render jai_faust.yml (text, --json, --agents-md, or the --toolkit block)
+  show [path]                  render jai_faust.yml (text, --json, --agents-md, --composed-yaml, or the --toolkit block)
   init                         create jai_faust.yml (and the AGENTS.md block) in this repository
   add <section> ...            add an entry to the manifest
   edit <key> --set k=v         edit a manifest key
@@ -532,6 +535,28 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		}
 		if f.Toolkit && f.HasTask {
 			return usageError(prog, f, "flags --toolkit and --task are mutually exclusive", cmdName, stdout, stderr)
+		}
+		// faust-external-review-consolidation T2/S2: --composed-yaml re-emits the
+		// composed effective manifest as Faust YAML — text-only and alone, so it is
+		// a usage error with --json (no JSON document is emitted — the envelope
+		// would be the document — the refusal goes to stderr like the --cost and
+		// --toolkit refusals above) and mutually exclusive with the other show
+		// output modes (the existing show-flag mutual-exclusion pattern).
+		if f.ComposedYAML && f.JSON {
+			fmt.Fprintf(stderr, "jai_faust: --composed-yaml is text-only: --json is a usage error, no JSON document is emitted\n")
+			return 1
+		}
+		if f.ComposedYAML && f.AgentsMD {
+			return usageError(prog, f, "flags --composed-yaml and --agents-md are mutually exclusive", cmdName, stdout, stderr)
+		}
+		if f.ComposedYAML && f.Toolkit {
+			return usageError(prog, f, "flags --composed-yaml and --toolkit are mutually exclusive", cmdName, stdout, stderr)
+		}
+		if f.ComposedYAML && f.HasTask {
+			return usageError(prog, f, "flags --composed-yaml and --task are mutually exclusive", cmdName, stdout, stderr)
+		}
+		if f.ComposedYAML && f.Routes {
+			return usageError(prog, f, "flags --composed-yaml and --routes are mutually exclusive", cmdName, stdout, stderr)
 		}
 		if f.AgentsMD && f.JSON {
 			return usageError(prog, f, "flags --agents-md and --json are mutually exclusive", cmdName, stdout, stderr)
@@ -1003,6 +1028,14 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
 				f.Toolkit = true
+			case "--composed-yaml":
+				// faust-external-review-consolidation T2/S2: --composed-yaml belongs to
+				// show alone — it re-emits the composed effective manifest as Faust
+				// YAML — and every other command keeps the plain unknown-flag refusal.
+				if !showCmd {
+					return f, positional, fmt.Errorf("unknown flag: %s", a)
+				}
+				f.ComposedYAML = true
 			case "--routes":
 				// faust-audit-round2 S2: --routes belongs to show alone — it lists
 				// the declared context.tasks routes, and every other command keeps

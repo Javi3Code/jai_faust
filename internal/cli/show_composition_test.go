@@ -145,7 +145,12 @@ func TestShowReflectsComposedConfig(t *testing.T) {
 	if doc.Data.Tools == nil || len(doc.Data.Tools.Allowed) != 1 || doc.Data.Tools.Allowed[0].Name != "rg" {
 		t.Fatalf("tools = %+v, want the base ref's rg (inherited)", doc.Data.Tools)
 	}
-	if strings.Contains(stdout, "composition") {
+	// The composed manifest does not carry the composition member: the refs
+	// are consumed by the resolution and never render as manifest content.
+	// The additive data.composition provenance face (faust-external-review-
+	// consolidation T2/S2) records the resolution — fingerprint + sources —
+	// and is not the member, so the pin is on the refs, not the word.
+	if strings.Contains(stdout, "\"refs\"") {
 		t.Fatalf("the composed manifest does not carry the composition member; show must not render it: %s", stdout)
 	}
 
