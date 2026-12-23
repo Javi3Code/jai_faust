@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [1.7.1](#171---2026-12-23) | 2026-12-23 | Correct grant-gate load-error routing, drain both log streams, group-kill readiness failures, harden Agent Spec list decoding and session task copies, and pin the §14 lifecycle vocabulary. |
 | [1.7.0](#170---2026-12-23) | 2026-12-23 | Add the Faust Agent Spec on tooling.agents, composition provenance with a sha256 fingerprint and show --composed-yaml, §14 lifecycle-state tagging, and the experimental pkg/faust library facade. |
 | [1.6.1](#161---2026-12-22) | 2026-12-22 | Treat the whole docs/ tree as local-only scaffolding; untrack docs/ai and docs/promo. |
 | [1.6.0](#160---2026-12-22) | 2026-12-22 | Add the guard observe mode, the read-only MCP guard_verdict tool, the harness invocation plan, stdio containment, Faust→Faust composition, audit show/policy, benchmarks and the standard-positioning docs. |
@@ -28,6 +29,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | [1.1.1](#111---2026-12-20) | 2026-12-20 | Derive the truncation budgets from the served slice. |
 | [1.1.0](#110---2026-12-20) | 2026-12-20 | Add a compact task slice to the session output and ship an SBOM, a keyless signature and SLSA provenance with releases. |
 | [1.0.0](#100---2026-12-20) | 2026-12-20 | First public release of the machine-checkable contract layer. |
+
+## [1.7.1] - 2026-12-23
+
+### Fixed
+
+- **runtime:** the grant gates (agent, job, service, setup-validation) now route non-mode grants-store load errors to the exit-2 config-invalid path that plan/session already use, via a `grantsLoadRefusal` helper mirroring cli's `mcpGrantsLoadError`: a corrupt grants file is no longer silently treated as "no grants" (exit 5); an absent grants file still loads clean (exit 5 preserved) (7519bbf).
+- **runtime:** the final log drain in `followLogs` now reads both stdout and stderr (extracted `drainLogs`), and `tailRead` surfaces open/seek failures as warnings instead of dropping them (7519bbf).
+- **runtime/service:** readiness-failure cleanup now kills the child's whole process group via the new `service.KillGroup` — the group-kill tail extracted verbatim from `service.Stop`, so the logic lives in one place; `service.Stop` keeps its fingerprint + IdentityVerified pid-reuse guards for `down`, and `killStarted` calls `KillGroup` directly for the freshly-started child (pid reuse impossible), so an exec-ing child that fails readiness is reaped as a whole group instead of being orphaned; new characterization tests cover exec-ing children and grandchild group kills (7519bbf).
+
+### Changed
+
+- **manifest:** Agent Spec / profile list decoding: an explicitly empty list (`capabilities: []`, `references: []`) now decodes to a non-nil empty slice and overrides the inherited parent list, honoring the composition section-presence rule (an absent key still inherits); null/empty list entries are rejected fail-closed in both `decodeAgentStringList` and `decodeAgentProfileStringList` — a manifest that previously parsed a literal "~" capability value now exits 2; `decodeRestrictProfile` honors its absent-node contract (`node.Kind == 0`) (9e2d037).
+- **session:** `SelectTask` now returns defensive copies of Rules/Tools so a TaskView can never alias the resolved Session (matching the Subagents copy discipline) (9e2d037).
+
+### Tests
+
+- **manifest:** pin the six-state §14 lifecycle vocabulary with a drift-catch table test (9e2d037).
+
+### Docs
+
+- **cli/manifest/schema/faust:** document that the CLI `show` face renders the Agent Spec `name`/`why`/`when` only — full Agent Spec resolution is served by the experimental `pkg/faust` facade; document composition aliasing on the facade; document the `Procedure.Content` trailing-newline trim (9e2d037).
 
 ## [1.7.0] - 2026-12-23
 
