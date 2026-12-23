@@ -368,10 +368,16 @@ func violationCodes() map[string]string {
 		"task_id_dup":           "Two context.tasks entries share an id (T6): route ids address routes, so they must be unique.",
 		"invalid_budget_tokens": "A context.tasks budget_tokens is below the documented floor of 100 (T6): a budget so small every slice truncates to noise is refused.",
 		// T7 (agent-toolbox): declarative tools allowlist and handoff obligations.
-		"tool_name_dup":        "Two tools.allowed entries share a name (T7): a sanctioned tool is named once, so the allowlist stays a list of facts, not a merge of duplicates.",
-		"agent_name_dup":       "Two tooling.agents entries share a name (S1 of faust-agent-contract-ergonomics): an agent is declared once, so the section stays a list of facts, not a merge of duplicates. Reported at decode time, exit 2.",
-		"unknown_tool_cost":    "A tools.allowed cost is outside the documented enum cheap|moderate|expensive (T7): the enum lives in code and the served schema derives from it, so a manifest can use a cost, never invent one.",
-		"unknown_handoff_item": "A handoff.must_report item is outside the documented vocabulary changed_files|proof|assumptions|open_loops (T7): the vocabulary lives in code and a manifest can use an item, never invent one.",
+		"tool_name_dup":  "Two tools.allowed entries share a name (T7): a sanctioned tool is named once, so the allowlist stays a list of facts, not a merge of duplicates.",
+		"agent_name_dup": "Two tooling.agents entries share a name (S1 of faust-agent-contract-ergonomics): an agent is declared once, so the section stays a list of facts, not a merge of duplicates. Reported at decode time, exit 2.",
+		// S1 of faust-external-review-consolidation: the Faust Agent Spec
+		// inheritance codes, fail-closed at decode time (exit 2), reusing the
+		// composition cycle conventions.
+		"agent_inherit_unknown": "A tooling.agents[].inherits entry names an agent no tooling.agents entry declares (Faust Agent Spec): inheritance addresses declared agents, like jobs[].depends_on. Reported at decode time, exit 2.",
+		"agent_inherit_cycle":   "A tooling.agents[].inherits chain contains a cycle (Faust Agent Spec): the inheritance graph must be acyclic, like the job dependency graph. Reported at decode time, exit 2.",
+		"agent_inherit_depth":   "A tooling.agents[].inherits chain exceeds the depth limit of 8 (Faust Agent Spec, consistent with the composition depth limit): the chain itself is depth 1, so a chain of exactly 8 agents resolves clean and the next link fails. Reported at decode time, exit 2.",
+		"unknown_tool_cost":     "A tools.allowed cost is outside the documented enum cheap|moderate|expensive (T7): the enum lives in code and the served schema derives from it, so a manifest can use a cost, never invent one.",
+		"unknown_handoff_item":  "A handoff.must_report item is outside the documented vocabulary changed_files|proof|assumptions|open_loops (T7): the vocabulary lives in code and a manifest can use an item, never invent one.",
 		// v5 provisioning (W1 of odd/tasks/faust-v5-provisioning.md): the
 		// prompts[] and jobs[] declaration codes, fail-closed at decode time.
 		"prompt_id_dup":       "Two prompts[] entries share an id (v5 provisioning): prompt ids address prompts, so they must be unique. Reported at decode time, exit 2.",

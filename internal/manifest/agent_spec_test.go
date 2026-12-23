@@ -1,0 +1,716 @@
+package manifest
+
+// Faust Agent Spec tests (S1 of odd/tasks/faust-external-review-consolidation.md,
+// task T1): the additive agent-definition surface of tooling.agents —
+// identity (id, version, description), capabilities, references, constraints
+// (the agent_profile deny model reused) and inheritance (inherits +
+// deterministic resolution with cycle detection and a depth limit consistent
+// with composition.go).
+//
+// The tests pin the contract through the public surface only — Parse, Encode
+// and the resolver results and errors:
+//   - a declaration carrying the full surface decodes clean;
+//   - an unknown member under an agent entry or under constraints is
+//     unknown_field naming the member (the strict-decode convention the rest
+//     of the document follows);
+//   - a non-string identity/capability/reference/inherits member, a
+//     non-list capabilities/references, a non-mapping constraints and a
+//     non-string list entry are decode_error; an unknown constraints
+//     deny_classes id is unknown_class — the existing class validation is
+//     reused, exactly like agent_profile;
+//   - an inherits cycle is agent_inherit_cycle, a chain beyond the depth
+//     limit is agent_inherit_depth and an unknown parent is
+//     agent_inherit_unknown — all fail closed at decode (exit 2), reusing
+//     the composition cycle conventions;
+//   - the additive floor: a manifest without the new fields parses and
+//     encodes byte-identically to what it encoded before.
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// agentSpecFullManifest declares two agents: a base carrying the full
+// additive surface and a child that inherits from it.
+const agentSpecFullManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: base
+      why: the base agent
+      id: agent-base
+      version: "1.0.0"
+      description: A base agent with shared capabilities.
+      capabilities:
+        - tools/go
+        - agents/reviewer
+      references:
+        - ../shared/jai_faust.yml
+        - contracts/reviewer.yml
+      constraints:
+        deny_paths:
+          - "ops/prod/**"
+        deny_classes:
+          - git_hooks
+        why: base restrictions
+      cmd: make build
+      cwd: backend
+      env:
+        MODE: release
+    - name: child
+      inherits: base
+      id: agent-child
+      description: The child overrides the base.
+      capabilities:
+        - tools/node
+      constraints:
+        deny_commands:
+          - "kubectl apply"
+`
+
+// ---- the full surface decodes clean ------------------------------------------
+
+func TestAgentSpecFullSurfaceDecodesClean(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	_, issues := Parse([]byte(agentSpecFullManifest))
+	if len(issues) != 0 {
+		t.Fatalf("a declaration carrying the full agent spec surface must decode clean: %v", issues)
+	}
+}
+
+// ---- strict decode: unknown members and types --------------------------------
+
+// agentSpecStrictBase is the corruption base: a parent agent carrying every
+// new member and a child that inherits from it.
+const agentSpecStrictBase = `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: parent
+      id: agent-parent
+      version: "1.0.0"
+      description: The parent agent.
+      capabilities:
+        - tools/go
+      references:
+        - ../shared/jai_faust.yml
+      constraints:
+        deny_paths:
+          - "ops/prod/**"
+        deny_classes:
+          - git_hooks
+        why: parent restrictions
+    - name: child
+      inherits: parent
+`
+
+func TestAgentSpecStrictDecode(t *testing.T) {
+	cases := []struct {
+		name      string
+		yaml      string
+		wantCode  string
+		wantField string
+	}{
+		{
+			"unknown member under an agent entry",
+			strings.Replace(agentSpecStrictBase,
+				"      id: agent-parent\n",
+				"      id: agent-parent\n      bogus: x\n", 1),
+			"unknown_field", "tooling.agents[0].bogus",
+		},
+		{
+			"unknown member under constraints",
+			strings.Replace(agentSpecStrictBase,
+				"        why: parent restrictions\n",
+				"        why: parent restrictions\n        bogus: x\n", 1),
+			"unknown_field", "tooling.agents[0].constraints.bogus",
+		},
+		{
+			"id is not a string",
+			strings.Replace(agentSpecStrictBase, "id: agent-parent\n", "id: 42\n", 1),
+			"decode_error", "tooling.agents[0].id",
+		},
+		{
+			"version is not a string",
+			strings.Replace(agentSpecStrictBase, `version: "1.0.0"`, "version: [1]", 1),
+			"decode_error", "tooling.agents[0].version",
+		},
+		{
+			"description is not a string",
+			strings.Replace(agentSpecStrictBase, "description: The parent agent.\n", "description: 42\n", 1),
+			"decode_error", "tooling.agents[0].description",
+		},
+		{
+			"capabilities is not a list",
+			strings.Replace(agentSpecStrictBase,
+				"      capabilities:\n        - tools/go\n",
+				"      capabilities: tools/go\n", 1),
+			"decode_error", "tooling.agents[0].capabilities",
+		},
+		{
+			"capabilities entry is not a string",
+			strings.Replace(agentSpecStrictBase,
+				"      capabilities:\n        - tools/go\n",
+				"      capabilities:\n        - 42\n", 1),
+			"decode_error", "tooling.agents[0].capabilities[0]",
+		},
+		{
+			"empty capabilities entry is refused",
+			strings.Replace(agentSpecStrictBase,
+				"      capabilities:\n        - tools/go\n",
+				"      capabilities:\n        - \"\"\n", 1),
+			"decode_error", "tooling.agents[0].capabilities[0]",
+		},
+		{
+			"references is not a list",
+			strings.Replace(agentSpecStrictBase,
+				"      references:\n        - ../shared/jai_faust.yml\n",
+				"      references: 5\n", 1),
+			"decode_error", "tooling.agents[0].references",
+		},
+		{
+			"empty references entry is refused",
+			strings.Replace(agentSpecStrictBase,
+				"      references:\n        - ../shared/jai_faust.yml\n",
+				"      references:\n        - \"\"\n", 1),
+			"decode_error", "tooling.agents[0].references[0]",
+		},
+		{
+			"constraints is not a mapping",
+			strings.Replace(agentSpecStrictBase,
+				"      constraints:\n        deny_paths:\n          - \"ops/prod/**\"\n        deny_classes:\n          - git_hooks\n        why: parent restrictions\n",
+				"      constraints: 5\n", 1),
+			"decode_error", "tooling.agents[0].constraints",
+		},
+		{
+			"constraints.deny_paths is not a list",
+			strings.Replace(agentSpecStrictBase,
+				"        deny_paths:\n          - \"ops/prod/**\"\n",
+				"        deny_paths: \"ops/prod/**\"\n", 1),
+			"decode_error", "tooling.agents[0].constraints.deny_paths",
+		},
+		{
+			"constraints.deny_classes entry is not a string",
+			strings.Replace(agentSpecStrictBase,
+				"        deny_classes:\n          - git_hooks\n",
+				"        deny_classes:\n          - 42\n", 1),
+			"decode_error", "tooling.agents[0].constraints.deny_classes[0]",
+		},
+		{
+			"unknown constraints.deny_classes id reuses the existing class validation",
+			strings.Replace(agentSpecStrictBase,
+				"        deny_classes:\n          - git_hooks\n",
+				"        deny_classes:\n          - not_a_class\n", 1),
+			"unknown_class", "tooling.agents[0].constraints.deny_classes[0]",
+		},
+		{
+			"constraints.why is not a string",
+			strings.Replace(agentSpecStrictBase,
+				"        why: parent restrictions\n",
+				"        why: 42\n", 1),
+			"decode_error", "tooling.agents[0].constraints.why",
+		},
+		{
+			"inherits is not a string",
+			strings.Replace(agentSpecStrictBase, "inherits: parent\n", "inherits: 42\n", 1),
+			"decode_error", "tooling.agents[1].inherits",
+		},
+		{
+			"empty inherits is refused",
+			strings.Replace(agentSpecStrictBase, "inherits: parent\n", "inherits: \"\"\n", 1),
+			"decode_error", "tooling.agents[1].inherits",
+		},
+		{
+			"an agent entry that is not a mapping",
+			strings.Replace(agentSpecStrictBase,
+				"  agents:\n    - name: parent\n",
+				"  agents:\n    - \"not-a-mapping\"\n    - name: parent\n", 1),
+			"decode_error", "tooling.agents[0]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+			_, issues := Parse([]byte(tc.yaml))
+			var found bool
+			for _, iss := range issues {
+				if iss.Code == tc.wantCode && iss.Field == tc.wantField {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("want %s at %q, issues: %v", tc.wantCode, tc.wantField, issues)
+			}
+		})
+	}
+}
+
+// ---- inheritance: cycle, depth and unknown parent -----------------------------
+
+func TestAgentSpecInheritanceCycle(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+
+	mutual := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: a
+      inherits: b
+    - name: b
+      inherits: a
+`
+	_, issues := Parse([]byte(mutual))
+	for _, want := range []string{"tooling.agents[0].inherits", "tooling.agents[1].inherits"} {
+		var found bool
+		for _, iss := range issues {
+			if iss.Code == "agent_inherit_cycle" && iss.Field == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("want agent_inherit_cycle at %q, issues: %v", want, issues)
+		}
+	}
+
+	self := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: a
+      inherits: a
+`
+	_, issues = Parse([]byte(self))
+	var found bool
+	for _, iss := range issues {
+		if iss.Code == "agent_inherit_cycle" && iss.Field == "tooling.agents[0].inherits" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want agent_inherit_cycle for a self-inheriting agent, issues: %v", issues)
+	}
+}
+
+func TestAgentSpecInheritanceDepth(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+
+	// A chain of exactly AgentInheritMaxDepth agents composes clean; the
+	// next link fails with agent_inherit_depth (the composition convention:
+	// the chain itself is depth 1, the limit counts the chain).
+	var chain9 strings.Builder
+	chain9.WriteString("version: 1\nname: demo\nshort: demo\npurpose: A demo repository.\npath: \".\"\ntooling:\n  agents:\n")
+	for i := 0; i < 9; i++ {
+		chain9.WriteString("    - name: a")
+		chain9.WriteString(itoa(i))
+		chain9.WriteString("\n")
+		if i < 8 {
+			chain9.WriteString("      inherits: a")
+			chain9.WriteString(itoa(i + 1))
+			chain9.WriteString("\n")
+		}
+	}
+	_, issues := Parse([]byte(chain9.String()))
+	var found bool
+	for _, iss := range issues {
+		if iss.Code == "agent_inherit_depth" && iss.Field == "tooling.agents[0].inherits" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want agent_inherit_depth for a chain beyond the limit, issues: %v", issues)
+	}
+
+	var chain8 strings.Builder
+	chain8.WriteString("version: 1\nname: demo\nshort: demo\npurpose: A demo repository.\npath: \".\"\ntooling:\n  agents:\n")
+	for i := 0; i < 8; i++ {
+		chain8.WriteString("    - name: a")
+		chain8.WriteString(itoa(i))
+		chain8.WriteString("\n")
+		if i < 7 {
+			chain8.WriteString("      inherits: a")
+			chain8.WriteString(itoa(i + 1))
+			chain8.WriteString("\n")
+		}
+	}
+	_, issues = Parse([]byte(chain8.String()))
+	for _, iss := range issues {
+		if iss.Code == "agent_inherit_depth" {
+			t.Fatalf("a chain of exactly the depth limit must compose clean, got %v", issues)
+		}
+	}
+}
+
+func TestAgentSpecInheritsUnknownParent(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	doc := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: a
+      inherits: ghost
+`
+	_, issues := Parse([]byte(doc))
+	var found bool
+	for _, iss := range issues {
+		if iss.Code == "agent_inherit_unknown" && iss.Field == "tooling.agents[0].inherits" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want agent_inherit_unknown for an undeclared parent, issues: %v", issues)
+	}
+}
+
+// ---- the additive floor: byte-identical when the surface is absent ------------
+
+// TestAgentSpecAbsentByteIdentical pins the preservation floor: a manifest
+// whose agents declare none of the new fields parses clean and encodes
+// byte-identically to what it encoded before the surface existed — the new
+// keys are absent, not empty.
+func TestAgentSpecAbsentByteIdentical(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	doc := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: reviewer
+      why: reviews diffs
+      when: on demand
+      cmd: make review
+      cwd: "."
+      env:
+        MODE: release
+`
+	m, issues := Parse([]byte(doc))
+	if len(issues) != 0 {
+		t.Fatalf("Parse issues: %v", issues)
+	}
+	got, err := Encode(m)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	want := "version: 1\n" +
+		"name: demo\n" +
+		"short: demo\n" +
+		"purpose: A demo repository.\n" +
+		"path: .\n" +
+		"tooling:\n" +
+		"  agents:\n" +
+		"    - name: reviewer\n" +
+		"      why: reviews diffs\n" +
+		"      when: on demand\n" +
+		"      cmd: make review\n" +
+		"      cwd: .\n" +
+		"      env:\n" +
+		"        MODE: release\n"
+	if string(got) != want {
+		t.Fatalf("Encode = %q, want %q (byte-identical to the pre-surface encoding)", got, want)
+	}
+	for _, key := range []string{"id:", "version:", "description:", "capabilities:", "references:", "constraints:", "inherits:"} {
+		// The new keys live under tooling.agents entries (6-space indent);
+		// the top-level version: key at column 0 is the manifest's own and is
+		// not part of this check.
+		if strings.Contains(string(got), "\n      "+key) {
+			t.Fatalf("the new agent spec keys must be absent when undeclared: %q", got)
+		}
+	}
+}
+
+// ---- round trip with the full surface ------------------------------------------
+
+func TestAgentSpecRoundTrip(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	m, issues := Parse([]byte(agentSpecFullManifest))
+	if len(issues) != 0 {
+		t.Fatalf("Parse issues: %v", issues)
+	}
+	first, err := Encode(m)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	s := string(first)
+	for _, key := range []string{"id:", "version:", "description:", "capabilities:", "references:", "constraints:", "inherits:"} {
+		if !strings.Contains(s, key) {
+			t.Fatalf("encoded manifest must carry %q:\n%s", key, s)
+		}
+	}
+	m2, issues := Parse(first)
+	if len(issues) != 0 {
+		t.Fatalf("round-trip Parse issues: %v\nencoded:\n%s", issues, first)
+	}
+	second, err := Encode(m2)
+	if err != nil {
+		t.Fatalf("re-Encode: %v", err)
+	}
+	if string(second) != s {
+		t.Fatalf("round-trip not byte-stable:\n%s\n---\n%s", s, second)
+	}
+}
+
+// ---- GREEN batch: the decoded surface and the resolver ------------------------
+//
+// These tests reference the implemented surface (the new AgentDecl fields and
+// ResolveAgentSpecs); they pin the decode values and the deterministic
+// resolution contract through the public surface only.
+
+func TestAgentSpecFullSurfaceDecodesFields(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	m, issues := Parse([]byte(agentSpecFullManifest))
+	if len(issues) != 0 {
+		t.Fatalf("Parse issues: %v", issues)
+	}
+	if m.Tooling == nil || len(m.Tooling.Agents) != 2 {
+		t.Fatalf("agents not decoded: %+v", m.Tooling)
+	}
+	base := m.Tooling.Agents[0]
+	if base.Name != "base" || base.Why != "the base agent" {
+		t.Fatalf("base identity wrong: %+v", base)
+	}
+	if base.ID != "agent-base" || base.Version != "1.0.0" ||
+		base.Description != "A base agent with shared capabilities." {
+		t.Fatalf("base spec identity wrong: %+v", base)
+	}
+	if len(base.Capabilities) != 2 || base.Capabilities[0] != "tools/go" || base.Capabilities[1] != "agents/reviewer" {
+		t.Fatalf("base capabilities wrong: %v", base.Capabilities)
+	}
+	if len(base.References) != 2 || base.References[0] != "../shared/jai_faust.yml" || base.References[1] != "contracts/reviewer.yml" {
+		t.Fatalf("base references wrong: %v", base.References)
+	}
+	if base.Constraints == nil || len(base.Constraints.DenyPaths) != 1 ||
+		base.Constraints.DenyPaths[0] != "ops/prod/**" ||
+		len(base.Constraints.DenyClasses) != 1 || base.Constraints.DenyClasses[0] != "git_hooks" ||
+		base.Constraints.Why != "base restrictions" {
+		t.Fatalf("base constraints wrong: %+v", base.Constraints)
+	}
+	if base.Cmd != "make build" || base.Cwd != "backend" || base.Env["MODE"] != "release" {
+		t.Fatalf("base spawn fields wrong: %+v", base)
+	}
+	child := m.Tooling.Agents[1]
+	if child.Name != "child" || child.Inherits != "base" || child.ID != "agent-child" ||
+		child.Description != "The child overrides the base." {
+		t.Fatalf("child declaration wrong: %+v", child)
+	}
+	if len(child.Capabilities) != 1 || child.Capabilities[0] != "tools/node" {
+		t.Fatalf("child capabilities wrong: %v", child.Capabilities)
+	}
+	if child.Constraints == nil || len(child.Constraints.DenyCommands) != 1 ||
+		child.Constraints.DenyCommands[0] != "kubectl apply" {
+		t.Fatalf("child constraints wrong: %+v", child.Constraints)
+	}
+}
+
+// TestResolveAgentSpecsChildOverridesParent pins the resolution contract: the
+// child's declared fields win, undeclared fields ride from the parent, LIST
+// members are replaced (never concatenated), constraints compose
+// monotonically (the parent's restrictions are never lifted), the child's
+// name is always its own and the inherits link is consumed.
+func TestResolveAgentSpecsChildOverridesParent(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	m, issues := Parse([]byte(agentSpecFullManifest))
+	if len(issues) != 0 {
+		t.Fatalf("Parse issues: %v", issues)
+	}
+	resolved, issues := ResolveAgentSpecs(m.Tooling.Agents)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs issues: %v", issues)
+	}
+	if len(resolved) != 2 {
+		t.Fatalf("resolved length = %d, want 2", len(resolved))
+	}
+	child := resolved[1]
+	if child.Name != "child" {
+		t.Fatalf("the child's name is always its own: %+v", child)
+	}
+	if child.Inherits != "" {
+		t.Fatalf("the inherits link must be consumed by the resolution: %+v", child)
+	}
+	// The child's declared fields win.
+	if child.ID != "agent-child" || child.Description != "The child overrides the base." {
+		t.Fatalf("child-declared identity must win: %+v", child)
+	}
+	// LIST members are replaced by the nearest layer that declares them.
+	if len(child.Capabilities) != 1 || child.Capabilities[0] != "tools/node" {
+		t.Fatalf("capabilities must be replaced, not concatenated: %v", child.Capabilities)
+	}
+	// Undeclared fields ride from the parent.
+	if child.Why != "the base agent" || child.Cmd != "make build" || child.Cwd != "backend" ||
+		child.Env["MODE"] != "release" {
+		t.Fatalf("undeclared fields must ride from the parent: %+v", child)
+	}
+	// Constraints compose monotonically: the parent's restrictions survive
+	// and the child's are added; why is the parent's (the child declares none).
+	c := child.Constraints
+	if c == nil {
+		t.Fatal("resolved constraints must not be nil")
+	}
+	if len(c.DenyPaths) != 1 || c.DenyPaths[0] != "ops/prod/**" {
+		t.Fatalf("the parent's deny_paths must survive: %v", c.DenyPaths)
+	}
+	if len(c.DenyClasses) != 1 || c.DenyClasses[0] != "git_hooks" {
+		t.Fatalf("the parent's deny_classes must survive: %v", c.DenyClasses)
+	}
+	if len(c.DenyCommands) != 1 || c.DenyCommands[0] != "kubectl apply" {
+		t.Fatalf("the child's deny_commands must be added: %v", c.DenyCommands)
+	}
+	if c.Why != "base restrictions" {
+		t.Fatalf("why must be the parent's when the child declares none: %q", c.Why)
+	}
+	// The base itself resolves to its own declaration (no parent).
+	if resolved[0].Name != "base" || resolved[0].ID != "agent-base" ||
+		resolved[0].Constraints == nil || resolved[0].Constraints.Why != "base restrictions" {
+		t.Fatalf("a parentless agent must resolve to its own declaration: %+v", resolved[0])
+	}
+}
+
+// TestResolveAgentSpecsNoInheritanceIsIdentity: agents without inherits
+// resolve to their own declarations, with no issues — the additive floor of
+// the resolver.
+func TestResolveAgentSpecsNoInheritanceIsIdentity(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	m, issues := Parse([]byte(agentSpecFullManifest))
+	if len(issues) != 0 {
+		t.Fatalf("Parse issues: %v", issues)
+	}
+	// Drop the child's inherits: both agents resolve to themselves.
+	agents := make([]AgentDecl, len(m.Tooling.Agents))
+	copy(agents, m.Tooling.Agents)
+	agents[1].Inherits = ""
+	resolved, issues := ResolveAgentSpecs(agents)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs issues: %v", issues)
+	}
+	for i := range agents {
+		if !reflect.DeepEqual(resolved[i], agents[i]) {
+			t.Fatalf("resolved[%d] = %+v, want the declaration itself %+v", i, resolved[i], agents[i])
+		}
+	}
+}
+
+// TestResolveAgentSpecsConstraintsMonotonic: a child can add restrictions but
+// never lift one its parent declared, and its own why overrides the parent's.
+func TestResolveAgentSpecsConstraintsMonotonic(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	doc := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: parent
+      constraints:
+        deny_paths:
+          - "ops/prod/**"
+        why: parent restrictions
+    - name: child
+      inherits: parent
+      constraints:
+        deny_commands:
+          - "kubectl apply"
+        why: child restrictions
+`
+	m, issues := Parse([]byte(doc))
+	if len(issues) != 0 {
+		t.Fatalf("Parse issues: %v", issues)
+	}
+	resolved, issues := ResolveAgentSpecs(m.Tooling.Agents)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs issues: %v", issues)
+	}
+	c := resolved[1].Constraints
+	if c == nil {
+		t.Fatal("resolved constraints must not be nil")
+	}
+	if len(c.DenyPaths) != 1 || c.DenyPaths[0] != "ops/prod/**" {
+		t.Fatalf("the child must never lift the parent's deny_paths: %v", c.DenyPaths)
+	}
+	if len(c.DenyCommands) != 1 || c.DenyCommands[0] != "kubectl apply" {
+		t.Fatalf("the child's deny_commands must be added: %v", c.DenyCommands)
+	}
+	if c.Why != "child restrictions" {
+		t.Fatalf("the child's why must override the parent's: %q", c.Why)
+	}
+}
+
+// TestResolveAgentSpecsDefensiveErrors: the resolver is defensive — a cyclic,
+// over-deep or unknown-parent input is reported with the same codes the
+// decode-time validation uses, duplicate names are agent_name_dup, and the
+// input slice is never mutated.
+func TestResolveAgentSpecsDefensiveErrors(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+
+	findCode := func(issues []Issue, code string) bool {
+		for _, iss := range issues {
+			if iss.Code == code {
+				return true
+			}
+		}
+		return false
+	}
+
+	cyclic := []AgentDecl{
+		{Name: "a", Inherits: "b"},
+		{Name: "b", Inherits: "a"},
+	}
+	_, issues := ResolveAgentSpecs(cyclic)
+	if !findCode(issues, "agent_inherit_cycle") {
+		t.Fatalf("want agent_inherit_cycle, got %v", issues)
+	}
+
+	unknown := []AgentDecl{{Name: "a", Inherits: "ghost"}}
+	_, issues = ResolveAgentSpecs(unknown)
+	if !findCode(issues, "agent_inherit_unknown") {
+		t.Fatalf("want agent_inherit_unknown, got %v", issues)
+	}
+
+	var deep []AgentDecl
+	for i := 0; i < AgentInheritMaxDepth+1; i++ {
+		ag := AgentDecl{Name: itoa(i)}
+		if i < AgentInheritMaxDepth {
+			ag.Inherits = itoa(i + 1)
+		}
+		deep = append(deep, ag)
+	}
+	_, issues = ResolveAgentSpecs(deep)
+	if !findCode(issues, "agent_inherit_depth") {
+		t.Fatalf("want agent_inherit_depth for a chain beyond the limit, got %v", issues)
+	}
+
+	dup := []AgentDecl{{Name: "a"}, {Name: "a"}}
+	_, issues = ResolveAgentSpecs(dup)
+	if !findCode(issues, "agent_name_dup") {
+		t.Fatalf("want agent_name_dup, got %v", issues)
+	}
+
+	// The input slice is never mutated.
+	input := []AgentDecl{
+		{Name: "parent", ID: "p", Capabilities: []string{"tools/go"}},
+		{Name: "child", Inherits: "parent"},
+	}
+	before := input[1]
+	if _, issues := ResolveAgentSpecs(input); len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs issues: %v", issues)
+	}
+	if !reflect.DeepEqual(input[1], before) {
+		t.Fatalf("the resolver must not mutate its input: %+v vs %+v", input[1], before)
+	}
+}
