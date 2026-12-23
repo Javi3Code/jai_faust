@@ -12,15 +12,23 @@
 //
 // # Experimental status (user decision, 2026-12-23)
 //
-// This package is EXPERIMENTAL. The facade is subject to change without
-// notice and is not a stable public contract: no stability guarantee attaches
-// to it, and consumers should not build on it as one. `session/` (repo root)
-// remains the only STABLE public Go library boundary of jai_faust
-// (docs/ai/CORE-BOUNDARY.md). The additive-only rule of §15.6 still binds
-// experimental members — nothing exported here is removed or reinterpreted
-// inside a major version — but an experimental member has not yet proven a
-// full release cycle, so a consumer that needs a guarantee waits for the
-// next major release.
+// This package is EXPERIMENTAL. "Experimental" means the member set may
+// grow and the design may be refined without notice; it does not mean the
+// existing surface can be broken. The two statements cohere by scope:
+//
+//   - Additive-only (§15.6) governs the shape of the API within a major
+//     version: no exported member here is removed, renamed, re-signatured
+//     or semantically reinterpreted inside a major version. That rule
+//     binds experimental members too (SPEC §15.6, docs/ai/CORE-BOUNDARY.md).
+//   - "Experimental" governs everything else: new members may be added at
+//     any time, the facade's shape and coverage may be refined, and no
+//     stability guarantee attaches to the package as a whole until it
+//     proves a full release cycle. Consumers should not build on it as a
+//     stable contract; a consumer that needs a guarantee waits for the next
+//     major release.
+//
+// `session/` (repo root) remains the only STABLE public Go library boundary
+// of jai_faust (docs/ai/CORE-BOUNDARY.md).
 //
 // # Stability and the additive-only contract (SPEC §15.6)
 //
