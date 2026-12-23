@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [1.8.0](#180---2026-12-23) | 2026-12-23 | Add inline profiles — named faust-yaml fragments in the manifest, `--profile` selection with combinatoria (last wins) and `show` discovery. |
 | [1.7.1](#171---2026-12-23) | 2026-12-23 | Correct grant-gate load-error routing, drain both log streams, group-kill readiness failures, harden Agent Spec list decoding and session task copies, and pin the §14 lifecycle vocabulary. |
 | [1.7.0](#170---2026-12-23) | 2026-12-23 | Add the Faust Agent Spec on tooling.agents, composition provenance with a sha256 fingerprint and show --composed-yaml, §14 lifecycle-state tagging, and the experimental pkg/faust library facade. |
 | [1.6.1](#161---2026-12-22) | 2026-12-22 | Treat the whole docs/ tree as local-only scaffolding; untrack docs/ai and docs/promo. |
@@ -29,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | [1.1.1](#111---2026-12-20) | 2026-12-20 | Derive the truncation budgets from the served slice. |
 | [1.1.0](#110---2026-12-20) | 2026-12-20 | Add a compact task slice to the session output and ship an SBOM, a keyless signature and SLSA provenance with releases. |
 | [1.0.0](#100---2026-12-20) | 2026-12-20 | First public release of the machine-checkable contract layer. |
+
+## [1.8.0] - 2026-12-23
+
+### Added
+
+- **manifest:** add the inline `profiles` member (faust-profiles T1/T2): named faust-yaml fragments nested INLINE within `jai_faust.yml` — each profile carries every base faust field inline plus the profile-only `inherits` member, with a required unique `name` (the `--profile` selector and the effective manifest name when active) and `version` fixed at the base `"1"`; `ResolveProfiles` composes the selected profiles over the base manifest (the always-bottom layer, overlay: members a profile does not declare fall through to it) reusing the composition merge — selection order is the composition order (combinatoria, last wins), each profile first resolved against its `inherits` chain (multiple inheritance, recursive), LIST members replaced wholesale, cycle detection and the depth limit of 8 fail-closed (`profile_not_found`, `profile_name_dup`, `profile_inherit_unknown`, `composition_cycle`, `composition_depth` — exit 2, no new exit code); profile resolution records per-profile provenance and the composed fingerprint additively (`composition.profiles`); manifests without the section parse and encode byte-identically (0fc0086).
+- **cli:** add `--profile <name>` to `show`, `session` and `validate` (faust-profiles T3): `--profile a,b` (or repeated flags) combines profiles in selection order, last wins (combinatoria); the base manifest is always the bottom layer; `show` (text + `--json`) discovers the declared profiles and their inheritance via the additive `data.profiles` face, omitted when none are declared; `session` composes the selection over the nearest manifest before section composition (`session.Options.Profiles`); every profile-resolution failure exits 2 (fail-closed, reusing `config_invalid`) and no `--profile` is byte-identical to the base manifest (5a8d160).
 
 ## [1.7.1] - 2026-12-23
 

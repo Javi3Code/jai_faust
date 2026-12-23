@@ -70,6 +70,22 @@ type Options struct {
 	// empty, grant.GrantsPath() resolves it ($FAUST_GRANTS or the machine
 	// config dir).
 	GrantsPath string
+	// Profiles is the optional profile selection (faust-profiles T3, S5 + the
+	// CLI surface of S2/S6): the ordered list of profile names to compose over
+	// the nearest manifest before section composition. Combinatoria: later
+	// selections override earlier ones (last wins); each profile is first
+	// resolved against its inherits chain (multiple inheritance). The nearest
+	// manifest is ALWAYS the bottom layer (the "standard", overlay): members a
+	// selected profile does not declare fall through to it. Empty (the default)
+	// = the nearest manifest unchanged, byte-identical to before the field
+	// existed. Every profile failure (profile_not_found, composition_cycle,
+	// composition_depth, decode errors) fails the resolve closed — the caller
+	// serves config_invalid, exit 2 — like an invalid manifest or a composition
+	// failure does. The composed effective manifest does not carry the profiles
+	// member (the selection is consumed) nor the composition member, so
+	// composition.refs is effectively skipped when a profile is selected
+	// (combining the two axes is a later unit).
+	Profiles []string
 }
 
 // Source records where a resolved section or capability came from: the repo
@@ -278,6 +294,32 @@ func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 	nearest, err := loadManifest(opts.RepoRoot, "nearest")
 	if err != nil {
 		return nil, nil, err
+	}
+	// faust-profiles T3 (S5 + the CLI surface of S2/S6): the optional profile
+	// selection composes over the nearest manifest (the base, the bottom layer)
+	// BEFORE any section is computed, through the one resolver —
+	// manifest.ResolveProfiles (combinatoria: later selections override earlier
+	// ones, last wins; each profile first resolved against its inherits chain;
+	// the base is ALWAYS the bottom layer, members a profile does not declare
+	// fall through to it). The composed effective manifest does not carry the
+	// profiles member (the selection is consumed) nor the composition member,
+	// so the composition block below is effectively skipped when a profile is
+	// selected (combining the two axes is a later unit). Every profile failure
+	// (profile_not_found, composition_cycle, composition_depth, decode errors)
+	// fails the resolve closed — the caller serves config_invalid, exit 2 —
+	// like an invalid manifest or a composition failure does. An empty
+	// selection is the identity: the nearest manifest is untouched and the
+	// output is byte-identical to before the field existed.
+	if len(opts.Profiles) > 0 {
+		composed, iss := manifest.ResolveProfiles(nearest.m, opts.Profiles)
+		if len(iss) > 0 {
+			msgs := make([]string, 0, len(iss))
+			for _, i := range iss {
+				msgs = append(msgs, i.Code+": "+i.Message)
+			}
+			return nil, nil, fmt.Errorf("session: manifest %s profiles: %s", nearest.path, strings.Join(msgs, "; "))
+		}
+		nearest.m = composed
 	}
 	// faust-composition-resolver T1/S3: the composed effective manifest. When
 	// the nearest manifest declares composition.refs, the refs are resolved

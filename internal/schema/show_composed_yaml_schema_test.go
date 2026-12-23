@@ -15,6 +15,7 @@ import "testing"
 // in the §4.3 table's order. The served command tree must carry every one,
 // and must carry no flag §4.3 does not document.
 var showFlags43 = []string{
+	"--profile <name>",
 	"--json",
 	"--field <path>",
 	"--section <name>",

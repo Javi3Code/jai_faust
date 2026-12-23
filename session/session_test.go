@@ -1175,3 +1175,163 @@ func TestSessionCapabilityStateTagging(t *testing.T) {
 		}
 	}
 }
+
+// ---- faust-profiles T3 (S5 + the CLI surface of S2/S6): the Profiles
+// selection option --------------------------------------------------------
+//
+// session.Options.Profiles is the optional profile selection composed over the
+// nearest manifest (the base, the bottom layer) before section composition.
+// Empty (the default) = the nearest manifest unchanged, byte-identical. Every
+// profile failure fails the resolve closed (the caller serves config_invalid,
+// exit 2), like an invalid manifest or a composition failure does.
+
+// profilesSessionManifest declares a base manifest with two profiles: "dev"
+// (inherits base, adds tooling.agents) and "prod" (inherits base, adds
+// services). The base itself declares no tooling.agents.
+const profilesSessionManifest = `version: 1
+name: profiles-repo
+boundaries:
+  deny_paths:
+    - "mine/**"
+profiles:
+  - name: base
+    commands:
+      build: go build ./...
+  - name: dev
+    inherits: [base]
+    tooling:
+      agents:
+        - name: reviewer
+          why: "reviews the changes"
+  - name: prod
+    inherits: [base]
+    services:
+      - name: api
+        cmd: serve
+        readiness:
+          port: 8080
+`
+
+// profilesCycleSessionManifest declares an inheritance cycle (a -> b -> a):
+// decode is clean, but ResolveProfiles fails closed with composition_cycle.
+const profilesCycleSessionManifest = `version: 1
+name: cycle-repo
+boundaries:
+  deny_paths:
+    - "mine/**"
+profiles:
+  - name: a
+    inherits: [b]
+  - name: b
+    inherits: [a]
+`
+
+// TestResolveProfilesOptionComposesOverNearest: with Profiles=["dev"], the
+// session is composed from the dev profile over the base: the profile's
+// tooling.agents ride, and the base's boundaries fall through (the base is the
+// bottom layer).
+func TestResolveProfilesOptionComposesOverNearest(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, profilesSessionManifest)
+
+	s, err := Resolve(Options{RepoRoot: root, Profiles: []string{"dev"}})
+	if err != nil {
+		t.Fatalf("Resolve with Profiles=[dev]: %v", err)
+	}
+	// The profile's agent rides.
+	found := false
+	for _, sa := range s.Subagents {
+		if sa.Name == "reviewer" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("subagents = %+v, want reviewer (the dev profile's agent)", s.Subagents)
+	}
+	// The base is the bottom layer: the base's deny_paths fall through.
+	if len(s.Rules.DenyPaths) == 0 {
+		t.Fatalf("rules.deny_paths empty, want the base's mine/** to fall through")
+	}
+}
+
+// TestResolveProfilesEmptyIsIdentity: with no Profiles (the default), the
+// session is composed from the base manifest unchanged — the base declares no
+// tooling.agents, so no subagents ride (byte-identical to before the option).
+func TestResolveProfilesEmptyIsIdentity(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, profilesSessionManifest)
+
+	s, err := Resolve(Options{RepoRoot: root})
+	if err != nil {
+		t.Fatalf("Resolve without Profiles: %v", err)
+	}
+	if len(s.Subagents) != 0 {
+		t.Fatalf("subagents = %+v, want none (the base manifest declares no agents)", s.Subagents)
+	}
+	// The base's boundaries still ride.
+	if len(s.Rules.DenyPaths) == 0 {
+		t.Fatalf("rules.deny_paths empty, want the base's mine/**")
+	}
+}
+
+// TestResolveProfilesUnknownIsError: an unknown selection fails the resolve
+// closed (profile_not_found), the same class as an invalid manifest.
+func TestResolveProfilesUnknownIsError(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, profilesSessionManifest)
+
+	_, err := Resolve(Options{RepoRoot: root, Profiles: []string{"nope"}})
+	if err == nil {
+		t.Fatalf("Resolve with Profiles=[nope]: want an error (profile_not_found), got nil")
+	}
+	if !strings.Contains(err.Error(), "profile_not_found") {
+		t.Fatalf("Resolve error = %v, want it to name profile_not_found", err)
+	}
+}
+
+// TestResolveProfilesCycleIsError: an inheritance cycle fails the resolve
+// closed with composition_cycle.
+func TestResolveProfilesCycleIsError(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, profilesCycleSessionManifest)
+
+	_, err := Resolve(Options{RepoRoot: root, Profiles: []string{"a"}})
+	if err == nil {
+		t.Fatalf("Resolve with a cycle: want an error (composition_cycle), got nil")
+	}
+	if !strings.Contains(err.Error(), "composition_cycle") {
+		t.Fatalf("Resolve error = %v, want it to name composition_cycle", err)
+	}
+}
+
+// TestResolveProfilesCombinatoriaLastWins: Profiles=[dev,prod] composes in
+// order, last wins: dev's agents ride (prod does not declare tooling), and the
+// base's boundaries fall through.
+func TestResolveProfilesCombinatoriaLastWins(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, profilesSessionManifest)
+
+	s, err := Resolve(Options{RepoRoot: root, Profiles: []string{"dev", "prod"}})
+	if err != nil {
+		t.Fatalf("Resolve with Profiles=[dev,prod]: %v", err)
+	}
+	// dev's agent survives (prod does not declare tooling).
+	foundAgent := false
+	for _, sa := range s.Subagents {
+		if sa.Name == "reviewer" {
+			foundAgent = true
+		}
+	}
+	if !foundAgent {
+		t.Fatalf("subagents = %+v, want dev's reviewer to survive the combinatoria", s.Subagents)
+	}
+	// The base's boundaries fall through.
+	if len(s.Rules.DenyPaths) == 0 {
+		t.Fatalf("rules.deny_paths empty, want the base's mine/**")
+	}
+}
