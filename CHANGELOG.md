@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [1.7.0](#170---2026-12-23) | 2026-12-23 | Add the Faust Agent Spec on tooling.agents, composition provenance with a sha256 fingerprint and show --composed-yaml, §14 lifecycle-state tagging, and the experimental pkg/faust library facade. |
 | [1.6.1](#161---2026-12-22) | 2026-12-22 | Treat the whole docs/ tree as local-only scaffolding; untrack docs/ai and docs/promo. |
 | [1.6.0](#160---2026-12-22) | 2026-12-22 | Add the guard observe mode, the read-only MCP guard_verdict tool, the harness invocation plan, stdio containment, Faust→Faust composition, audit show/policy, benchmarks and the standard-positioning docs. |
 | [1.5.0](#150---2026-12-22) | 2026-12-22 | Add the memory and acp execution halves, the U6 run-receipt audit events and the acp capability/grant fix. |
@@ -28,20 +29,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | [1.1.0](#110---2026-12-20) | 2026-12-20 | Add a compact task slice to the session output and ship an SBOM, a keyless signature and SLSA provenance with releases. |
 | [1.0.0](#100---2026-12-20) | 2026-12-20 | First public release of the machine-checkable contract layer. |
 
-## [Unreleased]
+## [1.7.0] - 2026-12-23
 
 ### Added
 
+- **manifest:** formalize the Faust Agent Spec on `tooling.agents` (faust-external-review-consolidation T1/S1): an additive declarative agent definition surface — identity (`id`, `version`, `description`), `capabilities`, `references`, `constraints` (reusing the `agent_profile` deny model via a shared strict decoder) and inheritance (`inherits`, resolved deterministically with cycle detection and a depth limit of 8); new fail-closed codes `agent_inherit_unknown`, `agent_inherit_cycle` and `agent_inherit_depth` in the served registry; manifests without the new fields parse and encode byte-identically (fe1c4ef).
 - **manifest:** composition provenance and fingerprint (faust-review-consolidation T1/S2): the `composition.refs` resolver now records which layer (the referring manifest or each ref, in merge order) contributed which top-level member of the composed effective manifest, plus a sha256 fingerprint of the composed document's canonical Faust YAML encoding, and a SPEC §14 lifecycle-state vocabulary for capability faces; the `session` and `show` faces expose the provenance and fingerprint additively (`composition.fingerprint`, `composition.sources[]`), and `show --composed-yaml` re-emits the composed result as Faust YAML (text mode only — a usage error with `--json`, which stays exactly one JSON document). Resolution semantics are unchanged (nearest-wins, list replacement, cycle detection, depth bound) and a manifest without `composition.refs` renders byte-identically (65e2617, 0386db2, 5d58e92).
 - **cli:** tag every capability on the `plan`, `session` and `show` faces with its SPEC §14 lifecycle state — `authorized` when granted, `resolved` when not_granted or expired — additively alongside the existing grant status (faust-review-consolidation T2/S3); the external review's "Enforced" maps to §14 "applied", and no existing field is renamed or repurposed (65e2617, 0386db2, f33c03e).
+- **pkg/faust:** add the public versioned library facade over the core (faust-external-review-consolidation T5/S3+S4): a curated, additive-only surface (SPEC §15.6) so external consumers can consult the effective state without the internals — parse and validate a manifest, resolve composition with provenance and fingerprint, resolve agent specs, and serve the schema and exit-code registry; type aliases preserve core type identity and the surface is pinned by an AST contract test (f46d002).
 
 ### Changed
 
-- **docs/faust:** mark `pkg/faust` experimental (faust-review-consolidation T8/S4, user decision 2026-12-23): the facade is subject to change without notice and is not a stable public contract; `session/` remains the only stable public Go library boundary. The package doc carries the explicit notice, `docs/ai/CORE-BOUNDARY.md` records the decision update, and SPEC §15.6 notes that `pkg/faust` is experimental and not covered by the stable additive-only contract.
+- **runtime:** extract the provisioning runtime from the CLI into an optional package (faust-external-review-consolidation T4/S5): launch, job and service orchestration move to `internal/runtime` (with `internal/runtime/service` moved byte-identically from `internal/service`); the runtime consumes the standard packages (manifest, grant, suite, validate, atomicfs) and never imports the CLI, and `internal/cli` keeps thin commands delegating through a `runtimeHost` adapter; the `faust/v1` envelope types move to the runtime and the CLI re-exports them via transparent type aliases. Behavior-preserving internal refactor — no user-facing behavior change (0c8a596).
+- **docs/faust:** mark `pkg/faust` experimental (faust-review-consolidation T8/S4, user decision 2026-12-23): the facade is subject to change without notice and is not a stable public contract; `session/` remains the only stable public Go library boundary. The package doc carries the explicit notice, `docs/ai/CORE-BOUNDARY.md` records the decision update, and SPEC §15.6 notes that `pkg/faust` is experimental and not covered by the stable additive-only contract. The notice is scoped by review: additive-only (§15.6) governs the API shape within a major version — no removal or reinterpretation of exported members — while "experimental" governs growth and refinement with no package-level stability guarantee (e5a795a, 4f764c1).
 
 ### Fixed
 
+- **manifest:** restore the baseline lenient acceptance for the legacy `tooling.agents` members (`name`, `why`, `when`, `cmd`, `cwd`, `env`): the Agent Spec decoder had tightened typing and silently rejected baseline-valid input (numeric `cwd`, bare-number `env` values) with `decode_error`; the lenient scalar coercion returns for exactly those six legacy members while the new members (`id`, `version`, `description`, `capabilities`, `references`, `constraints`, `inherits`) keep strict typing (abc75d0).
 - **schema:** the served command tree (`schema --json`) now lists `--composed-yaml` for `show`, mirroring SPEC §4.3 (faust-review-consolidation T7/S4); additive — no existing command, flag, code or schema member changed name, type or meaning, and the computed `contract_generation` reflects the corrected registry (f2f3070).
+- **schema:** enforce the SPEC §4.3 flag mirror bidirectionally and document `--composed-yaml` in the `show` command Description: the mirror test now asserts both directions — every §4.3 flag is served, and every served flag is documented in §4.3 — closing the reverse-drift gap (4ad7d60).
 
 ## [1.6.1] - 2026-12-22
 

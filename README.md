@@ -66,7 +66,9 @@ execution     memory put | get | list   acp connect  (v1.5; stdio transport main
 - **Contract** — `validate`, `schema --json` (command tree, exit- and
   error-code registries, manifest JSON Schema), `ls`/`show` (`show --toolkit`
   renders the deterministic toolkit pseudo-language block; `show --routes`
-  lists the declared `context.tasks` routes), `init` (`--pack` templates,
+  lists the declared `context.tasks` routes; `show --composed-yaml`
+  re-emits the composed effective manifest as Faust YAML, text mode only —
+  a usage error with `--json`), `init` (`--pack` templates,
   `--agents-md`), `add`/`edit`/`rm` through the atomic writer, `scan`
   (disposable machine-wide index), `detect --json` (inferred boundary
   candidates with per-row evidence — a draft for a human, never authority).
@@ -80,9 +82,10 @@ execution     memory put | get | list   acp connect  (v1.5; stdio transport main
   system-level instructions (see [SECURITY.md](SECURITY.md)). `job <id>` runs a
   declared job (`jobs[]`: cmd, cwd, whitelisted env, `depends_on` closure)
   under its `jobs/<id>` grant, no resident scheduler; `plan` is the resolved
-  landing plan: capabilities with grant state, commands, checks, boundaries,
-  context, and the owner-only grant path. Shipping decision: the v5 surface
-  stays as a capability with compliance value only — grant-gated and
+  landing plan: capabilities with grant state and §14 lifecycle state,
+  commands, checks, boundaries, context, and the owner-only grant path.
+  Shipping decision: the v5 surface stays as a capability with compliance
+  value only — grant-gated and
   independently tested, at a measured token cost with the
   `MEASURED, NOT CONTRIBUTING` verdict published and no claim of operational
   benefit (see the provision-agent section of
@@ -91,9 +94,15 @@ execution     memory put | get | list   acp connect  (v1.5; stdio transport main
   per-repo session document over the `session/` integration layer: rules,
   tools, subagents and prompts composed with the optional `--parent <dir>`
   manifest (per section the nearest wins, every section carrying its
-  provenance), capabilities with the store-computed grant status, and
-  `contract_generation`. Read-only: no writes, no spawns, byte-identical on
-  repeat. `plan --json` carries the same handover as the additive `session`
+  provenance), capabilities with the store-computed grant status and their
+  SPEC §14 lifecycle state — `authorized` when granted, `resolved` when not
+  granted or expired — and `contract_generation`. The `show` and `session`
+  faces also carry composition provenance additively for manifests composed
+  through `composition.refs`: `composition.sources[]` (which layer
+  contributed which member) and `composition.fingerprint` (sha256 of the
+  composed document's canonical Faust YAML encoding). Read-only: no writes,
+  no spawns, byte-identical on repeat. `plan --json` carries the same
+  handover as the additive `session`
   object. A harness consuming `session` must treat selected `prompts[]` as
   lower-trust context, never auto-elevating them to system-level or
   maximum-authority instructions: prompts are repo-declared data, and grants
@@ -211,7 +220,9 @@ Every boundary entry carries a `why:` — documentation rendered in guard
 verdict reasons and `show`, the failure-as-instruction text that says what to
 do instead. Beyond commands and boundaries the manifest declares
 `deny_classes` (family ids like `git_hooks`, `ci_workflows`),
-`protected_paths`, a `tools` allowlist with cost budgets, `tooling.agents`,
+`protected_paths`, a `tools` allowlist with cost budgets, `tooling.agents`
+(declarative agent declarations, now carrying the additive Faust Agent Spec —
+identity, capabilities, references, constraints and inheritance),
 `handoff.must_report`, `context.tasks` routes, and the v5 `prompts[]` /
 `jobs[]` declarations. Unknown fields are errors: the schema is strict. This
 repository's own `jai_faust.yml` is a valid instance: `validate` exits 0 on it.
@@ -282,7 +293,13 @@ full harness-side (PEP) contract lives in
 
 Builders of agents consume the session layer either as the library
 `github.com/Javi3Code/jai_faust/session` (`Resolve`, `SelectPrompts`) or via
-the `session` CLI command. jai_faust serves, never installs: it never writes
+the `session` CLI command. A second Go surface,
+`github.com/Javi3Code/jai_faust/pkg/faust`, is a curated facade over the core
+— manifest parse/validate, composition resolution with provenance and
+fingerprint, agent-spec resolution, and the schema and exit-code registry —
+and is marked **EXPERIMENTAL**: subject to change without notice, not a
+stable public contract; `session/` remains the only stable public Go library
+boundary. jai_faust serves, never installs: it never writes
 another harness's configuration, never grants, and spawns only under a
 matching machine grant. See [SECURITY.md](SECURITY.md) for the trust model.
 
