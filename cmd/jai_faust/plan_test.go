@@ -706,7 +706,7 @@ func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 	// PRESERVE: the descriptions of the commands plan touches nothing of stay
 	// byte-identical.
 	pinned := map[string]string{
-		"validate":   "check jai_faust.yml against the contract; exit 0 ok, 2 config_invalid, 3 not_found; read-only, repeat is identical",
+		"validate":   "check jai_faust.yml against the contract; exit 0 ok, 2 config_invalid, 3 not_found; read-only, repeat is identical; --profile <name> resolves the named inline profile(s) composed over the base manifest (§3.7): comma-separated or repeated combines in order, last wins, the base is the bottom overlay layer; resolution failures (profile_not_found, composition_cycle, composition_depth) exit 2 (fail-closed)",
 		"ls":         "list the contract surfaces of jai_faust.yml",
 		"suite plan": "deterministic diff of declared vs locked capabilities: every declared capability gets an id (<type>/<name>) and a fingerprint (sha256 of its canonical document); a missing lockfile makes every capability an add; read-only, no spawn, no network (invariant 9); text output prints only actionable entries (+/!/-), JSON carries the full diff sorted by id",
 		"grant":      "manage machine grants in ~/.config/jai_faust/grants.yml (0600, never committed); the repo requests, the machine grants; granting an already-granted capability is a no-op; drift fail-closed; exit 2 (wrong mode), 3 (not found), 5 (not granted)",
