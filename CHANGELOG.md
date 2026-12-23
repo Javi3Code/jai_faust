@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **manifest:** composition provenance and fingerprint (faust-review-consolidation T1/S2): the `composition.refs` resolver now records which layer (the referring manifest or each ref, in merge order) contributed which top-level member of the composed effective manifest, plus a sha256 fingerprint of the composed document's canonical Faust YAML encoding, and a SPEC §14 lifecycle-state vocabulary for capability faces; the `session` and `show` faces expose the provenance and fingerprint additively (`composition.fingerprint`, `composition.sources[]`), and `show --composed-yaml` re-emits the composed result as Faust YAML (text mode only — a usage error with `--json`, which stays exactly one JSON document). Resolution semantics are unchanged (nearest-wins, list replacement, cycle detection, depth bound) and a manifest without `composition.refs` renders byte-identically (65e2617, 0386db2, 5d58e92).
+- **cli:** tag every capability on the `plan`, `session` and `show` faces with its SPEC §14 lifecycle state — `authorized` when granted, `resolved` when not_granted or expired — additively alongside the existing grant status (faust-review-consolidation T2/S3); the external review's "Enforced" maps to §14 "applied", and no existing field is renamed or repurposed (65e2617, 0386db2, f33c03e).
+
 ## [1.6.1] - 2026-12-22
 
 ### Changed
