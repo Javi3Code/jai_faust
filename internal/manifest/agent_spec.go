@@ -349,7 +349,15 @@ func decodeAgentLegacyString(node *yaml.Node, field string) (string, bool, []Iss
 // decodeAgentStringList decodes one capabilities/references list: a null node
 // is absent; a non-sequence is decode_error; every entry must be a non-empty
 // string (a capability is a name and a reference is a path or an agent name —
-// nothing fails closed, the composition.refs empty-ref rule reused).
+// nothing fails closed, the composition.refs empty-ref rule reused). A null
+// entry (`~`/`null`) or an empty entry is decode_error, never a declared
+// value: yaml.v3 keeps the raw scalar text in the node value, so `~`/`null`
+// would otherwise become a literal capability/reference name — the same
+// fail-closed rule the hooks decoder follows (R1-002) and the agent_profile
+// deny-model list decoder shares. A DECLARED sequence (even an empty one)
+// yields a non-nil slice, so the inheritance override can tell "declared
+// empty" (wins with an empty result, the composition section-presence rule)
+// from "absent" (nil, inherits the parent).
 func decodeAgentStringList(node *yaml.Node, field string) ([]string, []Issue) {
 	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
 		return nil, nil
@@ -361,7 +369,8 @@ func decodeAgentStringList(node *yaml.Node, field string) ([]string, []Issue) {
 			Field:   field,
 		}}
 	}
-	var strs []string
+	// Non-nil from the start: a declared empty sequence is a declared member.
+	strs := []string{}
 	var issues []Issue
 	for i, item := range node.Content {
 		itemField := fmt.Sprintf("%s[%d]", field, i)
@@ -373,10 +382,10 @@ func decodeAgentStringList(node *yaml.Node, field string) ([]string, []Issue) {
 			})
 			continue
 		}
-		if item.Value == "" {
+		if item.Tag == "!!null" || item.Value == "" {
 			issues = append(issues, Issue{
 				Code:    "decode_error",
-				Message: itemField + " must not be empty: a capability is a name and a reference is a path or an agent name",
+				Message: itemField + " must not be null or empty: a capability is a name and a reference is a path or an agent name",
 				Field:   itemField,
 			})
 			continue

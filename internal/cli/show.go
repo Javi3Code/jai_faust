@@ -185,7 +185,10 @@ type showSubagent struct {
 
 // showAgent is the JSON face of one tooling.agents entry (S1): declarative
 // knowledge, never a grant and never an activation. why/when ride only when
-// declared.
+// declared. The face carries name/why/when only: the Faust Agent Spec fields
+// (id, version, description, capabilities, references, constraints, inherits)
+// are not rendered by the CLI `show` face — full Agent Spec resolution is
+// served by the pkg/faust facade (ResolveAgentSpecs).
 type showAgent struct {
 	Name string `json:"name"`
 	Why  string `json:"why,omitempty"`

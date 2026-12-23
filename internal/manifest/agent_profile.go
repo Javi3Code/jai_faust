@@ -86,7 +86,7 @@ func decodeAgentProfile(node *yaml.Node) (*AgentProfile, []Issue) {
 // all exit 2 at every reader, fail-closed, like every other section of the
 // document.
 func decodeRestrictProfile(node *yaml.Node, prefix string) (*AgentProfile, []Issue) {
-	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
 		return nil, nil
 	}
 	if node.Kind != yaml.MappingNode {
@@ -145,7 +145,13 @@ func decodeRestrictProfile(node *yaml.Node, prefix string) (*AgentProfile, []Iss
 // decodeAgentProfileStringList decodes one agent_profile string list
 // (deny_paths, deny_commands): a null node is absent (nil, no issue); a
 // non-sequence is decode_error; every entry must be a string (a non-string
-// entry is decode_error naming the indexed field).
+// entry is decode_error naming the indexed field). A null entry (`~`/`null`)
+// or an empty entry is decode_error, never a declared value — the deny model
+// is REUSED, never duplicated: this decoder and the agent_spec list decoder
+// agree on null/empty entries (fail closed, the hooks R1-002 convention: the
+// raw scalar text would otherwise become a literal deny entry). A DECLARED
+// sequence (even an empty one) yields a non-nil slice, so presence stays
+// distinguishable from absence.
 func decodeAgentProfileStringList(node *yaml.Node, field string) ([]string, []Issue) {
 	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
 		return nil, nil
@@ -157,7 +163,8 @@ func decodeAgentProfileStringList(node *yaml.Node, field string) ([]string, []Is
 			Field:   field,
 		}}
 	}
-	var strs []string
+	// Non-nil from the start: a declared empty sequence is a declared member.
+	strs := []string{}
 	var issues []Issue
 	for i, item := range node.Content {
 		itemField := fmt.Sprintf("%s[%d]", field, i)
@@ -165,6 +172,14 @@ func decodeAgentProfileStringList(node *yaml.Node, field string) ([]string, []Is
 			issues = append(issues, Issue{
 				Code:    "decode_error",
 				Message: itemField + " must be a string",
+				Field:   itemField,
+			})
+			continue
+		}
+		if item.Tag == "!!null" || item.Value == "" {
+			issues = append(issues, Issue{
+				Code:    "decode_error",
+				Message: itemField + " must not be null or empty: a deny entry is a path, a command prefix or a class id",
 				Field:   itemField,
 			})
 			continue

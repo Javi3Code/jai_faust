@@ -29,6 +29,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // agentSpecFullManifest declares two agents: a base carrying the full
@@ -694,6 +696,180 @@ tooling:
 	}
 	if c.Why != "child restrictions" {
 		t.Fatalf("the child's why must override the parent's: %q", c.Why)
+	}
+}
+
+// ---- finding 2.2: an explicitly empty list overrides an inherited list ----
+//
+// The composition section-presence rule: an explicitly empty list (`key: []`)
+// is DECLARED and wins with an empty result; an absent key inherits from the
+// parent. A declared empty sequence must therefore decode to a non-nil (empty)
+// slice, distinguishable from an absent key (nil).
+func TestResolveAgentSpecsEmptyListOverridesParent(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	doc := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: parent
+      capabilities:
+        - tools/go
+      references:
+        - contracts/reviewer.yml
+    - name: child-empty
+      inherits: parent
+      capabilities: []
+      references: []
+    - name: child-absent
+      inherits: parent
+`
+	m, issues := Parse([]byte(doc))
+	if len(issues) != 0 {
+		t.Fatalf("Parse issues: %v", issues)
+	}
+	resolved, issues := ResolveAgentSpecs(m.Tooling.Agents)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs issues: %v", issues)
+	}
+	// A declared empty list wins with an empty result: it must NOT silently
+	// inherit the parent's list.
+	if got := resolved[1].Capabilities; len(got) != 0 {
+		t.Fatalf("capabilities: [] must override the parent's list with an empty result, got %v", got)
+	}
+	if got := resolved[1].References; len(got) != 0 {
+		t.Fatalf("references: [] must override the parent's list with an empty result, got %v", got)
+	}
+	// An absent key inherits the parent's list.
+	if got := resolved[2].Capabilities; len(got) != 1 || got[0] != "tools/go" {
+		t.Fatalf("an absent capabilities key must inherit the parent's list, got %v", got)
+	}
+	if got := resolved[2].References; len(got) != 1 || got[0] != "contracts/reviewer.yml" {
+		t.Fatalf("an absent references key must inherit the parent's list, got %v", got)
+	}
+}
+
+// ---- finding 2.3: null/empty list entries fail closed in both deny-model decoders ----
+//
+// The deny model is REUSED, never duplicated: the agent_spec list decoder and
+// the agent_profile list decoder must agree on null/empty entries. Both reject
+// them (fail closed), matching the hooks R1-002 convention (a null entry is
+// never a declared entry — yaml.v3 keeps the raw scalar text, so `~`/`null`
+// would otherwise become a literal value) and the decodeClassList behavior.
+func TestAgentSpecNullAndEmptyListEntriesRejected(t *testing.T) {
+	cases := []struct {
+		name      string
+		yaml      string
+		wantField string
+	}{
+		{
+			"tilde null capabilities entry",
+			strings.Replace(agentSpecStrictBase,
+				"      capabilities:\n        - tools/go\n",
+				"      capabilities:\n        - ~\n", 1),
+			"tooling.agents[0].capabilities[0]",
+		},
+		{
+			"explicit null capabilities entry",
+			strings.Replace(agentSpecStrictBase,
+				"      capabilities:\n        - tools/go\n",
+				"      capabilities:\n        - null\n", 1),
+			"tooling.agents[0].capabilities[0]",
+		},
+		{
+			"empty capabilities entry",
+			strings.Replace(agentSpecStrictBase,
+				"      capabilities:\n        - tools/go\n",
+				"      capabilities:\n        -\n", 1),
+			"tooling.agents[0].capabilities[0]",
+		},
+		{
+			"tilde null constraints.deny_paths entry",
+			strings.Replace(agentSpecStrictBase,
+				"        deny_paths:\n          - \"ops/prod/**\"\n",
+				"        deny_paths:\n          - ~\n", 1),
+			"tooling.agents[0].constraints.deny_paths[0]",
+		},
+		{
+			"empty constraints.deny_paths entry",
+			strings.Replace(agentSpecStrictBase,
+				"        deny_paths:\n          - \"ops/prod/**\"\n",
+				"        deny_paths:\n          -\n", 1),
+			"tooling.agents[0].constraints.deny_paths[0]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+			_, issues := Parse([]byte(tc.yaml))
+			var found bool
+			for _, iss := range issues {
+				if iss.Code == "decode_error" && iss.Field == tc.wantField {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("want decode_error at %q, issues: %v", tc.wantField, issues)
+			}
+		})
+	}
+}
+
+// TestAgentProfileNullAndEmptyListEntriesRejected pins the same fail-closed
+// behavior for the top-level agent_profile surface: it shares the deny-model
+// list decoder with the constraints member, so a null/empty entry is a
+// decode_error there too — the two "reused verbatim" decoders never disagree.
+func TestAgentProfileNullAndEmptyListEntriesRejected(t *testing.T) {
+	cases := []struct {
+		name      string
+		yaml      string
+		wantField string
+	}{
+		{
+			"tilde null deny_paths entry",
+			strings.Replace(agentProfileTestManifest,
+				"  deny_paths:\n    - \"ops/prod/**\"\n",
+				"  deny_paths:\n    - ~\n", 1),
+			"agent_profile.deny_paths[0]",
+		},
+		{
+			"empty deny_commands entry",
+			strings.Replace(agentProfileTestManifest,
+				"  deny_commands:\n    - \"kubectl apply\"\n",
+				"  deny_commands:\n    -\n", 1),
+			"agent_profile.deny_commands[0]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+			_, issues := Parse([]byte(tc.yaml))
+			var found bool
+			for _, iss := range issues {
+				if iss.Code == "decode_error" && iss.Field == tc.wantField {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("want decode_error at %q, issues: %v", tc.wantField, issues)
+			}
+		})
+	}
+}
+
+// ---- finding 4.2: the shared decoder honours its absent-node contract ----
+//
+// decodeRestrictProfile's contract is "null or absent yields nil"; callers
+// guard absent nodes today, but the decoder itself must deliver both halves.
+func TestDecodeRestrictProfileAbsentNodeYieldsNil(t *testing.T) {
+	ap, issues := decodeRestrictProfile(&yaml.Node{}, "agent_profile")
+	if ap != nil {
+		t.Fatalf("an absent node must yield a nil profile, got %+v", ap)
+	}
+	if len(issues) != 0 {
+		t.Fatalf("an absent node must yield no issues, got %v", issues)
 	}
 }
 

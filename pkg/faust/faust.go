@@ -100,6 +100,11 @@ func Validate(opts ValidateOptions) *ValidationResult {
 // Every failure — an unreadable ref, a ref that does not parse, a cycle, a
 // chain beyond CompositionMaxDepth — is returned as Issues, fail closed: no
 // partial effective manifest is ever returned alongside issues.
+//
+// The composed result shares values with the inputs: the resolver's merge is
+// shared, not copied, so the result's sections are the same values the
+// layers contributed. Mutating the composed result mutates the caller's
+// manifest, and vice versa — treat both as read-only.
 func ResolveComposition(m *Manifest, manifestPath string) (*Manifest, []Issue) {
 	return manifest.ResolveComposition(m, manifestPath)
 }
@@ -110,6 +115,8 @@ func ResolveComposition(m *Manifest, manifestPath string) (*Manifest, []Issue) {
 // the composed document) and the issues. The resolution semantics are
 // exactly ResolveComposition's — the provenance only observes the merge. A
 // manifest without the section is returned unchanged with a nil provenance.
+// The aliasing rule is ResolveComposition's: the composed result shares
+// values with the inputs — treat both as read-only.
 func ResolveCompositionWithProvenance(m *Manifest, manifestPath string) (*Manifest, *CompositionProvenance, []Issue) {
 	return manifest.ResolveCompositionWithProvenance(m, manifestPath)
 }

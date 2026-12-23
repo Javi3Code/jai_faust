@@ -358,8 +358,11 @@ type Subagent struct {
 // the declaration itself never spawns and never writes another harness's
 // configuration — launch does, only under a matching machine grant. cmd
 // stays optional at decode so existing declarations remain valid; the launch
-// runtime rejects an agent that declares none. jai_faust renders the
-// declaration in `show` (text and --json).
+// runtime rejects an agent that declares none. The CLI `show` face (text and
+// --json) renders the declaration's name/why/when only; the Agent Spec
+// fields below are not rendered by any CLI face — full Agent Spec resolution
+// (identity, capabilities, references, constraints, inheritance) is served by
+// the pkg/faust facade (ResolveAgentSpecs).
 //
 // The Faust Agent Spec surface (id, version, description, capabilities,
 // references, constraints, inherits) is the additive agent-definition
@@ -396,7 +399,8 @@ type AgentDecl struct {
 	// Version is the agent definition's version string (Faust Agent Spec).
 	Version string `yaml:"version,omitempty"`
 	// Description is the agent's human-readable description (Faust Agent
-	// Spec): what the agent is for, rendered by `show`, never executed.
+	// Spec): what the agent is for; declarative knowledge, never executed.
+	// The CLI `show` face renders name/why/when only — see the type doc.
 	Description string `yaml:"description,omitempty"`
 	// Capabilities declares the tool/capability references the agent works
 	// with (Faust Agent Spec): declared knowledge, like tools.allowed — never
@@ -405,8 +409,7 @@ type AgentDecl struct {
 	// References links the agent to other Faust documents or agents (Faust
 	// Agent Spec): repo-relative paths in the composition.refs grammar or the
 	// name of an agent declared in this section. Declarative knowledge: jai_faust
-	// renders it and never resolves it (unlike composition.refs, which the
-	// resolver consumes).
+	// never resolves it (unlike composition.refs, which the resolver consumes).
 	References []string `yaml:"references,omitempty"`
 	// Constraints is the agent's restrict-only constraint profile (Faust
 	// Agent Spec): the agent_profile deny model REUSED, never duplicated —

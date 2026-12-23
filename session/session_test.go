@@ -956,6 +956,54 @@ func TestSelectTaskNoRouteFallback(t *testing.T) {
 	}
 }
 
+// TestSelectTaskViewDoesNotAliasSession: the TaskView never aliases the
+// resolved session it was derived from — the package's copy discipline, as
+// SelectPrompts states ("the result never aliases the input"): mutating the
+// view's sections leaves the resolved session unchanged. The resolved
+// session lives inside the resolve, so the test drives the same seam
+// SelectTask uses: resolveSession plus the view construction.
+func TestSelectTaskViewDoesNotAliasSession(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, taskRoutedManifest)
+
+	s, nearest, err := resolveSession(Options{RepoRoot: root})
+	if err != nil {
+		t.Fatalf("resolveSession: %v", err)
+	}
+	route := manifest.SelectTaskRoute(nearest.m.Context.Tasks, "build the project")
+	if route == nil {
+		t.Fatal("SelectTaskRoute(build the project): no route matched, want build")
+	}
+
+	// The matched view and the no-route fallback view both carry the
+	// resolved sections; mutate every slice each view exposes.
+	for _, view := range []*TaskView{taskViewOf(s, route), taskViewOf(s, nil)} {
+		view.Rules.DenyPaths[0].Pattern = "MUTATED"
+		view.Rules.DenyClasses = append(view.Rules.DenyClasses, "MUTATED")
+		view.Tools.Allowed[0].Name = "MUTATED"
+		view.Tools.Denied = append(view.Tools.Denied, "MUTATED")
+		view.Subagents[0].Name = "MUTATED"
+	}
+
+	// The resolved session is unchanged: the mutations stayed in the views.
+	if len(s.Rules.DenyPaths) != 1 || s.Rules.DenyPaths[0].Pattern != "secrets/**" {
+		t.Errorf("resolved session rules.DenyPaths = %+v, want the original [secrets/**]", s.Rules.DenyPaths)
+	}
+	if len(s.Rules.DenyClasses) != 0 {
+		t.Errorf("resolved session rules.DenyClasses = %+v, want empty", s.Rules.DenyClasses)
+	}
+	if len(s.Tools.Allowed) != 1 || s.Tools.Allowed[0].Name != "rg" {
+		t.Errorf("resolved session tools.Allowed = %+v, want the original [rg]", s.Tools.Allowed)
+	}
+	if len(s.Tools.Denied) != 0 {
+		t.Errorf("resolved session tools.Denied = %+v, want empty", s.Tools.Denied)
+	}
+	if len(s.Subagents) != 1 || s.Subagents[0].Name != "helper" {
+		t.Errorf("resolved session subagents = %+v, want the original [helper]", s.Subagents)
+	}
+}
+
 // TestSelectTaskDeterminism: SelectTask is a pure function of its inputs —
 // repeated calls emit byte-identical JSON.
 func TestSelectTaskDeterminism(t *testing.T) {

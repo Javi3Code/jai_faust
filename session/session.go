@@ -150,6 +150,12 @@ type Procedure struct {
 	Match    string   `json:"match,omitempty"`
 	When     string   `json:"when"`
 	Path     string   `json:"path"`
+	// Content is the procedure document's content as read at resolve time,
+	// with one trailing newline trimmed: composeProcedures applies
+	// strings.TrimSuffix(content, "\n") so an injected procedure does not
+	// carry a spurious trailing blank line. A harness that compares the
+	// content against the file (e.g. by digest) must account for that single
+	// trailing newline.
 	Content  string   `json:"content"`
 	Source   Source   `json:"source"`
 }
@@ -433,6 +439,11 @@ func (s *Session) GetGrantStatus(id string) string {
 // manifest declares no context.tasks — Matched is false, RouteID and Sections
 // are empty, and Rules/Tools/Subagents carry the FULL resolved session: the
 // documented default the core's route selector falls back to.
+//
+// The sections the view carries are copies of the resolved session's: the
+// view never aliases the session it was derived from (the package's copy
+// discipline, as SelectPrompts states), so a caller mutating the view never
+// mutates the session.
 type TaskView struct {
 	// RouteID is the id of the matched context.tasks route; empty on the
 	// no-route fallback.
@@ -471,14 +482,22 @@ func SelectTask(opts Options, task string) (*TaskView, error) {
 		tasks = nearest.m.Context.Tasks
 	}
 	route := manifest.SelectTaskRoute(tasks, task)
+	return taskViewOf(s, route), nil
+}
+
+// taskViewOf maps a resolved session onto the TaskView of the matched route
+// (a nil route is the no-route fallback: the full resolved session). The
+// sections the view carries are copies — the result never aliases the
+// resolved session it was derived from.
+func taskViewOf(s *Session, route *manifest.ContextTask) *TaskView {
 	if route == nil {
 		// No-route fallback: the full resolved session, deterministically.
 		return &TaskView{
 			Sections:  []string{},
-			Rules:     &s.Rules,
-			Tools:     &s.Tools,
+			Rules:     copyRules(&s.Rules),
+			Tools:     copyTools(&s.Tools),
 			Subagents: append([]Subagent{}, s.Subagents...),
-		}, nil
+		}
 	}
 	tv := &TaskView{
 		RouteID:  route.ID,
@@ -488,14 +507,38 @@ func SelectTask(opts Options, task string) (*TaskView, error) {
 	for _, name := range route.Sections {
 		switch name {
 		case "boundaries":
-			tv.Rules = &s.Rules
+			tv.Rules = copyRules(&s.Rules)
 		case "tools":
-			tv.Tools = &s.Tools
+			tv.Tools = copyTools(&s.Tools)
 		case "tooling":
 			tv.Subagents = append([]Subagent{}, s.Subagents...)
 		}
 	}
-	return tv, nil
+	return tv
+}
+
+// copyRules returns a copy of the resolved boundaries section: every slice
+// gets a new backing array, so mutating the copy never mutates the resolved
+// session it was derived from. RuleEntry holds only strings, so the element
+// copy is complete.
+func copyRules(r *Rules) *Rules {
+	return &Rules{
+		Source:         r.Source,
+		DenyPaths:      append([]RuleEntry{}, r.DenyPaths...),
+		DenyCommands:   append([]RuleEntry{}, r.DenyCommands...),
+		DenyClasses:    append([]string{}, r.DenyClasses...),
+		ProtectedPaths: append([]RuleEntry{}, r.ProtectedPaths...),
+	}
+}
+
+// copyTools returns a copy of the resolved tools section, like copyRules:
+// every slice gets a new backing array so the result never aliases the input.
+func copyTools(t *Tools) *Tools {
+	return &Tools{
+		Source:  t.Source,
+		Allowed: append([]ToolEntry{}, t.Allowed...),
+		Denied:  append([]string{}, t.Denied...),
+	}
 }
 
 // capabilityStates maps each capability id to its store-computed status and

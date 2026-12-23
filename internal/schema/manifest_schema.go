@@ -384,7 +384,7 @@ func manifestSchema() map[string]any {
 						},
 						"description": map[string]any{
 							"type":        "string",
-							"description": "Optional human-readable description of the agent (Faust Agent Spec): what it is for, rendered by `jai_faust show`, never executed. A non-string value is decode_error (exit 2, fail-closed at decode).",
+							"description": "Optional human-readable description of the agent (Faust Agent Spec): what it is for; declarative knowledge, never executed. The CLI `show` face renders name/why/when only; full Agent Spec resolution is served by the pkg/faust facade (ResolveAgentSpecs). A non-string value is decode_error (exit 2, fail-closed at decode).",
 						},
 						"capabilities": map[string]any{
 							"type":        "array",
@@ -394,7 +394,7 @@ func manifestSchema() map[string]any {
 						"references": map[string]any{
 							"type":        "array",
 							"items":       map[string]any{"type": "string"},
-							"description": "Optional links to other Faust documents or agents (Faust Agent Spec): repo-relative paths in the composition.refs grammar or the name of an agent declared in this section. Declarative knowledge: jai_faust renders it and never resolves it (unlike composition.refs, which the resolver consumes). An empty entry is decode_error (exit 2, fail-closed at decode).",
+							"description": "Optional links to other Faust documents or agents (Faust Agent Spec): repo-relative paths in the composition.refs grammar or the name of an agent declared in this section. Declarative knowledge: jai_faust never resolves it (unlike composition.refs, which the resolver consumes). An empty entry is decode_error (exit 2, fail-closed at decode).",
 						},
 						"constraints": agentConstraintsSchema,
 						"inherits": map[string]any{
@@ -403,7 +403,7 @@ func manifestSchema() map[string]any {
 						},
 					},
 				},
-				"description": "Optional agent declarations (S1 of faust-agent-contract-ergonomics, extended by v5 provisioning and by the Faust Agent Spec surface, S1 of faust-external-review-consolidation): declarative knowledge rendered by `jai_faust show` (text, --json). The optional cmd/cwd/env fields declare how `jai_faust launch` spawns the agent — the declaration itself never spawns; launch does, only under a matching agents/<name> machine grant. The optional id/version/description/capabilities/references/constraints/inherits fields are the Faust Agent Spec surface: identity, declared capabilities, references to other Faust documents or agents, the agent_profile deny model reused as per-agent constraints, and deterministic inheritance with cycle detection and a depth limit. Faust never writes another harness's configuration.",
+				"description": "Optional agent declarations (S1 of faust-agent-contract-ergonomics, extended by v5 provisioning and by the Faust Agent Spec surface, S1 of faust-external-review-consolidation): declarative knowledge — the CLI `show` face (text, --json) renders name/why/when, and full Agent Spec resolution (identity, capabilities, references, constraints, inheritance) is served by the pkg/faust facade (ResolveAgentSpecs). The optional cmd/cwd/env fields declare how `jai_faust launch` spawns the agent — the declaration itself never spawns; launch does, only under a matching agents/<name> machine grant. The optional id/version/description/capabilities/references/constraints/inherits fields are the Faust Agent Spec surface: identity, declared capabilities, references to other Faust documents or agents, the agent_profile deny model reused as per-agent constraints, and deterministic inheritance with cycle detection and a depth limit. Faust never writes another harness's configuration.",
 			},
 			"permissions": map[string]any{
 				"type":                 "object",
