@@ -1326,15 +1326,22 @@ const taskDigestBudget = 300
 // the capability/grant status on this machine — the cheap expansion inside
 // the slice object, never a substitute for the slice itself.
 type showTaskDigest struct {
-	Route          string   `json:"route"`
-	Sections       []string `json:"sections"`
-	Commands       []string `json:"commands"`
-	Boundaries     []string `json:"boundaries"`
-	Capabilities   []string `json:"capabilities"`
-	TokensEstimate int      `json:"tokens_estimate"`
-	BudgetTokens   int      `json:"budget_tokens"`
-	Truncated      bool     `json:"truncated"`
-	Content        string   `json:"content"`
+	Route        string   `json:"route"`
+	Sections     []string `json:"sections"`
+	Commands     []string `json:"commands"`
+	Boundaries   []string `json:"boundaries"`
+	Capabilities []string `json:"capabilities"`
+	// CapabilityStates (faust-review-consolidation T3/S6) is the additive
+	// SPEC §14 lifecycle state per capability id — authorized when granted,
+	// resolved when not_granted or expired — derived from the grant status
+	// the Capabilities entries already carry by the one mapping every
+	// capability face uses (manifest.LifecycleStateForGrant). One entry per
+	// capability, alongside — never instead of — the grant status.
+	CapabilityStates map[string]string `json:"capability_states"`
+	TokensEstimate   int               `json:"tokens_estimate"`
+	BudgetTokens     int               `json:"budget_tokens"`
+	Truncated        bool              `json:"truncated"`
+	Content          string            `json:"content"`
 }
 
 func runShowTask(f flags, m *manifest.Manifest, res *validate.Result, stdout io.Writer) int {
@@ -1873,12 +1880,13 @@ func emittedProcedureEntries(content string, rendered []string, entryLines []int
 // builder's caller expects of a read.
 func buildTaskDigest(m *manifest.Manifest, repoRoot, routeID string, sections []string) *showTaskDigest {
 	d := &showTaskDigest{
-		Route:        routeID,
-		Sections:     append([]string{}, sections...),
-		Commands:     []string{},
-		Boundaries:   []string{},
-		Capabilities: []string{},
-		BudgetTokens: taskDigestBudget,
+		Route:            routeID,
+		Sections:         append([]string{}, sections...),
+		Commands:         []string{},
+		Boundaries:       []string{},
+		Capabilities:     []string{},
+		CapabilityStates: map[string]string{},
+		BudgetTokens:     taskDigestBudget,
 	}
 	for _, k := range sortedKeys(m.Commands) {
 		if m.Commands[k] != nil {
@@ -1905,6 +1913,9 @@ func buildTaskDigest(m *manifest.Manifest, repoRoot, routeID string, sections []
 			status = "expired"
 		}
 		d.Capabilities = append(d.Capabilities, cap.ID+" "+status)
+		// T3/S6: the additive §14 lifecycle state per capability id, derived
+		// from the grant status by the one mapping every capability face uses.
+		d.CapabilityStates[cap.ID] = manifest.LifecycleStateForGrant(status)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "route: %s\n", routeID)

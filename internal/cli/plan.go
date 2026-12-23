@@ -36,6 +36,7 @@ import (
 	"strings"
 
 	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/internal/schema"
 	"github.com/Javi3Code/jai_faust/internal/suite"
 	"github.com/Javi3Code/jai_faust/internal/validate"
@@ -44,6 +45,11 @@ import (
 // planCapability is one declared capability with its grant state. The status
 // vocabulary is the one mcp --list already serves: granted | not_granted |
 // expired (SPEC §5.1); expires_at travels exactly when the grant carries one.
+// State (faust-review-consolidation T3/S6) is the additive SPEC §14 lifecycle
+// state — authorized when granted, resolved when not_granted or expired —
+// derived from the grant status by the one mapping every capability face uses
+// (manifest.LifecycleStateForGrant), alongside — never instead of — the grant
+// status, which keeps its name, type and meaning.
 // How (S3) travels only on a granted capability whose type jai_faust can
 // exercise, and is omitted entirely otherwise — never null, never empty.
 // Summary (faust-completion-pass S2) travels on every capability, granted and
@@ -57,6 +63,7 @@ type planCapability struct {
 	Name        string `json:"name"`
 	Fingerprint string `json:"fingerprint"`
 	Status      string `json:"status"`
+	State       string `json:"state"`
 	Summary     string `json:"summary"`
 	How         string `json:"how,omitempty"`
 	ExpiresAt   string `json:"expires_at,omitempty"`
@@ -420,7 +427,10 @@ func runPlan(f flags, prog string, stdout, stderr io.Writer, positional []string
 			Name:        cap.Name,
 			Fingerprint: cap.Fingerprint,
 			Status:      status,
-			Summary:     capabilitySummary(cap.Type),
+			// T3/S6: the additive §14 lifecycle state, derived from the grant
+			// status by the one mapping every capability face uses.
+			State:   manifest.LifecycleStateForGrant(status),
+			Summary: capabilitySummary(cap.Type),
 		}
 		if status == "granted" {
 			if how, ok := capabilityHow(cap.Type, cap.Name); ok {
