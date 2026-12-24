@@ -557,6 +557,18 @@ func resolveAgentSpec(agents []AgentDecl, index map[string]int, memo map[string]
 	// The inherits member is consumed by the resolution, exactly like
 	// composition.refs: the effective declaration does not carry it.
 	base.Inherits = ""
+	// Deep copy at the resolution boundary (the composition-boundary
+	// guarantee, S4/L4 of odd/tasks/faust-lts-consolidation.md): the
+	// effective declaration never aliases the input declaration or another
+	// agent's effective declaration — every slice, map and pointer member
+	// (Env, Capabilities, References, Constraints) is a fresh value, so
+	// mutating a resolved declaration never changes an input or a sibling.
+	// The nil/empty distinction is preserved, so the JSON/YAML output is
+	// byte-identical.
+	base.Env = copyStringMap(base.Env)
+	base.Capabilities = copyStrings(base.Capabilities)
+	base.References = copyStrings(base.References)
+	base.Constraints = copyAgentProfile(base.Constraints)
 	if len(issues) == 0 {
 		memo[ag.Name] = base
 	}
