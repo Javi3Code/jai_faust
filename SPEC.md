@@ -31,7 +31,7 @@ SPEC revision first.
 8. Non-interactive core: no prompts, no TUI; flags in, JSON or text out.
 9. Reads never execute: `validate`, `ls`, `show`, `scan`, `plan`, `detect`, `suite plan`, `suite check` spawn nothing and make no network call from the manifest; `launch` and `job` spawn only under a matching machine grant.
 10. The index is a cache: `index.json` is rebuilt by `scan`, never committed, never the source of truth.
-11. No daemon, no runtime interpreter: nothing stays resident; the binary needs no `yq`, `jq`, `python3`, `7z`, `fzf` or zsh.
+11. No daemon, no runtime interpreter: nothing stays resident beyond a foreground invocation — `mcp --serve` runs in the foreground, bounded by its invocations, holding no supervisor, watcher or scheduler — and the binary needs no `yq`, `jq`, `python3`, `7z`, `fzf` or zsh.
 12. Stable handles: `short` is a primary key, not a label; renaming it requires `--force`, is reported as `short_changed`, and marks existing grants stale.
 13. The always-blocked tier is hardcoded in the guard's code: no manifest, grant or flag lifts it.
 14. The gate fails closed: anything the lexical gate cannot judge is denied with a named `unjudgeable_*` rule; no shell parser was added, the dependency count stays at two.
@@ -113,6 +113,8 @@ trust-on-first-use) and never writes into another harness's configuration: it
 exposes capabilities, it does not install them.
 
 The sole exception to "never writes grants implicitly" is `migrate apply --confirm`: an explicit human authorization act equivalent to `grant --allow --confirm`. It carries an existing authorization decision across a canonicalization change; it never grants a new capability.
+
+**Live revocation.** The `mcp --serve` verdict surface re-reads `grants.yml` on every call (a cheap stat; a fail-closed reload when mtime or size changed). A revocation or expiry performed by another process is refused on the next call, naming the capability — no restart, no daemon, no watcher. An unusable or vanished grants file denies everything; a revoked capability is served an exit-5-shaped error result, never an allow and never a method-not-found.
 
 ## 6. Fingerprints
 
