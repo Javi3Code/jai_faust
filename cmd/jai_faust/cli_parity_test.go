@@ -190,7 +190,10 @@ func parityLibraryEnv(t *testing.T) {
 // each face checked independently against that expectation (not derived from
 // the other). The two compat fixtures run in a fixture repo without their
 // declared paths materialized, so both faces must report the same
-// non-empty containment violations — the comparison is not vacuous.
+// non-empty containment violations — and that non-emptiness is pinned by
+// assertion on each face independently (zero violations on either face
+// fails the test), so the comparison is not vacuous: two empty lists would
+// DeepEqual-pass without it.
 func TestParityValidateIssues(t *testing.T) {
 	bin := faustBin(t)
 	for _, m := range parityManifests(t) {
@@ -275,6 +278,24 @@ func TestParityValidateIssues(t *testing.T) {
 				}
 				if len(libIssues) != 0 {
 					t.Fatalf("clean manifest: library violations = %+v, want empty", libIssues)
+				}
+			}
+
+			// The non-clean branch, pinned independently on each face: the
+			// compat fixtures run without their declared paths
+			// materialized, so both faces MUST report non-empty containment
+			// violations. Without this assertion the parity comparison would
+			// be vacuous — two empty lists DeepEqual-pass — and wantExit
+			// (derived from the library result) would silently follow a
+			// regression that empties both faces.
+			if !m.clean {
+				if len(libIssues) == 0 {
+					t.Fatalf("non-clean manifest %s: library violations empty, want non-empty containment violations (stdout: %q stderr: %q)",
+						m.name, r.stdout, r.stderr)
+				}
+				if len(cliIssues) == 0 {
+					t.Fatalf("non-clean manifest %s: CLI envelope issues empty, want non-empty containment violations (stdout: %q stderr: %q)",
+						m.name, r.stdout, r.stderr)
 				}
 			}
 
