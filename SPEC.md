@@ -197,6 +197,15 @@ a second apply after a successful apply writes nothing (no grants change, no
 backup rewrite, lock up to date) and exits 0. apply never grants a new
 capability, so exit 5 is unreachable for it.
 
+**Agent activation re-keying.** The extended `agents/<name>` capability
+document (OQ4: the effective `id`, `capabilities`, `references` and
+`constraints` ride the canonical document, and inheritance is resolved
+before fingerprinting) changes the `agents/*` fingerprints of every
+manifest that declares agents. That is a declared-capability-field change
+under the migration boundary above: existing `agents/*` grants go stale,
+drift fails closed, and re-keying goes through `migrate apply --confirm` —
+never automatic, never on `launch`.
+
 **Compatibility matrix (frozen for v2.0.0).** One row per surface. "Breaking"
 means it requires a new major version and a SPEC revision first. The
 product-version vs document-version separation is the migration boundary
@@ -259,13 +268,22 @@ for v2.0.0):**
 - OQ3 (monorepo axis): `--parent` never composes agent documents;
   `inherits` names only agents declared in the same `tooling.agents`
   section. The §7 nearest-only rule stays absolute.
-- OQ4 (activation): declaration-only. The activation half (a grant-gated
-  launch of a composed agent) is out of scope for v2.0.0; `launch` remains
-  the existing `agents/<name>` capability under a machine grant, unchanged.
+- OQ4 (activation): activation is `launch` itself. `launch` resolves the
+  effective agent declaration (`manifest.ResolveAgentSpecs` — `inherits`
+  applied) and gates it under the `agents/<name>` machine grant before any
+  effect; the grant keys on the extended composed agent fingerprint — the
+  canonical `agents/<name>` capability document now carries the effective
+  `id`, `capabilities`, `references` and `constraints` alongside the spawn
+  declaration. Editing any of them stales the grant: fail closed, exit 5, no
+  spawn. A missing cmd stays exit 2, but only after resolution.
+  Capabilities remain declared knowledge: never individually gated, never
+  grants (invariants 6-7); constraints are data in the provisioning
+  document, never runtime enforcement (invariant 9).
 - OQ5 (provenance): the composition provenance and fingerprint machinery
-  shipped in 1.7.0 (`composition.fingerprint`, `composition.sources[]`);
-  agent definitions get no fingerprint of their own in v2.0.0 — out of
-  scope; if ever added it rides the same machinery.
+  shipped in 1.7.0 (`composition.fingerprint`, `composition.sources[]`).
+  The agent fingerprint added by the OQ4 resolution rides the
+  `agents/<name>` capability fingerprint (§6): no fifth identity is
+  introduced.
 - OQ6 (doc sync): the root SPEC documents composition in §7; syncing the
   `docs/ai/SPEC.md` field table is out of scope for this revision
   (unversioned scaffolding, separate file).

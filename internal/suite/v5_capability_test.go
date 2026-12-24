@@ -333,6 +333,267 @@ func TestV5AgentDriftStalesTheFingerprint(t *testing.T) {
 	}
 }
 
+// ---- C1: agents/<name> carries the effective agent-spec members (OQ4) -----
+//
+// The agents/<name> canonical document carries the EFFECTIVE declaration —
+// manifest.ResolveAgentSpecs applies inheritance first — plus the agent-spec
+// members id, capabilities, references and constraints alongside the legacy
+// declaration, so editing any of them stales the grant (fail-closed drift).
+// Capabilities stay declared knowledge: they ride the document, they are
+// never individually gated and never grants (invariants 6-7).
+
+// v5AgentSpecManifest declares an agent carrying the Faust Agent Spec members
+// (id, capabilities, references, constraints) alongside the legacy declaration.
+const v5AgentSpecManifest = `version: 1
+name: v5spec
+short: v5spec
+purpose: Agent spec members test manifest.
+path: "."
+tooling:
+  agents:
+    - name: reviewer
+      why: reviews diffs before landing
+      when: before commit
+      id: reviewer-v1
+      capabilities:
+        - git
+        - go
+      references:
+        - docs/guide.md
+      constraints:
+        deny_paths:
+          - secrets/**
+        deny_commands:
+          - git push --force
+        deny_classes:
+          - git_hooks
+        why: keep secrets and force-push out
+`
+
+func TestV5AgentDocumentCarriesAgentSpecMembers(t *testing.T) {
+	m := parseV5Manifest(t, v5AgentSpecManifest)
+	cap := v5FindCap(Resolve(m, "/scratch/v5-repo"), "agents/reviewer")
+	if cap == nil {
+		t.Fatal("agents/reviewer capability missing")
+	}
+	if cap.Doc["id"] != "reviewer-v1" {
+		t.Fatalf("doc.id = %v, want reviewer-v1", cap.Doc["id"])
+	}
+	caps, ok := cap.Doc["capabilities"].([]string)
+	if !ok || len(caps) != 2 || caps[0] != "git" || caps[1] != "go" {
+		t.Fatalf("doc.capabilities = %#v, want [git go] in declaration order", cap.Doc["capabilities"])
+	}
+	refs, ok := cap.Doc["references"].([]string)
+	if !ok || len(refs) != 1 || refs[0] != "docs/guide.md" {
+		t.Fatalf("doc.references = %#v, want [docs/guide.md]", cap.Doc["references"])
+	}
+	constraints, ok := cap.Doc["constraints"].(map[string]any)
+	if !ok {
+		t.Fatalf("doc.constraints = %#v, want a map", cap.Doc["constraints"])
+	}
+	denyPaths, _ := constraints["deny_paths"].([]string)
+	if len(denyPaths) != 1 || denyPaths[0] != "secrets/**" {
+		t.Fatalf("constraints.deny_paths = %#v, want [secrets/**]", constraints["deny_paths"])
+	}
+	denyCommands, _ := constraints["deny_commands"].([]string)
+	if len(denyCommands) != 1 || denyCommands[0] != "git push --force" {
+		t.Fatalf("constraints.deny_commands = %#v, want [git push --force]", constraints["deny_commands"])
+	}
+	denyClasses, _ := constraints["deny_classes"].([]string)
+	if len(denyClasses) != 1 || denyClasses[0] != "git_hooks" {
+		t.Fatalf("constraints.deny_classes = %#v, want [git_hooks]", constraints["deny_classes"])
+	}
+	if constraints["why"] != "keep secrets and force-push out" {
+		t.Fatalf("constraints.why = %v, want the declared why", constraints["why"])
+	}
+}
+
+func TestV5AgentSpecDriftStalesTheFingerprint(t *testing.T) {
+	// Editing the agent-spec members of a declared agent is a declared-field
+	// change: it changes the canonical document and therefore the fingerprint,
+	// staling the grant under fail-closed drift (OQ4/S3).
+	base := v5FindCap(Resolve(parseV5Manifest(t, v5AgentSpecManifest), "/scratch/v5-repo"), "agents/reviewer")
+	if base == nil {
+		t.Fatal("agents/reviewer missing")
+	}
+	cases := []struct {
+		name string
+		edit func(string) string
+	}{
+		{"id", func(s string) string { return strings.Replace(s, "id: reviewer-v1", "id: reviewer-v2", 1) }},
+		{"capabilities", func(s string) string { return strings.Replace(s, "- git\n", "- gitx\n", 1) }},
+		{"references", func(s string) string { return strings.Replace(s, "- docs/guide.md", "- docs/guide2.md", 1) }},
+		{"constraints deny_paths", func(s string) string { return strings.Replace(s, "- secrets/**", "- secrets2/**", 1) }},
+		{"constraints deny_classes", func(s string) string { return strings.Replace(s, "- git_hooks", "- ci_workflows", 1) }},
+		{"constraints why", func(s string) string {
+			return strings.Replace(s, "why: keep secrets and force-push out", "why: keep secrets out", 1)
+		}},
+	}
+	for _, tc := range cases {
+		drifted := tc.edit(v5AgentSpecManifest)
+		if drifted == v5AgentSpecManifest {
+			t.Fatalf("%s: the fixture no longer contains the text this case edits", tc.name)
+		}
+		got := v5FindCap(Resolve(parseV5Manifest(t, drifted), "/scratch/v5-repo"), "agents/reviewer")
+		if got == nil {
+			t.Fatalf("%s: agents/reviewer missing after drift", tc.name)
+		}
+		if got.Fingerprint == base.Fingerprint {
+			t.Fatalf("%s drift left the agent fingerprint unchanged: %s", tc.name, base.Fingerprint)
+		}
+	}
+}
+
+// TestV5AgentDocumentSchemePinDerivedFromCanonicalDoc pins the new agents/<name>
+// canonical-document scheme without hardcoding stale digests: the expected
+// document is constructed here from the declared forms, its digest is derived
+// with the same suite.Fingerprint scheme, and both the canonical bytes and the
+// fingerprint must match the resolved capability exactly. Any change to the
+// document shape (a member added, removed or re-normalized) fails this pin.
+func TestV5AgentDocumentSchemePinDerivedFromCanonicalDoc(t *testing.T) {
+	m := parseV5Manifest(t, v5AgentSpecManifest)
+	cap := v5FindCap(Resolve(m, "/scratch/v5-repo"), "agents/reviewer")
+	if cap == nil {
+		t.Fatal("agents/reviewer capability missing")
+	}
+	want := map[string]any{
+		"type":         "agents",
+		"name":         "reviewer",
+		"id":           "reviewer-v1",
+		"why":          "reviews diffs before landing",
+		"when":         "before commit",
+		"capabilities": []string{"git", "go"},
+		"references":   []string{"docs/guide.md"},
+		"constraints": map[string]any{
+			"deny_paths":    []string{"secrets/**"},
+			"deny_commands": []string{"git push --force"},
+			"deny_classes":  []string{"git_hooks"},
+			"why":           "keep secrets and force-push out",
+		},
+		"tools":   []string{},
+		"paths":   []string{},
+		"prompts": []map[string]any{},
+		"cmd":     "",
+		"cwd":     "",
+		"env":     map[string]string{},
+	}
+	wantBytes, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("cannot encode the expected document: %v", err)
+	}
+	gotBytes, err := json.Marshal(cap.Doc)
+	if err != nil {
+		t.Fatalf("cannot encode the resolved document: %v", err)
+	}
+	if string(gotBytes) != string(wantBytes) {
+		t.Fatalf("agents/reviewer canonical document drifted from the derived scheme:\n got: %s\nwant: %s", gotBytes, wantBytes)
+	}
+	wantFP := Fingerprint(want)
+	if cap.Fingerprint != wantFP {
+		t.Fatalf("agents/reviewer fingerprint = %s, want %s (derived from the canonical document)", cap.Fingerprint, wantFP)
+	}
+}
+
+func TestV5AgentDocumentNormalizesAgentSpecMembers(t *testing.T) {
+	// An agent declaring none of the agent-spec members gets the stable
+	// normalized shape: id "", empty capabilities/references lists and an
+	// empty normalized constraints map — never absent keys, never null.
+	m := parseV5Manifest(t, `version: 1
+name: bare
+short: bare
+purpose: Agent with no agent-spec members.
+path: "."
+tooling:
+  agents:
+    - name: solo
+`)
+	cap := v5FindCap(Resolve(m, "/scratch/v5-repo"), "agents/solo")
+	if cap == nil {
+		t.Fatal("agents/solo capability missing")
+	}
+	if cap.Doc["id"] != "" {
+		t.Fatalf("doc.id = %v, want an empty string when the agent declares none", cap.Doc["id"])
+	}
+	caps, ok := cap.Doc["capabilities"].([]string)
+	if !ok || len(caps) != 0 {
+		t.Fatalf("doc.capabilities = %#v, want an empty list", cap.Doc["capabilities"])
+	}
+	refs, ok := cap.Doc["references"].([]string)
+	if !ok || len(refs) != 0 {
+		t.Fatalf("doc.references = %#v, want an empty list", cap.Doc["references"])
+	}
+	constraints, ok := cap.Doc["constraints"].(map[string]any)
+	if !ok {
+		t.Fatalf("doc.constraints = %#v, want a map", cap.Doc["constraints"])
+	}
+	// The constraints member normalizes uniformly: the four deny-model keys
+	// are always present, each empty when the agent declares no constraints.
+	for _, key := range []string{"deny_paths", "deny_commands", "deny_classes"} {
+		list, ok := constraints[key].([]string)
+		if !ok || len(list) != 0 {
+			t.Fatalf("constraints.%s = %#v, want an empty list", key, constraints[key])
+		}
+	}
+	if constraints["why"] != "" {
+		t.Fatalf("constraints.why = %v, want an empty string", constraints["why"])
+	}
+}
+
+// v5AgentInheritManifest declares a parent with the spawn declaration and a
+// child that inherits it, overriding only why.
+const v5AgentInheritManifest = `version: 1
+name: v5inherit
+short: v5inherit
+purpose: Agent inheritance test manifest.
+path: "."
+tooling:
+  agents:
+    - name: base
+      why: base declaration
+      cmd: make build
+      cwd: backend
+      env:
+        MODE: release
+    - name: child
+      inherits: base
+      why: child override
+`
+
+func TestV5AgentDocumentCarriesEffectiveInheritedDeclaration(t *testing.T) {
+	// The agents/<name> document carries the EFFECTIVE declaration: the
+	// child's document carries the parent's cmd/cwd/env (inherited) and the
+	// child's own why (override). The fingerprint therefore keys on the
+	// effective declaration, not the raw one.
+	m := parseV5Manifest(t, v5AgentInheritManifest)
+	cap := v5FindCap(Resolve(m, "/scratch/v5-repo"), "agents/child")
+	if cap == nil {
+		t.Fatal("agents/child capability missing")
+	}
+	if cap.Doc["why"] != "child override" {
+		t.Fatalf("doc.why = %v, want the child's override", cap.Doc["why"])
+	}
+	if cap.Doc["cmd"] != "make build" {
+		t.Fatalf("doc.cmd = %v, want the inherited 'make build'", cap.Doc["cmd"])
+	}
+	if cap.Doc["cwd"] != "backend" {
+		t.Fatalf("doc.cwd = %v, want the inherited 'backend'", cap.Doc["cwd"])
+	}
+	env, ok := cap.Doc["env"].(map[string]string)
+	if !ok || env["MODE"] != "release" {
+		t.Fatalf("doc.env = %#v, want the inherited {MODE: release}", cap.Doc["env"])
+	}
+	// A parent-side edit stales the child's grant too: the child's document
+	// carries the parent's effective cmd.
+	drifted := strings.Replace(v5AgentInheritManifest, "cmd: make build", "cmd: make build-all", 1)
+	got := v5FindCap(Resolve(parseV5Manifest(t, drifted), "/scratch/v5-repo"), "agents/child")
+	if got == nil {
+		t.Fatal("agents/child missing after drift")
+	}
+	if got.Fingerprint == cap.Fingerprint {
+		t.Fatalf("a parent cmd edit left the child fingerprint unchanged: %s", cap.Fingerprint)
+	}
+}
+
 // ---- C1: jobs/<id> ---------------------------------------------------------
 
 const v5JobManifest = `version: 1

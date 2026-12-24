@@ -5,12 +5,15 @@ package runtime
 // spawn of one declared agent. It is the runtime that turns the declarative
 // tooling.agents[] entries into a provisioned process:
 //
-//   - resolve tooling.agents[].name == <name>; an agent that declares no cmd, or
-//     a name the manifest does not declare, is exit 2 (invalid configuration),
-//     never a silent no-op (SPEC §4.3).
+//   - resolve the EFFECTIVE agent declaration (tooling.agents[].name ==
+//     <name>, inheritance applied via manifest.ResolveAgentSpecs — OQ4);
+//     an agent that declares no cmd after resolution, or a name the manifest
+//     does not declare, is exit 2 (invalid configuration), never a silent
+//     no-op (SPEC §4.3).
 //   - assemble the provisioning document from the declared forms — the sorted
 //     tools.allowed names, the declared context.docs paths, the prompts selected
-//     at launch time, and the agent's own declaration plus its spawn declaration
+//     at launch time, and the agent's EFFECTIVE declaration (OQ4: inheritance
+//     applied) plus its spawn declaration
 //     — and spawn the declared cmd via sh -c (invariant 11) in the declared cwd
 //     with the whitelisted env.
 //   - gate on the agents/<name> capability grant BEFORE any side effect: an
@@ -62,10 +65,10 @@ type launchPromptDoc struct {
 // launchDocument is the provisioning document jai_faust assembles for the agent it
 // launches (L2): the declared forms only — the sorted tools allowlist, the
 // declared context.docs paths, the launch-time prompt selection, and the
-// agent's own declaration plus its spawn declaration (cmd verbatim, cwd and env
-// as declared). It is written into the machine state dir only and handed to the
-// child via FAUST_PROVISIONING; jai_faust never writes another harness's
-// configuration file.
+// agent's EFFECTIVE declaration (OQ4: inheritance applied) plus its spawn
+// declaration (cmd verbatim, cwd and env as resolved). It is written into the
+// machine state dir only and handed to the child via FAUST_PROVISIONING;
+// jai_faust never writes another harness's configuration file.
 type launchDocument struct {
 	Agent   string            `json:"agent"`
 	Why     string            `json:"why"`
@@ -114,8 +117,10 @@ func Launch(h Host, positional []string) int {
 	}
 	m := ld.Manifest
 
-	// Resolve the declared agent (L1). An unknown name or a missing cmd is an
-	// invalid configuration (exit 2), never a silent no-op.
+	// Resolve the declared agent (L1, OQ4): the EFFECTIVE declaration —
+	// inheritance applied via manifest.ResolveAgentSpecs. An unknown name or a
+	// missing cmd AFTER resolution is an invalid configuration (exit 2), never
+	// a silent no-op.
 	ag, ok := findAgent(m, name)
 	if !ok {
 		return launchConfigInvalid(h, fmt.Sprintf("agent %q is not declared in tooling.agents of %s", name, ld.ManifestPath))
@@ -272,13 +277,27 @@ func Launch(h Host, positional []string) int {
 	return 0
 }
 
-// findAgent resolves tooling.agents[].name == name.
+// findAgent resolves the EFFECTIVE declaration of tooling.agents[].name ==
+// name (OQ4: launch is the activation surface — inheritance is applied here,
+// via manifest.ResolveAgentSpecs, before anything else reads the declaration).
+// A name the manifest does not declare is not found; the caller turns that —
+// and a missing cmd AFTER resolution — into exit 2 (invalid configuration),
+// never a silent no-op.
 func findAgent(m *manifest.Manifest, name string) (manifest.AgentDecl, bool) {
-	if m.Tooling != nil {
-		for _, ag := range m.Tooling.Agents {
-			if ag.Name == name {
-				return ag, true
-			}
+	if m.Tooling == nil {
+		return manifest.AgentDecl{}, false
+	}
+	resolved, issues := manifest.ResolveAgentSpecs(m.Tooling.Agents)
+	if len(issues) > 0 {
+		// Unreachable for a validated manifest: decode-time validation already
+		// refuses unknown parents, cycles, over-deep chains and duplicate names
+		// (agent_inherit_* / agent_name_dup, exit 2). Fail closed as not-found
+		// rather than launch on a partially resolved declaration.
+		return manifest.AgentDecl{}, false
+	}
+	for _, ag := range resolved {
+		if ag.Name == name {
+			return ag, true
 		}
 	}
 	return manifest.AgentDecl{}, false
@@ -387,7 +406,8 @@ func launchConfigInvalid(h Host, msg string) int {
 
 // assembleProvisioningDocument builds the provisioning document from the
 // declared forms (L1) and the launch-time prompt selection (parent decision D,
-// W4a):
+// W4a). The agent declaration members are the EFFECTIVE declaration (OQ4:
+// inheritance already applied by findAgent):
 //
 //   - tools: the sorted names of the declared tools.allowed;
 //   - paths: the declared context.docs in declaration order;
@@ -399,8 +419,8 @@ func launchConfigInvalid(h Host, msg string) int {
 //     when --task is supplied; the when==check_failed prompts are excluded
 //     — that is the check-failure remediation surface, not a launch input.
 //     Triggers, match and when ride as declared metadata;
-//   - the agent's own declaration (name/why/when) and its spawn declaration
-//     (cmd verbatim, cwd and env as declared).
+//   - the agent's effective declaration (name/why/when) and its spawn
+//     declaration (cmd verbatim, cwd and env as resolved).
 //
 // Without --task only the always prompts are selected.
 func assembleProvisioningDocument(m *manifest.Manifest, ag manifest.AgentDecl, task string, hasTask bool) launchDocument {

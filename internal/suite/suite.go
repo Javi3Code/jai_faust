@@ -128,15 +128,20 @@ func Resolve(m *manifest.Manifest, repoRoot string) []Capability {
 			})
 		}
 
-		// agents/<name> (v5 provisioning, D4): every declared agent is a
-		// capability. The canonical document carries only declared forms — the
-		// agent's name/why/when, the sorted tools.allowed names, the
-		// context.docs repo-relative paths in declaration order and every
-		// declared prompt's {id, text} in declaration order — so a
-		// provisioning-input edit stales the grant (fail-closed drift) and the
-		// fingerprint stays clone-invariant. Launch and prompt resolution are
-		// W3/W4; this only resolves the identity.
-		for _, ag := range t.Agents {
+		// agents/<name> (v5 provisioning, D4; OQ4 activation): every declared
+		// agent is a capability. The canonical document carries the EFFECTIVE
+		// declaration — manifest.ResolveAgentSpecs applies inheritance first —
+		// plus the agent-spec members (id, capabilities, references,
+		// constraints) alongside the name/why/when, the sorted tools.allowed
+		// names, the context.docs repo-relative paths in declaration order and
+		// every declared prompt's {id, text} in declaration order — so a
+		// provisioning-input OR agent-spec edit stales the grant (fail-closed
+		// drift) and the fingerprint stays clone-invariant. The agent
+		// fingerprint rides this capability fingerprint: there is no fifth
+		// identity (OQ5). Launch and prompt resolution are W3/W4; this only
+		// resolves the identity.
+		resolvedAgents, _ := manifest.ResolveAgentSpecs(t.Agents)
+		for _, ag := range resolvedAgents {
 			add("agents/"+ag.Name, "agents", ag.Name, agentDoc(m, ag))
 		}
 
@@ -558,29 +563,50 @@ func sortedCopy(s []string) []string {
 
 // agentDoc builds the canonical capability document for an agents/<name>
 // capability (v5 provisioning, decision D4; spawn declaration extended by
-// W1b). It carries only declared forms — never resolved values — so the
-// fingerprint is clone-invariant and ${VAR} strings stay verbatim:
+// W1b; agent-spec members and effective resolution by OQ4). It carries only
+// declared forms — never resolved values — so the fingerprint is
+// clone-invariant and ${VAR} strings stay verbatim:
 //
-//   - type/name/why/when: the agent's own declaration (why/when empty when the
+//   - type/name: the capability identity; name is the agent's section-unique
+//     name (the effective declaration keeps the child's identity);
+//   - id: the agent's effective identity id (Faust Agent Spec), "" when none
+//     is declared;
+//   - why/when: the agent's effective declaration (why/when empty when the
 //     agent declares none);
+//   - capabilities/references: the agent's effective declared lists in
+//     declaration order (empty lists when none are declared). They are
+//     declared knowledge — they ride the document, they are never
+//     individually gated and never grants (invariants 6-7);
+//   - constraints: the agent's effective restrict-only constraint profile, a
+//     map with the four deny-model keys (deny_paths, deny_commands,
+//     deny_classes, why), each normalized deterministically (empty list /
+//     empty string) — data in the provisioning document, never runtime
+//     enforcement (invariant 9);
 //   - tools: the sorted names of the declared tools.allowed (empty list when
 //     the repo sanctions no tool);
-//   - paths: the declared context.docs repo-relative paths in declaration order
-//     (empty list when none are declared). context.docs is the only agent-facing
-//     declared path list, so tooling.skills/subagents paths — each already a
-//     capability of its own — are not double-fingerprinted here;
+//   - paths: the declared context.docs repo-relative paths in declaration
+//     order (empty list when none are declared). context.docs is the only
+//     agent-facing declared path list, so tooling.skills/subagents paths —
+//     each already a capability of its own — are not double-fingerprinted
+//     here;
 //   - prompts: the {id, text} of every declared prompt in declaration order
 //     (empty list when none are declared). At W2 prompt matching is "all
 //     declared prompts"; trigger/when resolution belongs to W4 launch.
-//   - cmd/cwd/env (v5 W1b): the spawn declaration — the command jai_faust spawns
-//     via sh -c, the repo-relative working directory and the environment. The
-//     optional fields normalize deterministically (cmd/cwd "", env {}), and the
-//     env map keys sort through the JSON encoding, so the document shape is
-//     stable and the fingerprint deterministic.
+//   - cmd/cwd/env (v5 W1b): the spawn declaration — the command jai_faust
+//     spawns via sh -c, the repo-relative working directory and the
+//     environment. The optional fields normalize deterministically (cmd/cwd
+//     "", env {}), and the env map keys sort through the JSON encoding, so
+//     the document shape is stable and the fingerprint deterministic.
 //
-// A provisioning-input edit (tools, paths, prompts, cmd, cwd or env) changes
-// the document and therefore the fingerprint, staling the grant — fail-closed
-// drift (D4). A command or working-directory edit is a provisioning-input
+// The agent declaration members are the EFFECTIVE declaration: the caller
+// resolves inheritance first (manifest.ResolveAgentSpecs), so a child's
+// document carries the fields it inherits from its parent and a parent-side
+// edit stales the child's grant too.
+//
+// A provisioning-input edit (tools, paths, prompts, cmd, cwd or env) OR an
+// agent-spec edit (id, capabilities, references, constraints) changes the
+// document and therefore the fingerprint, staling the grant — fail-closed
+// drift (D4, OQ4). A command or working-directory edit is a provisioning-input
 // change by the parent's W1b decision: it must stale the grant.
 func agentDoc(m *manifest.Manifest, ag manifest.AgentDecl) map[string]any {
 	tools := []string{}
@@ -607,17 +633,54 @@ func agentDoc(m *manifest.Manifest, ag manifest.AgentDecl) map[string]any {
 	if env == nil {
 		env = map[string]string{}
 	}
+	// OQ4: the agent-spec members ride the canonical document. The lists
+	// normalize to empty (never null) and the constraints member to the
+	// uniform four-key map, so the shape is stable and the fingerprint
+	// deterministic.
+	capabilities := make([]string, len(ag.Capabilities))
+	copy(capabilities, ag.Capabilities)
+	references := make([]string, len(ag.References))
+	copy(references, ag.References)
 	return map[string]any{
-		"type":    "agents",
-		"name":    ag.Name,
-		"why":     ag.Why,
-		"when":    ag.When,
-		"tools":   tools,
-		"paths":   paths,
-		"prompts": prompts,
-		"cmd":     ag.Cmd,
-		"cwd":     ag.Cwd,
-		"env":     env,
+		"type":         "agents",
+		"name":         ag.Name,
+		"id":           ag.ID,
+		"why":          ag.Why,
+		"when":         ag.When,
+		"capabilities": capabilities,
+		"references":   references,
+		"constraints":  constraintsDoc(ag.Constraints),
+		"tools":        tools,
+		"paths":        paths,
+		"prompts":      prompts,
+		"cmd":          ag.Cmd,
+		"cwd":          ag.Cwd,
+		"env":          env,
+	}
+}
+
+// constraintsDoc renders one effective restrict-only constraint profile as
+// the canonical document member: the four deny-model keys are always present,
+// each normalized deterministically (empty list / empty string) when the
+// agent declares no constraints. Declaration order is kept for the lists
+// (the same rule paths follow); the JSON encoding sorts the keys, so the
+// fingerprint stays deterministic.
+func constraintsDoc(c *manifest.AgentProfile) map[string]any {
+	denyPaths := []string{}
+	denyCommands := []string{}
+	denyClasses := []string{}
+	why := ""
+	if c != nil {
+		denyPaths = append(denyPaths, c.DenyPaths...)
+		denyCommands = append(denyCommands, c.DenyCommands...)
+		denyClasses = append(denyClasses, c.DenyClasses...)
+		why = c.Why
+	}
+	return map[string]any{
+		"deny_paths":    denyPaths,
+		"deny_commands": denyCommands,
+		"deny_classes":  denyClasses,
+		"why":           why,
 	}
 }
 
