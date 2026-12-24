@@ -112,8 +112,10 @@ func judgeGuardVerdict(manifestPath string, params GuardVerdictParams) (*mcp.Cal
 	res := validate.Run(validate.Options{ManifestPath: manifestPath})
 	if res.NotFound {
 		// validate.Run does not expose the read cause, so classify the
-		// refusal here: the error result names the concrete cause (missing,
-		// unreadable, or a directory) instead of dropping it (R1-001).
+		// refusal here from the stat result alone: the error result names
+		// the concrete cause (missing, unreadable, or a directory) instead
+		// of dropping it (R1-001), without re-reading the manifest
+		// (R3-missing-manifest-cause-extra-read).
 		return nil, GuardVerdictOutput{}, fmt.Errorf("guard_verdict: manifest %s: %v", manifestPath, manifestReadCause(manifestPath))
 	}
 	if res.Manifest == nil || len(res.Violations) > 0 {
@@ -153,11 +155,16 @@ func judgeGuardVerdict(manifestPath string, params GuardVerdictParams) (*mcp.Cal
 }
 
 // manifestReadCause classifies why validate.Run reported the manifest as
-// NotFound, so the refusal can name the concrete cause: a stat failure
-// means the manifest is missing (or its parent is unreadable) and the stat
-// error is the cause; a directory is named as such; a stat that succeeds
-// but a read that fails (validate.Run saw the file disappear or become
-// unreadable between the two calls) carries the read error.
+// NotFound, so the refusal can name the concrete cause from the stat result
+// alone — no second read of the manifest (R3-missing-manifest-cause-extra-read):
+// a stat failure means the manifest is missing (or its parent is unreadable)
+// and the stat error is the cause; a directory is named as such. A stat that
+// succeeds on a regular file while validate.Run reported NotFound means the
+// manifest changed between the two observations (it was missing or a
+// directory when validate.Run ran); that race is named without re-reading.
+// A stat-ok-but-read-fails case never reaches here: validate.Run reports a
+// read failure as a decode_error violation (which already carries the read
+// error, e.g. "permission denied"), not as NotFound.
 func manifestReadCause(path string) error {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -166,10 +173,10 @@ func manifestReadCause(path string) error {
 	if fi.IsDir() {
 		return fmt.Errorf("is a directory")
 	}
-	if _, rerr := os.ReadFile(path); rerr != nil {
-		return rerr
-	}
-	return fmt.Errorf("cannot read manifest")
+	// validate.Run saw NotFound for a path that now stats as a regular
+	// file: the manifest changed between the two observations. Do not
+	// re-read; name the refusal without a second observation.
+	return fmt.Errorf("unreadable")
 }
 
 // verdictOf renders violations as the verdict: deny when any violation

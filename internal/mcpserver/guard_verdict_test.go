@@ -156,6 +156,41 @@ func TestGuardVerdictRefusalNamesManifestReadCause(t *testing.T) {
 	}
 }
 
+// TestGuardVerdictRefusalNamesDirectoryCause pins the is-a-directory
+// classification of the NotFound refusal (PRESERVE for
+// R3-missing-manifest-cause-extra-read: the directory branch of
+// manifestReadCause is unchanged by the stat-only classification). A
+// manifest path that is a directory yields an error result naming the
+// directory cause and the path, never a verdict.
+func TestGuardVerdictRefusalNamesDirectoryCause(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	repo := t.TempDir()
+	dirManifest := filepath.Join(repo, "dir.yml")
+	if err := os.Mkdir(dirManifest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewMCPServer("test", grant.NewStore("grants.yml"), repo, nil, dirManifest)
+	if err != nil {
+		t.Fatalf("NewMCPServer: %v", err)
+	}
+	cs := connectMCPServer(t, srv)
+	_, res := callGuardVerdict(t, cs, map[string]any{"command": "git status"})
+	if !res.IsError {
+		t.Fatalf("a directory manifest was served a verdict: %+v", res)
+	}
+	text := toolResultText(t, res)
+	if strings.Contains(text, `"decision"`) {
+		t.Fatalf("the error result carries a verdict: %s", text)
+	}
+	if !strings.Contains(text, dirManifest) {
+		t.Fatalf("the error result does not name the manifest: %s", text)
+	}
+	if !strings.Contains(text, "is a directory") {
+		t.Fatalf("the error result drops the directory cause: %s", text)
+	}
+}
+
 // Golden verdict bytes for a VALID manifest on the existing guard fixture
 // (guardManifest in mcpserver_guard_test.go). Q5 changes the manifest gate,
 // never the verdict computation: these bytes are the pre-alignment verdict

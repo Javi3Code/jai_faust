@@ -19,8 +19,12 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Check gofmt
+        # Scoped to the package list the build/test steps cover (go list
+        # ./...), so the gate's pass/fail matches the code that is built and
+        # tested (R3-gofmt-step-unscoped). Still a hard gate: any listed
+        # file fails the step.
         run: |
-          out=$(gofmt -l .)
+          out=$(gofmt -l $(go list -f '{{.Dir}}' ./...))
           if [ -n "$out" ]; then
             echo "$out"
             exit 1
