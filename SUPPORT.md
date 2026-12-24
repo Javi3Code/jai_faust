@@ -31,5 +31,7 @@ Open a GitHub issue with:
 
 ## LTS
 
-A 24-month LTS commitment is planned for v2.0.0. It is **not** in force for
-1.x: no long-term support window applies to any 1.x release.
+v2.0.0 is the LTS line: a 24-month support commitment runs from its release
+date (2026-12-24) to 2028-12-24 — patches and security fixes for the 2.x line
+through that window. The commitment is **not** in force for 1.x: no
+long-term support window applies to any 1.x release.

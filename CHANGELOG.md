@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [2.0.0](#200---2026-12-24) | 2026-12-24 | LTS release: SPEC.md frozen (§8 compatibility matrix + per-surface validation depth, §9 Agent Spec), `pkg/faust` declared stable public API, CLI↔API parity, MCP `guard_verdict` aligned to CLI validation depth, single-encode composition, and the 24-month LTS commitment in force. |
 | [1.9.0](#190---2026-12-24) | 2026-12-24 | Add the root SPEC.md normative contract, historical v1.0–v1.8 compatibility fixtures, composition and agent-spec defensive-copy fixes, and the composition property / non-aliasing tests. |
 | [1.8.0](#180---2026-12-23) | 2026-12-23 | Add inline profiles — named faust-yaml fragments in the manifest, `--profile` selection with combinatoria (last wins) and `show` discovery. |
 | [1.7.1](#171---2026-12-23) | 2026-12-23 | Correct grant-gate load-error routing, drain both log streams, group-kill readiness failures, harden Agent Spec list decoding and session task copies, and pin the §14 lifecycle vocabulary. |
@@ -35,6 +36,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 No unreleased changes yet.
+
+## [2.0.0] - 2026-12-24
+
+### Added
+
+- **spec:** freeze the normative contract — §8 compatibility matrix (additive-only JSON within a major, stable exit codes 0–5, additive-only manifest schema) plus the per-surface validation-depth contract, and §9 Agent Spec (b6404de).
+- **faust:** declare `pkg/faust` the STABLE public Go API; 22 symbols pinned by `api_contract_test.go` (b877c2b).
+- **cli:** CLI↔`pkg/faust` parity test over the served faces (ca76671); `guard.RulesFromBoundaries` as the single source of boundary rules (075871e); core benchmarks for parse/validate/compose (190f848); CI gofmt gate (82dd36f).
+- **mcp:** align `guard_verdict` validation depth with the CLI guard — `validate.Run` gate, fail-closed on a manifest that decodes but does not validate, verdicts for valid manifests byte-identical; `session/` stays decode-only by contract; differential test pins CLI/MCP/session agreement (19b14f3, adea48e).
+- **cli:** `show --composed-yaml` composes once — the resolvers carry the canonical encoding on both composition and profile axes, fingerprint derived as sha256 of those bytes and cross-checked against the public `faust.ComposedFingerprint` (029ff7a, fd78c96).
+
+### Changed
+
+- **support:** the 24-month LTS commitment is in force from v2.0.0 (SUPPORT.md).
 
 ## [1.9.0] - 2026-12-24
 
