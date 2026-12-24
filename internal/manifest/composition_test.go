@@ -977,6 +977,122 @@ func TestComposedFingerprintMatchesCanonicalEncoding(t *testing.T) {
 	}
 }
 
+// ---- T2/S4: the composed result never aliases the input manifests --------
+//
+// The composed effective manifest is a defensive deep copy (S4 of
+// odd/tasks/faust-lts-consolidation.md): mutating it in every shape the merge
+// can share — a slice element, an appended element, a map entry's pointer, a
+// nested section — never changes any input manifest, and a fresh resolution
+// is unaffected by a mutated result. The aliasing rule is a guarantee of the
+// API, not a rule the caller has to remember.
+
+// aliasOwnManifest declares boundaries, commands and services of its own and
+// composes with compRefManifest (which declares boundaries, tools and
+// prompts), so the merge shares every section shape across both entry points.
+const aliasOwnManifest = `version: 1
+name: own-repo
+short: own
+purpose: The referring contract.
+path: "."
+composition:
+  refs:
+    - ../base.yml
+boundaries:
+  deny_paths:
+    - "own-secret/**"
+commands:
+  build: go build ./...
+services:
+  - name: api
+    cmd: serve
+`
+
+func TestResolveCompositionResultDoesNotAliasInputs(t *testing.T) {
+	root := t.TempDir()
+	writeCompManifest(t, root, "base.yml", compRefManifest)
+	ownPath := writeCompManifest(t, root, "own/jai_faust.yml", aliasOwnManifest)
+
+	m, issues := Parse([]byte(aliasOwnManifest))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	inputBefore, err := Encode(m)
+	if err != nil {
+		t.Fatalf("Encode(m): %v", err)
+	}
+
+	effective, issues := ResolveComposition(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveComposition issues = %v, want none", issues)
+	}
+	effectiveBefore, err := Encode(effective)
+	if err != nil {
+		t.Fatalf("Encode(effective): %v", err)
+	}
+
+	// Mutate the composed result in every shape the merge can share: a slice
+	// element, an appended element, a map entry's pointer, a nested section
+	// element (both the referring manifest's and the ref's declarations).
+	effective.Boundaries.DenyPaths[0] = "mutated"
+	effective.Boundaries.DenyPaths = append(effective.Boundaries.DenyPaths, "extra")
+	effective.Commands["build"].Cmd = "mutated"
+	effective.Services[0].Name = "mutated"
+	effective.Prompts[0].Text = "mutated"
+	effective.Tools.Allowed[0].Why = "mutated"
+
+	// The input manifest is untouched, byte for byte.
+	inputAfter, err := Encode(m)
+	if err != nil {
+		t.Fatalf("Encode(m) after mutation: %v", err)
+	}
+	if string(inputAfter) != string(inputBefore) {
+		t.Fatalf("mutating the composed result changed the input manifest:\nbefore: %q\nafter:  %q", inputBefore, inputAfter)
+	}
+	if m.Boundaries == nil || len(m.Boundaries.DenyPaths) != 1 || m.Boundaries.DenyPaths[0] != "own-secret/**" {
+		t.Fatalf("input boundaries mutated: %+v", m.Boundaries)
+	}
+	// commands.build is the shorthand form: Shorthand carries the value, Cmd
+	// stays empty — the mutation must not have touched either.
+	if m.Commands["build"] == nil || m.Commands["build"].Shorthand != "go build ./..." || m.Commands["build"].Cmd != "" {
+		t.Fatalf("input commands mutated: %+v", m.Commands["build"])
+	}
+	if len(m.Services) == 0 || m.Services[0].Name != "api" {
+		t.Fatalf("input services mutated: %+v", m.Services)
+	}
+
+	// A fresh resolution of the same input is unaffected by the mutated result.
+	fresh, issues := ResolveComposition(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("fresh ResolveComposition issues = %v, want none", issues)
+	}
+	freshEnc, err := Encode(fresh)
+	if err != nil {
+		t.Fatalf("Encode(fresh): %v", err)
+	}
+	if string(freshEnc) != string(effectiveBefore) {
+		t.Fatalf("a mutated composed result polluted the resolver:\nfirst: %q\nfresh: %q", effectiveBefore, freshEnc)
+	}
+
+	// The provenance entry point carries the same guarantee.
+	m2, issues := Parse([]byte(aliasOwnManifest))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	eff2, _, issues := ResolveCompositionWithProvenance(m2, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveCompositionWithProvenance issues = %v, want none", issues)
+	}
+	eff2.Boundaries.DenyPaths[0] = "mutated"
+	eff2.Prompts[0].Text = "mutated"
+	inputAfter2, err := Encode(m2)
+	if err != nil {
+		t.Fatalf("Encode(m2): %v", err)
+	}
+	if string(inputAfter2) != string(inputBefore) {
+		t.Fatalf("mutating the provenance-resolved result changed the input manifest:\nbefore: %q\nafter:  %q", inputBefore, inputAfter2)
+	}
+}
+
 // equalStrings reports whether two string slices are equal element-wise.
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
@@ -988,4 +1104,290 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// ---- T2/S3: composition property tests ------------------------------------
+//
+// The composition semantics are pinned by tests, not only described in the
+// documentation (S3 of odd/tasks/faust-lts-consolidation.md): the same
+// composition always produces exactly the same effective document
+// (determinism), the nearest layer wins, lists are replaced wholesale, cycles
+// and over-deep chains fail closed.
+
+// TestResolveCompositionDeterministicEffectiveDocument: resolving the same
+// composition twice yields byte-identical effective documents — the canonical
+// encoding and the composed fingerprint are stable across resolutions of the
+// same inputs.
+func TestResolveCompositionDeterministicEffectiveDocument(t *testing.T) {
+	root := t.TempDir()
+	writeCompManifest(t, root, "base.yml", provBaseRef)
+	writeCompManifest(t, root, "later.yml", provLaterRef)
+	ownPath := writeCompManifest(t, root, "own/jai_faust.yml", provOwnManifest)
+	m, issues := Parse([]byte(provOwnManifest))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+
+	eff1, prov1, issues := ResolveCompositionWithProvenance(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("first resolution issues = %v, want none", issues)
+	}
+	eff2, prov2, issues := ResolveCompositionWithProvenance(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("second resolution issues = %v, want none", issues)
+	}
+	enc1, err := Encode(eff1)
+	if err != nil {
+		t.Fatalf("Encode(eff1): %v", err)
+	}
+	enc2, err := Encode(eff2)
+	if err != nil {
+		t.Fatalf("Encode(eff2): %v", err)
+	}
+	if string(enc1) != string(enc2) {
+		t.Fatalf("the same composition produced different effective documents:\nfirst:  %q\nsecond: %q", enc1, enc2)
+	}
+	if prov1.Fingerprint != prov2.Fingerprint {
+		t.Fatalf("fingerprint not deterministic: %q vs %q", prov1.Fingerprint, prov2.Fingerprint)
+	}
+	// The plain resolver agrees with the provenance resolver on the document.
+	eff3, issues := ResolveComposition(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveComposition issues = %v, want none", issues)
+	}
+	enc3, err := Encode(eff3)
+	if err != nil {
+		t.Fatalf("Encode(eff3): %v", err)
+	}
+	if string(enc3) != string(enc1) {
+		t.Fatalf("ResolveComposition and ResolveCompositionWithProvenance disagree:\nprovenance: %q\nplain:      %q", enc1, enc3)
+	}
+}
+
+// TestResolveCompositionNearestWinsPrecedence: across three layers (ref1 <
+// ref2 < self), every member the nearest layer declares wins; members only
+// farther layers declare ride from the nearest layer that declares them.
+func TestResolveCompositionNearestWinsPrecedence(t *testing.T) {
+	root := t.TempDir()
+	writeCompManifest(t, root, "r1.yml", `version: 1
+name: first
+short: first
+purpose: First ref.
+path: "."
+stack:
+  - go
+prompts:
+  - id: p-first
+    triggers: ["a"]
+    when: always
+    text: "first"
+`)
+	writeCompManifest(t, root, "r2.yml", `version: 1
+name: second
+short: second
+purpose: Second ref.
+path: "."
+prompts:
+  - id: p-second
+    triggers: ["b"]
+    when: always
+    text: "second"
+`)
+	ownSrc := `version: 1
+name: own
+short: own
+purpose: Own.
+path: "."
+composition:
+  refs:
+    - ../r1.yml
+    - ../r2.yml
+stack:
+  - rust
+`
+	ownPath := writeCompManifest(t, root, "own/jai_faust.yml", ownSrc)
+	m, issues := Parse([]byte(ownSrc))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	effective, issues := ResolveComposition(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveComposition issues = %v, want none", issues)
+	}
+	// The referring manifest (nearest) wins every member it declares.
+	if effective.Name != "own" || effective.Short != "own" || effective.Purpose != "Own." {
+		t.Fatalf("self must win the scalars it declares: name=%q short=%q purpose=%q", effective.Name, effective.Short, effective.Purpose)
+	}
+	if len(effective.Stack) != 1 || effective.Stack[0] != "rust" {
+		t.Fatalf("stack = %v, want [rust] (self replaces r1's [go])", effective.Stack)
+	}
+	// r2 (nearer than r1) wins the member both refs declare; r1's value is gone.
+	if len(effective.Prompts) != 1 || effective.Prompts[0].ID != "p-second" {
+		t.Fatalf("prompts = %+v, want only p-second (r2 overrides r1)", effective.Prompts)
+	}
+}
+
+// TestResolveCompositionListReplacementIsWholesale: LIST members are replaced
+// by the nearest layer that declares them, never concatenated — and an
+// explicitly empty list is declared and wins with an empty result.
+func TestResolveCompositionListReplacementIsWholesale(t *testing.T) {
+	root := t.TempDir()
+	writeCompManifest(t, root, "r1.yml", `version: 1
+name: first
+short: first
+purpose: First ref.
+path: "."
+boundaries:
+  deny_paths:
+    - "a/**"
+    - "b/**"
+`)
+	writeCompManifest(t, root, "r2.yml", `version: 1
+name: second
+short: second
+purpose: Second ref.
+path: "."
+boundaries:
+  deny_paths:
+    - "c/**"
+`)
+	ownSrc := `version: 1
+name: own
+short: own
+purpose: Own.
+path: "."
+composition:
+  refs:
+    - ../r1.yml
+    - ../r2.yml
+`
+	ownPath := writeCompManifest(t, root, "own/jai_faust.yml", ownSrc)
+	m, issues := Parse([]byte(ownSrc))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	effective, issues := ResolveComposition(m, ownPath)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveComposition issues = %v, want none", issues)
+	}
+	// r2's list REPLACES r1's: not [a, b, c] (concatenation), not [a, c]
+	// (element-wise merge) — exactly r2's list.
+	if effective.Boundaries == nil || len(effective.Boundaries.DenyPaths) != 1 || effective.Boundaries.DenyPaths[0] != "c/**" {
+		t.Fatalf("deny_paths = %+v, want exactly [c/**] (replaced wholesale, never concatenated)", effective.Boundaries)
+	}
+
+	// An explicitly empty list is declared and wins with an empty result.
+	writeCompManifest(t, root, "empty.yml", `version: 1
+name: empty
+short: empty
+purpose: Empty lists win.
+path: "."
+boundaries:
+  deny_paths: []
+`)
+	own2Src := `version: 1
+name: own
+short: own
+purpose: Own.
+path: "."
+composition:
+  refs:
+    - ../r1.yml
+    - ../empty.yml
+`
+	own2Path := writeCompManifest(t, root, "own2/jai_faust.yml", own2Src)
+	m2, issues := Parse([]byte(own2Src))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	effective2, issues := ResolveComposition(m2, own2Path)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveComposition issues = %v, want none", issues)
+	}
+	if effective2.Boundaries == nil {
+		t.Fatal("Boundaries = nil, want the empty-list layer's section (it is declared and wins)")
+	}
+	if len(effective2.Boundaries.DenyPaths) != 0 {
+		t.Fatalf("deny_paths = %v, want empty (the explicitly empty list wins with an empty result)", effective2.Boundaries.DenyPaths)
+	}
+}
+
+// TestResolveCompositionTransitiveCycleIsExit2: a cycle through a transitive
+// ref (own -> mid -> own) is composition_cycle, fail closed.
+func TestResolveCompositionTransitiveCycleIsExit2(t *testing.T) {
+	root := t.TempDir()
+	writeCompManifest(t, root, "mid.yml", `version: 1
+name: mid
+short: mid
+purpose: Mid.
+path: "."
+composition:
+  refs:
+    - own/jai_faust.yml
+`)
+	ownPath := writeCompManifest(t, root, "own/jai_faust.yml", `version: 1
+name: own
+short: own
+purpose: Own.
+path: "."
+composition:
+  refs:
+    - ../mid.yml
+`)
+	m, issues := Parse([]byte(`version: 1
+name: own
+short: own
+purpose: Own.
+path: "."
+composition:
+  refs:
+    - ../mid.yml
+`))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	_, issues = ResolveComposition(m, ownPath)
+	if !hasCode(issues, "composition_cycle") {
+		t.Fatalf("a transitive cycle must be composition_cycle: %v", issues)
+	}
+}
+
+// TestResolveCompositionMaxDepthBoundary: a chain of exactly
+// CompositionMaxDepth manifests composes clean; one link beyond the limit is
+// composition_depth, reported against the ref that would grow the chain.
+func TestResolveCompositionMaxDepthBoundary(t *testing.T) {
+	atLimitRoot := t.TempDir()
+	atLimitPath := chainManifests(t, atLimitRoot, CompositionMaxDepth)
+	m, issues := Parse([]byte(readFileString(t, atLimitPath)))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	effective, issues := ResolveComposition(m, atLimitPath)
+	if len(issues) != 0 {
+		t.Fatalf("a chain of exactly %d must compose clean: %v", CompositionMaxDepth, issues)
+	}
+	if effective.Name != "chain-a" {
+		t.Fatalf("name = %q, want chain-a (the nearest manifest wins)", effective.Name)
+	}
+
+	overRoot := t.TempDir()
+	overPath := chainManifests(t, overRoot, CompositionMaxDepth+1)
+	m2, issues := Parse([]byte(readFileString(t, overPath)))
+	if len(issues) != 0 {
+		t.Fatalf("issues = %v, want none", issues)
+	}
+	_, issues = ResolveComposition(m2, overPath)
+	var depthIssue *Issue
+	for i := range issues {
+		if issues[i].Code == "composition_depth" {
+			depthIssue = &issues[i]
+			break
+		}
+	}
+	if depthIssue == nil {
+		t.Fatalf("a chain beyond %d must be composition_depth: %v", CompositionMaxDepth, issues)
+	}
+	if !strings.HasPrefix(depthIssue.Field, "composition.refs[") {
+		t.Fatalf("depth issue field = %q, want a composition.refs[i] path", depthIssue.Field)
+	}
 }
