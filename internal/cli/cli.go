@@ -138,6 +138,10 @@ type flags struct {
 	GrantAll     bool     // --all (grant)
 	GrantList    bool     // --list (grant)
 
+	// migrate-only flag (rejected by every other command): --confirm on
+	// `migrate apply` is the explicit human authorization act (SPEC §5/§8).
+	MigrateConfirm bool
+
 	// grant T8/S7 flags (proposal -> disposition split, expiry, provenance)
 	GrantPropose      []string // --propose <cap> (repeatable): write a pending proposal (agent may write; grants nothing)
 	GrantPending      bool     // --pending: list pending proposals (read)
@@ -175,6 +179,7 @@ var contractCommands = map[string]bool{
 	"memory":  true,
 	"acp":     true,
 	"audit":   true,
+	"migrate": true,
 }
 
 const helpText = `jai_faust — the pact between a repo and your agent
@@ -214,6 +219,7 @@ Commands:
   delta                        attribute the current tree against the recorded baseline
                                (the recorded content identity where no commit resolves)
   suite plan|apply|check|lock  capability plan/apply/check/lock (v3 expander)
+  migrate check|plan|apply     capability-fingerprint migration across canonicalization changes (SPEC §8): check reports drift (exit 0 clean / 2 drift, additive grant_drift/lock_drift naming old→new fingerprints), plan prints the re-key mapping and the writes, apply --confirm re-keys grants preserving granted_at/expires_at/granted_by, regenerates faust.lock, atomic 0600 writes with a grants.yml.bak backup; key collisions fail closed (exit 2, never overwrite); --dry-run writes nothing (no backup either); apply never grants a new capability, so exit 5 is unreachable
   grant --list|--add|--allow|--revoke|--all  manage machine grants (v4 grant boundary)
   mcp --list|--serve                 list or serve capabilities over MCP (v4)
   audit show                         read the machine audit log and verify its hash chain (read-only: the events of the append-only JSONL log — pre-tool verdicts and execution events — plus the chain result: valid, verified count, broken_at; rotated generations included in chain order; --json; exit 0 log read — chain valid OR broken reported in the data, 1 usage, 4 read/IO failure)
@@ -635,6 +641,8 @@ func Main(args []string, prog string, stdout, stderr io.Writer, version string) 
 		return runReceipt(f, prog, stdout, stderr, positional)
 	case "suite":
 		return runSuite(f, prog, stdout, stderr, positional)
+	case "migrate":
+		return runMigrate(f, prog, stdout, stderr, positional)
 	case "grant":
 		return runGrant(f, prog, stdout, stderr, positional)
 	case "mcp":
@@ -739,7 +747,22 @@ func routesFlagPresent(args []string) bool {
 // apply) can be accepted only by the command that owns them. Returns "" when
 // there is no suite subcommand in argv.
 func suiteSubcommand(args []string) string {
-	seenSuite := false
+	return subcommandAfter(args, "suite")
+}
+
+// migrateSubcommand returns the positional token right after "migrate" (the
+// subcommand), so the subcommand-scoped --confirm (apply only) can be accepted
+// only by the command that owns it. Returns "" when there is no migrate
+// subcommand in argv.
+func migrateSubcommand(args []string) string {
+	return subcommandAfter(args, "migrate")
+}
+
+// subcommandAfter returns the first positional token following the named
+// command token, skipping flags and their values. Returns "" when the command
+// token or a following positional is absent.
+func subcommandAfter(args []string, cmd string) string {
+	seen := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -751,9 +774,9 @@ func suiteSubcommand(args []string) string {
 			}
 			continue
 		}
-		if !seenSuite {
-			if a == "suite" {
-				seenSuite = true
+		if !seen {
+			if a == cmd {
+				seen = true
 			}
 			continue
 		}
@@ -788,6 +811,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	guardCmd := cmdName == "guard"
 	suiteCmd := cmdName == "suite"
 	grantCmd := cmdName == "grant"
+	migrateCmd := cmdName == "migrate"
 	mcpCmd := cmdName == "mcp"
 	baselineCmd := cmdName == "baseline"
 	checkCmd := cmdName == "check"
@@ -799,6 +823,7 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 	sessionCmd := cmdName == "session"
 	acpCmd := cmdName == "acp"
 	suiteSub := suiteSubcommand(args)
+	migrateSub := migrateSubcommand(args)
 	valueFlags := map[string]*string{
 		"--manifest": &f.Manifest,
 		"--config":   &f.Config,
@@ -1181,10 +1206,16 @@ func parseFlags(cmdName string, args []string) (flags, []string, error) {
 				}
 				f.GrantAdd = true
 			case "--confirm":
-				if !grantCmd {
+				if grantCmd {
+					f.GrantConfirm = true
+				} else if migrateCmd && migrateSub == "apply" {
+					// SPEC §5/§8: --confirm on `migrate apply` is the explicit
+					// human authorization act — the sole exception to never
+					// writes grants implicitly.
+					f.MigrateConfirm = true
+				} else {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)
 				}
-				f.GrantConfirm = true
 			case "--require-grants":
 				if !(suiteCmd && suiteSub == "check") {
 					return f, positional, fmt.Errorf("unknown flag: %s", a)

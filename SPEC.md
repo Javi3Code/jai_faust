@@ -26,8 +26,8 @@ SPEC revision first.
 3. Atomic writes: temp file + `fsync` + re-read + validate + `rename`, serialized by a per-path advisory lock; the live file is never written in place.
 4. No `envsubst`: only `${NAME}` where `NAME` is in the machine whitelist or is `${REPO_ROOT}`; the manifest is data, not an expression.
 5. Idempotency: the same command twice against the same inputs leaves the observable state identical after the first run.
-6. Repo requests, machine grants: `jai_faust.yml` and `faust.lock` are committed requests; `grants.yml` is machine-owned, uncommitted, mode `0600`.
-7. Never auto-enable a capability from a cloned repo: no trust-on-first-use, no grant write triggered by reading a manifest; a mismatch means exit 5 and no spawn.
+6. Repo requests, machine grants: `jai_faust.yml` and `faust.lock` are committed requests; `grants.yml` is machine-owned, uncommitted, mode `0600`. The sole exception to machine-owned grants is `migrate apply --confirm` (§5, §8): an explicit human authorization act that re-keys existing grants across a canonicalization change; it never grants a new capability.
+7. Never auto-enable a capability from a cloned repo: no trust-on-first-use, no grant write triggered by reading a manifest; a mismatch means exit 5 and no spawn. The sole exception to the no-grant-write rule is `migrate apply --confirm` (§5, §8): an explicit human authorization act, never an automatic one; it never grants a new capability.
 8. Non-interactive core: no prompts, no TUI; flags in, JSON or text out.
 9. Reads never execute: `validate`, `ls`, `show`, `scan`, `plan`, `detect`, `suite plan`, `suite check` spawn nothing and make no network call from the manifest; `launch` and `job` spawn only under a matching machine grant.
 10. The index is a cache: `index.json` is rebuilt by `scan`, never committed, never the source of truth.
@@ -71,6 +71,9 @@ produce. The authoritative tree is `jai_faust schema --json`.
 | `suite apply` | write | yes | yes | 0, 1, 2 |
 | `suite check` | read | yes | no-op | 0, 2, 5 |
 | `suite lock` | write | yes | yes | 0, 2 |
+| `migrate check` | read | yes | no-op | 0, 2 |
+| `migrate plan` | read | yes | no-op | 0, 2 |
+| `migrate apply` | write | yes | yes | 0, 1, 2, 4 |
 | `grant` | write (machine) | yes | yes | 0, 1, 2, 3, 5 |
 | `launch <name>` | write | yes | yes | 0, 1, 2, 4, 5 |
 | `job <id>` | write | yes | yes | 0, 1, 2, 4, 5 |
@@ -108,6 +111,8 @@ capability; mismatch means exit 5 and nothing spawns. jai_faust never writes
 grants implicitly (no auto-grant on `scan` or `validate`, no
 trust-on-first-use) and never writes into another harness's configuration: it
 exposes capabilities, it does not install them.
+
+The sole exception to "never writes grants implicitly" is `migrate apply --confirm`: an explicit human authorization act equivalent to `grant --allow --confirm`. It carries an existing authorization decision across a canonicalization change; it never grants a new capability.
 
 ## 6. Fingerprints
 
@@ -175,6 +180,21 @@ automatic upgrade. The product version (binary `--version`) and the
 document/schema version (manifest `version`, served contract) evolve
 independently; neither implies migration of the other.
 
+Assisted migration: `migrate check` reports drift (exit 2, additive
+grant_drift/lock_drift naming old→new fingerprints); `migrate plan` prints the
+re-key mapping and the writes; `migrate apply --confirm` performs the re-key as
+an explicit human authorization act — grants re-keyed preserving
+granted_at/expires_at/granted_by, faust.lock regenerated, atomic 0600 writes
+with a grants.yml.bak backup; key collisions fail closed. Drift is never
+migrated without --confirm. A stale pending proposal is reported as
+grant_drift and never rewritten by apply — it pins the request the agent made;
+it fails closed at disposition and the agent re-proposes. Idempotency: check
+and plan are pure reads — a second run against the same state is
+byte-identical with the same exit code (0 clean / 2 drift); apply converges —
+a second apply after a successful apply writes nothing (no grants change, no
+backup rewrite, lock up to date) and exits 0. apply never grants a new
+capability, so exit 5 is unreachable for it.
+
 **Compatibility matrix (frozen for v2.0.0).** One row per surface. "Breaking"
 means it requires a new major version and a SPEC revision first. The
 product-version vs document-version separation is the migration boundary
@@ -190,7 +210,7 @@ above — referenced, not restated.
 | Schema (served contract) | Additive members; `manifest_version` bumps only for a breaking change; consumers program against the served schema | Changing a served member name/type/meaning without a version bump |
 | Go API (`pkg/faust`) | Additive-only surface pinned by the API contract test; type aliases preserve core identity | Removing or reinterpreting an exported member |
 | Fingerprints | The four identities (§6) and their canonicalization never change within a major | Any canonicalization or covered-field change — it invalidates grants (migration boundary above) |
-| Grants | `grants.yml` machine-owned, `0600`, keyed by capability fingerprint; drift fails closed | Changing the key scheme, ownership, or drift semantics |
+| Grants | `grants.yml` machine-owned, `0600`, keyed by capability fingerprint; drift fails closed; `migrate apply --confirm` re-keys values across canonicalization changes without changing the key scheme (still capability fingerprint), so it is not a key-scheme change (§8 migration boundary) | Changing the key scheme, ownership, or drift semantics |
 | Composition | §7 semantics frozen: nearest-wins, list replacement, `composition_cycle` / `composition_depth` (exit 2) | Changing merge order, the replacement rule, or the cycle/depth codes |
 
 **Per-surface validation depth.** Surfaces read the manifest at different
