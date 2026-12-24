@@ -198,9 +198,9 @@ above — referenced, not restated.
 A Faust agent is a declarative entry of `tooling.agents[]` — identity,
 capabilities, references, a restrict-only constraint set and inheritance in
 one composable declaration. It is data, never executed (invariant 9), and
-never grants, activates or spawns (invariants 6-7). Every member is optional
-and `omitempty`: a manifest declaring none of them decodes and encodes
-byte-identically.
+never grants, activates or spawns (invariants 6-7). Only `name` is required;
+every other member is optional and `omitempty` — a manifest whose agents
+declare only the legacy members decodes and encodes byte-identically.
 
 **Open-question resolutions (from `odd/tasks/faust-agent-spec.md`, frozen
 for v2.0.0):**
