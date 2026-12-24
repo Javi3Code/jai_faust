@@ -425,6 +425,65 @@ tooling:
 	}
 }
 
+// ---- §9 fail-closed codes: name is required and unique ----------------------
+
+// TestAgentSpecNameRequired pins the §9 Fields contract: `name` is the one
+// required member of an agent entry — an entry without one is missing_field
+// (exit 2), while every other member stays optional (the additive floor of
+// TestAgentSpecAbsentByteIdentical).
+func TestAgentSpecNameRequired(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	doc := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - why: an entry without a name
+      cmd: make build
+`
+	_, issues := Parse([]byte(doc))
+	var found bool
+	for _, iss := range issues {
+		if iss.Code == "missing_field" && iss.Field == "tooling.agents[0].name" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want missing_field at %q for a nameless agent entry, issues: %v", "tooling.agents[0].name", issues)
+	}
+}
+
+// TestAgentSpecDuplicateNameFailsClosed pins the §9 Fields contract: two
+// entries sharing a name fail closed with agent_name_dup at the duplicate's
+// name member (exit 2).
+func TestAgentSpecDuplicateNameFailsClosed(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	doc := `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: dup
+      cmd: make build
+    - name: dup
+      cmd: make test
+`
+	_, issues := Parse([]byte(doc))
+	var found bool
+	for _, iss := range issues {
+		if iss.Code == "agent_name_dup" && iss.Field == "tooling.agents[1].name" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want agent_name_dup at %q for a duplicate agent name, issues: %v", "tooling.agents[1].name", issues)
+	}
+}
+
 // ---- the additive floor: byte-identical when the surface is absent ------------
 
 // TestAgentSpecAbsentByteIdentical pins the preservation floor: a manifest

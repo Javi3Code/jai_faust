@@ -255,9 +255,8 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 	if inputMode == "pre-tool" {
 		policy := auditPolicyOf(m)
 		guardMode := guardModeOf(m)
-		compiled := guard.Compile(
-			boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys),
-			boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys))
+		denyCommands, denyPaths := guard.RulesFromBoundaries(boundaries)
+		compiled := guard.Compile(denyCommands, denyPaths)
 		if f.GuardBatch {
 			return runGuardPreToolBatch(f, prog, mp, compiled, policy, guardMode, stdout, stderr)
 		}
@@ -287,7 +286,8 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 		if tv := guard.CheckAlwaysBlockedCommand(cmdline, filepath.Dir(mp)); len(tv) > 0 {
 			violations = tv
 		} else {
-			violations = guard.CheckCommands(cmdline, boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys))
+			denyCommands, _ := guard.RulesFromBoundaries(boundaries)
+			violations = guard.CheckCommands(cmdline, denyCommands)
 		}
 
 	case "paths":
@@ -306,7 +306,8 @@ func runGuard(f flags, prog string, stdout, stderr io.Writer) int {
 			violations = append(violations, guard.CheckAlwaysBlockedPath(p, filepath.Dir(mp))...)
 		}
 		if len(violations) == 0 {
-			violations = guard.CheckPaths(paths, boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys))
+			_, denyPaths := guard.RulesFromBoundaries(boundaries)
+			violations = guard.CheckPaths(paths, denyPaths)
 		}
 	}
 
@@ -814,17 +815,6 @@ func preToolEnvelope(f flags, data preToolData) Envelope {
 	return env
 }
 
-// boundaryRules converts a manifest boundary list plus its optional why
-// documentation (T1) into the guard rules the checks judge. A pattern
-// without why carries an empty Why, which the reason text then omits.
-func boundaryRules(patterns []string, whys map[string]string) []guard.Rule {
-	rules := make([]guard.Rule, 0, len(patterns))
-	for _, p := range patterns {
-		rules = append(rules, guard.Rule{Pattern: p, Why: whys[p]})
-	}
-	return rules
-}
-
 // guardModeOf resolves the guard enforcement mode of a manifest: the declared
 // guard.mode, defaulting to enforce when the section, the member or the
 // manifest itself is absent. Every guard-verdict caller resolves the mode
@@ -993,15 +983,11 @@ func runGuardSuite(f flags, prog string, stdout, stderr io.Writer) int {
 	if m == nil {
 		return usageError(prog, f, "internal: manifest is nil after validation", "guard", stdout, stderr)
 	}
-	boundaries := m.Boundaries
-	if boundaries == nil {
-		boundaries = &manifest.Boundaries{}
-	}
-
-	results := guard.RunSuite(suite,
-		boundaryRules(boundaries.DenyCommands, boundaries.DenyCommandWhys),
-		boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys),
-		filepath.Dir(mp))
+	// RulesFromBoundaries is nil-safe: a nil Boundaries section yields the
+	// same empty (non-nil) rule slices an empty section yields, so no
+	// normalization is needed at this call site.
+	denyCommands, denyPaths := guard.RulesFromBoundaries(m.Boundaries)
+	results := guard.RunSuite(suite, denyCommands, denyPaths, filepath.Dir(mp))
 
 	passed, failed := 0, 0
 	for _, r := range results {

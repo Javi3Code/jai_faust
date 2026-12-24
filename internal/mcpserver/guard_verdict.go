@@ -20,7 +20,14 @@ package mcpserver
 // The manifest is re-read at call time (the same freshness the grant re-stat
 // gives at S4.1): the verdict is a function of the committed manifest NOW,
 // not of a snapshot taken at server start. An unreadable or invalid manifest
-// refuses the verdict fail-closed — unknown never looks clean.
+// refuses the verdict fail-closed — unknown never looks clean. "Invalid"
+// means the full validation depth the CLI guard runs (validate.Run: strict
+// decode plus the §3.5 semantic checks), not decode alone: verdict surfaces
+// must agree, so a manifest that decodes but fails validation never yields a
+// verdict here either (Q5, odd/tasks/faust-v2.0.0.md — the same fail-closed
+// reading `guard --stage pre-tool` serves with exit 2 and no verdict).
+// session/ stays decode-only because it is a composition surface, not a
+// verdict surface (SPEC §8, per-surface validation-depth contract).
 
 import (
 	"context"
@@ -32,7 +39,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Javi3Code/jai_faust/internal/guard"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/internal/validate"
 )
 
 // GuardVerdictToolName is the name of the read-only guard verdict tool.
@@ -78,11 +85,14 @@ func registerGuardVerdictTool(srv *mcp.Server, manifestPath string) {
 }
 
 // judgeGuardVerdict computes the verdict for one request: the manifest is
-// re-read at call time and fails closed when it cannot be read or decoded;
-// the command line is judged through the compiled rules (the always-blocked
-// tier first, deny-wins, then both boundary sides — the pre-tool rule); the
-// path is judged through the tier's path targets first, then deny_paths.
-// Nothing is executed: the judged input is data, never a process.
+// re-read at call time and validated at the CLI guard's depth (validate.Run:
+// strict decode plus the §3.5 semantic checks) before any boundary is
+// compiled — a manifest that cannot be read or that fails validation refuses
+// the verdict fail-closed, never a verdict; the command line is judged
+// through the compiled rules (the always-blocked tier first, deny-wins, then
+// both boundary sides — the pre-tool rule); the path is judged through the
+// tier's path targets first, then deny_paths. Nothing is executed: the judged
+// input is data, never a process.
 func judgeGuardVerdict(manifestPath string, params GuardVerdictParams) (*mcp.CallToolResult, GuardVerdictOutput, error) {
 	hasCommand := params.Command != ""
 	hasPath := params.Path != ""
@@ -91,26 +101,32 @@ func judgeGuardVerdict(manifestPath string, params GuardVerdictParams) (*mcp.Cal
 	}
 
 	// The manifest is re-read at call time (freshness, S4.1 precedent): the
-	// verdict is a function of the committed manifest now. Unreadable or
-	// invalid: fail closed — unknown never looks clean, and a refusal is
-	// never an allow.
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return nil, GuardVerdictOutput{}, fmt.Errorf("guard_verdict: cannot read manifest %s: %v", manifestPath, err)
+	// verdict is a function of the committed manifest now. It is validated at
+	// the same depth the CLI guard runs (validate.Run — strict decode plus the
+	// §3.5 semantic checks), so verdict surfaces agree: an unreadable or
+	// invalid manifest refuses the verdict fail-closed — unknown never looks
+	// clean, and a refusal is never an allow. A manifest that decodes but
+	// fails validation is refused here exactly as `guard --stage pre-tool`
+	// refuses it (exit 2, no verdict); only a manifest that passes the full
+	// validation depth reaches the boundary compilation below.
+	res := validate.Run(validate.Options{ManifestPath: manifestPath})
+	if res.NotFound {
+		// validate.Run does not expose the read cause, so classify the
+		// refusal here: the error result names the concrete cause (missing,
+		// unreadable, or a directory) instead of dropping it (R1-001).
+		return nil, GuardVerdictOutput{}, fmt.Errorf("guard_verdict: manifest %s: %v", manifestPath, manifestReadCause(manifestPath))
 	}
-	m, issues := manifest.Parse(data)
-	if m == nil || len(issues) > 0 {
-		return nil, GuardVerdictOutput{}, fmt.Errorf("guard_verdict: manifest %s is not valid: %v", manifestPath, issues)
+	if res.Manifest == nil || len(res.Violations) > 0 {
+		return nil, GuardVerdictOutput{}, fmt.Errorf("guard_verdict: manifest %s is not valid: %v", manifestPath, res.Violations)
 	}
+	m := res.Manifest
 
 	repoRoot := filepath.Dir(manifestPath)
-	b := m.Boundaries
-	if b == nil {
-		b = &manifest.Boundaries{}
-	}
-	compiled := guard.Compile(
-		boundaryRules(b.DenyCommands, b.DenyCommandWhys),
-		boundaryRules(b.DenyPaths, b.DenyPathWhys))
+	// RulesFromBoundaries is nil-safe: a nil Boundaries section yields the
+	// same empty (non-nil) rule slices an empty section yields, so no
+	// normalization is needed at this call site.
+	denyCommands, denyPaths := guard.RulesFromBoundaries(m.Boundaries)
+	compiled := guard.Compile(denyCommands, denyPaths)
 
 	if hasCommand {
 		cmdline := strings.TrimSpace(params.Command)
@@ -136,6 +152,26 @@ func judgeGuardVerdict(manifestPath string, params GuardVerdictParams) (*mcp.Cal
 	return nil, verdictOf(compiled.CheckPaths([]string{p})), nil
 }
 
+// manifestReadCause classifies why validate.Run reported the manifest as
+// NotFound, so the refusal can name the concrete cause: a stat failure
+// means the manifest is missing (or its parent is unreadable) and the stat
+// error is the cause; a directory is named as such; a stat that succeeds
+// but a read that fails (validate.Run saw the file disappear or become
+// unreadable between the two calls) carries the read error.
+func manifestReadCause(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("is a directory")
+	}
+	if _, rerr := os.ReadFile(path); rerr != nil {
+		return rerr
+	}
+	return fmt.Errorf("cannot read manifest")
+}
+
 // verdictOf renders violations as the verdict: deny when any violation
 // fired, allow otherwise.
 func verdictOf(violations []guard.Violation) GuardVerdictOutput {
@@ -149,16 +185,4 @@ func verdictOf(violations []guard.Violation) GuardVerdictOutput {
 // the wire.
 func allowVerdict() GuardVerdictOutput {
 	return GuardVerdictOutput{Decision: "allow", Violations: []guard.Violation{}}
-}
-
-// boundaryRules converts a manifest boundary list plus its optional why
-// documentation (T1) into the guard rules the checks judge — the same
-// conversion the CLI guard surface performs (cli.boundaryRules); this
-// package cannot import the CLI, so the five-line conversion lives here.
-func boundaryRules(patterns []string, whys map[string]string) []guard.Rule {
-	rules := make([]guard.Rule, 0, len(patterns))
-	for _, p := range patterns {
-		rules = append(rules, guard.Rule{Pattern: p, Why: whys[p]})
-	}
-	return rules
 }

@@ -199,6 +199,110 @@ func TestDiffCheckUntrackedBenignPath(t *testing.T) {
 	assertEnvelopeWarnings(t, "diff check (benign untracked)", stdout)
 }
 
+// ---- empty/nil deny_paths parity (R3-diff-empty-deny-paths-parity) --------
+//
+// runDiffCheck calls guard.CheckPaths unconditionally after
+// guard.RulesFromBoundaries: the nil-safety assumption is that a manifest
+// with nil boundaries and one with an empty deny_paths list both yield zero
+// deny rules and therefore zero diff violations. Pinned here through the
+// public interface, with a matching deny_path case proving the check is not
+// vacuous.
+
+const diffTestNoBoundariesManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+`
+
+const diffTestEmptyDenyPathsManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+boundaries:
+  deny_paths: []
+`
+
+func TestDiffCheckNilBoundariesZeroViolations(t *testing.T) {
+	hermeticCLI(t)
+	repo := diffRepo(t, diffTestNoBoundariesManifest)
+	// A path that would violate secrets/** if the pattern were declared:
+	// with nil boundaries the unconditional CheckPaths must report nothing.
+	diffWrite(t, repo, "secrets/key.pem", "untracked\n")
+
+	code, stdout := runCLI(t, "diff", "check", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (nil boundaries yield zero deny rules)\nstdout:\n%s", code, stdout)
+	}
+	assertEnvelopeWarnings(t, "diff check (nil boundaries)", stdout)
+	var doc map[string]any
+	json.Unmarshal([]byte(stdout), &doc)
+	data, _ := doc["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data missing: %s", stdout)
+	}
+	changed, _ := data["changed"].([]any)
+	if len(changed) != 1 || changed[0] != "secrets/key.pem" {
+		t.Fatalf("changed paths wrong: %v", data["changed"])
+	}
+	if vs := data["violations"]; vs != nil {
+		t.Fatalf("nil boundaries must produce zero violations: %v", vs)
+	}
+}
+
+func TestDiffCheckEmptyDenyPathsZeroViolations(t *testing.T) {
+	hermeticCLI(t)
+	repo := diffRepo(t, diffTestEmptyDenyPathsManifest)
+	diffWrite(t, repo, "secrets/key.pem", "untracked\n")
+
+	code, stdout := runCLI(t, "diff", "check", "--json", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (an empty deny_paths list yields zero deny rules)\nstdout:\n%s", code, stdout)
+	}
+	assertEnvelopeWarnings(t, "diff check (empty deny_paths)", stdout)
+	var doc map[string]any
+	json.Unmarshal([]byte(stdout), &doc)
+	data, _ := doc["data"].(map[string]any)
+	if data == nil {
+		t.Fatalf("data missing: %s", stdout)
+	}
+	changed, _ := data["changed"].([]any)
+	if len(changed) != 1 || changed[0] != "secrets/key.pem" {
+		t.Fatalf("changed paths wrong: %v", data["changed"])
+	}
+	if vs := data["violations"]; vs != nil {
+		t.Fatalf("empty deny_paths must produce zero violations: %v", vs)
+	}
+}
+
+func TestDiffCheckMatchingDenyPathStillViolates(t *testing.T) {
+	hermeticCLI(t)
+	repo := diffRepo(t, diffTestManifest) // deny_paths: secrets/**
+	diffWrite(t, repo, "secrets/key.pem", "untracked\n")
+
+	code, stdout := runCLI(t, "diff", "check", "--json", repo)
+	if code != 5 {
+		t.Fatalf("exit = %d, want 5 (a matching deny_path must still be judged)\nstdout:\n%s", code, stdout)
+	}
+	assertEnvelopeWarnings(t, "diff check (matching deny_path)", stdout)
+	var doc map[string]any
+	json.Unmarshal([]byte(stdout), &doc)
+	errObj, _ := doc["error"].(map[string]any)
+	vs, _ := errObj["violations"].([]any)
+	found := false
+	for _, v := range vs {
+		vm, _ := v.(map[string]any)
+		if vm["code"] == "deny_path" && vm["rule"] == "deny_paths[0]" &&
+			vm["boundary"] == "boundaries.deny_paths[0]" && vm["input"] == "secrets/key.pem" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no deny_paths violation for the changed path: %v", vs)
+	}
+}
+
 // ---- boundary classes ------------------------------------------------------
 
 func TestDiffCheckClassDenial(t *testing.T) {

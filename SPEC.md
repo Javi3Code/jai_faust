@@ -175,7 +175,124 @@ automatic upgrade. The product version (binary `--version`) and the
 document/schema version (manifest `version`, served contract) evolve
 independently; neither implies migration of the other.
 
-## 9. Pointers
+**Compatibility matrix (frozen for v2.0.0).** One row per surface. "Breaking"
+means it requires a new major version and a SPEC revision first. The
+product-version vs document-version separation is the migration boundary
+above — referenced, not restated.
+
+| Surface | Commitment within a major version | Breaking |
+|---|---|---|
+| Faust YAML (manifest) | Additive members only, `omitempty`; existing member names, types and meanings never change; strict unknown-field rejection stays | Removing or renaming a member, changing its type or meaning, weakening unknown-field rejection |
+| JSON envelope (`faust/v1`) | Exactly one envelope per read command; additive members only, `omitempty` | Changing the envelope version, a member name/type/meaning, or the one-document guarantee |
+| Exit codes | Codes 0–5 keep their meaning; no code added inside 0–5 | Any re-meaning, removal, or new code inside 0–5 |
+| Error codes | Additive registry served by `schema --json`; existing codes never re-meaned | Removing or re-meaning a code; the registry stops being served |
+| CLI (commands, flags) | Additive commands and flags only; existing flags keep their meaning | Removing or renaming a command or flag, changing its behavior |
+| Schema (served contract) | Additive members; `manifest_version` bumps only for a breaking change; consumers program against the served schema | Changing a served member name/type/meaning without a version bump |
+| Go API (`pkg/faust`) | Additive-only surface pinned by the API contract test; type aliases preserve core identity | Removing or reinterpreting an exported member |
+| Fingerprints | The four identities (§6) and their canonicalization never change within a major | Any canonicalization or covered-field change — it invalidates grants (migration boundary above) |
+| Grants | `grants.yml` machine-owned, `0600`, keyed by capability fingerprint; drift fails closed | Changing the key scheme, ownership, or drift semantics |
+| Composition | §7 semantics frozen: nearest-wins, list replacement, `composition_cycle` / `composition_depth` (exit 2) | Changing merge order, the replacement rule, or the cycle/depth codes |
+
+**Per-surface validation depth.** Surfaces read the manifest at different
+depths, and the split is contractual (Q5, odd/tasks/faust-v2.0.0.md):
+
+- **Verdict surfaces** — the CLI `guard` (every stage) and the MCP
+  `guard_verdict` tool — run `validate.Run` (strict decode plus the §3.5
+  semantic checks) before compiling boundaries. A manifest that decodes but
+  fails validation is refused fail-closed: the CLI exits 2 with no verdict,
+  the MCP tool returns an error result with no verdict. Verdict surfaces
+  must agree. The MCP verdict surface now requires a valid manifest
+  (including existence of manifest-declared paths and machine config),
+  matching the CLI guard; a manifest that decodes but does not validate
+  yields an error, not a verdict.
+- **Composition surfaces** — `session/` — are decode-only (`manifest.Parse`):
+  a semantically-dirty-but-decodable manifest still composes a session
+  document. Semantic validity is validate's job, never the composition
+  face's.
+- `pkg/faust` exposes both faces: `faust.Validate` at verdict depth, the
+  composition API at decode depth.
+
+Pinned differentially by `cmd/jai_faust/surface_depth_test.go` and by
+`internal/mcpserver/guard_verdict_test.go` (valid-manifest verdict bytes stay
+byte-identical across the alignment).
+
+## 9. Agent Spec
+
+A Faust agent is a declarative entry of `tooling.agents[]` — identity,
+capabilities, references, a restrict-only constraint set and inheritance in
+one composable declaration. It is data, never executed (invariant 9), and
+never grants, activates or spawns (invariants 6-7). Only `name` is required;
+every other member is optional and `omitempty` — a manifest whose agents
+declare only the legacy members decodes and encodes byte-identically.
+
+**Open-question resolutions (from `odd/tasks/faust-agent-spec.md`, frozen
+for v2.0.0):**
+
+- OQ1 (handle): the shipped `id` is the agent's stable machine-readable
+  identifier, distinct from the section-unique `name`; no new `short`-like
+  primary key is introduced — grants stay keyed by capability fingerprint
+  (§6) and the repo `short` remains the index/grant key.
+- OQ2 (location): an agent is an entry of `tooling.agents[]` inside
+  `jai_faust.yml`. A standalone agent file is out of scope for v2.0.0.
+- OQ3 (monorepo axis): `--parent` never composes agent documents;
+  `inherits` names only agents declared in the same `tooling.agents`
+  section. The §7 nearest-only rule stays absolute.
+- OQ4 (activation): declaration-only. The activation half (a grant-gated
+  launch of a composed agent) is out of scope for v2.0.0; `launch` remains
+  the existing `agents/<name>` capability under a machine grant, unchanged.
+- OQ5 (provenance): the composition provenance and fingerprint machinery
+  shipped in 1.7.0 (`composition.fingerprint`, `composition.sources[]`);
+  agent definitions get no fingerprint of their own in v2.0.0 — out of
+  scope; if ever added it rides the same machinery.
+- OQ6 (doc sync): the root SPEC documents composition in §7; syncing the
+  `docs/ai/SPEC.md` field table is out of scope for this revision
+  (unversioned scaffolding, separate file).
+
+**Fields.** `name` (required, unique within `tooling.agents`; missing →
+`missing_field`, duplicate → `agent_name_dup`), `why`, `when`, `cmd`, `cwd`
+(repo-relative, containment enforced), `env` (the launch declaration, judged
+by the `${VAR}` whitelist), plus the agent-spec members `id`, `version`,
+`description`, `capabilities`, `references`, `constraints`, `inherits`.
+
+**Capabilities and references are declared knowledge.** `capabilities` lists
+the tools/capabilities the agent works with — never a grant, never resolved
+to a binary path. `references` lists repo-relative paths in the
+`composition.refs` grammar or agent names declared in the same section;
+jai_faust never resolves them (unlike `composition.refs`, which the resolver
+consumes).
+
+**Constraints** reuse the `agent_profile` deny model verbatim — `deny_paths`,
+`deny_commands`, `deny_classes` (existing class ids only; an unknown id is
+`unknown_class`), `why`. Restrict-only: they can only ADD restrictions on
+top of the manifest's `boundaries`, never remove or widen one.
+
+**Inheritance.** `inherits` names a parent agent in the same section.
+Resolution is deterministic: the parent's effective declaration resolves
+first, the child's declared fields override it; LIST members (`capabilities`,
+`references`, `env`) are REPLACED by the nearest layer that declares them,
+never concatenated; constraints compose monotonically — a child can add
+restrictions, never lift one its parent declared. The `inherits` member is
+consumed by the resolution. Fail-closed at decode: unknown parent →
+`agent_inherit_unknown`, cycle → `agent_inherit_cycle`, chain beyond depth 8
+→ `agent_inherit_depth` — all exit 2.
+
+**Strict decode.** An unknown member under an agent entry or its
+`constraints` is `unknown_field`; the new members are strictly typed (a
+non-string scalar is `decode_error`), while the legacy members (`name`,
+`why`, `when`, `cmd`, `cwd`, `env`) keep the baseline lenient scalar
+acceptance. All fail closed, exit 2, at every reader.
+
+**Three distinct composition levels.** `composition.refs` composes documents
+(manifest layers, §7); `agent_profile` restricts a configuration variant on
+top of `boundaries`; `agents[].inherits` inherits agent definitions within
+`tooling.agents`. One mechanism per level; none crosses into another.
+
+**Absent fields.** Absent means absent: for lists, a declared empty sequence
+is a declared member (it wins in inheritance with an empty result) while an
+absent member inherits the parent's. A manifest without the agent-spec
+members is byte-identical to before the section existed.
+
+## 10. Pointers
 
 - Detailed local spec: `docs/ai/SPEC.md` — unversioned scaffolding, gitignored, not shipped with releases.
 - Machine-checkable contract: `jai_faust schema --json` — command tree, exit/error registries, manifest and receipt schemas, `contract_generation`.

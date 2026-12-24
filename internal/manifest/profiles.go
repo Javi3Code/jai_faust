@@ -44,6 +44,8 @@ package manifest
 // resolver is a pure function of the decoded manifest.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -492,12 +494,35 @@ func ResolveProfiles(m *Manifest, selection []string) (*Manifest, []Issue) {
 // carry the profiles member (the selection is consumed) nor the composition
 // member (composition.refs are the file-composition resolver's input).
 func ResolveProfilesWithProvenance(m *Manifest, selection []string) (*Manifest, *CompositionProvenance, []Issue) {
+	composed, _, prov, issues := resolveProfilesWithEncoding(m, selection)
+	return composed, prov, issues
+}
+
+// ResolveProfilesWithEncoding is ResolveProfilesWithProvenance plus the
+// canonical encoding of the composed effective manifest (faust-v2.0.0 Q6,
+// gap 7): the exact bytes ComposedFingerprint hashes. The resolver encodes
+// the composed document once to fingerprint it; this path carries those same
+// bytes out alongside the document and the provenance, so a caller that
+// re-emits the composed document (show --composed-yaml over a --profile
+// selection) reuses the one encoding instead of encoding the document a
+// second time. The resolution semantics, the provenance record and every
+// issue are exactly ResolveProfilesWithProvenance's — the carried bytes are
+// the same canonical encoding ComposedFingerprint would produce, byte for
+// byte. The identity path (no selection) carries a nil encoding with the nil
+// provenance, exactly as before.
+func ResolveProfilesWithEncoding(m *Manifest, selection []string) (*Manifest, []byte, *CompositionProvenance, []Issue) {
+	return resolveProfilesWithEncoding(m, selection)
+}
+
+// resolveProfilesWithEncoding is the shared body of
+// ResolveProfilesWithProvenance and ResolveProfilesWithEncoding.
+func resolveProfilesWithEncoding(m *Manifest, selection []string) (*Manifest, []byte, *CompositionProvenance, []Issue) {
 	if m == nil {
-		return nil, nil, []Issue{{Code: "decode_error", Message: "profiles: manifest is nil"}}
+		return nil, nil, nil, []Issue{{Code: "decode_error", Message: "profiles: manifest is nil"}}
 	}
 	if len(selection) == 0 {
 		// No profile selected = the base manifest (the standard): identity.
-		return m, nil, nil
+		return m, nil, nil, nil
 	}
 	r := &profileResolver{
 		profiles: m.Profiles,
@@ -513,7 +538,7 @@ func ResolveProfilesWithProvenance(m *Manifest, selection []string) (*Manifest, 
 	mergeLayerTracked(effective, m, claims, 0)
 	for i, name := range selection {
 		if _, ok := r.byName[name]; !ok {
-			return nil, nil, []Issue{{
+			return nil, nil, nil, []Issue{{
 				Code:    "profile_not_found",
 				Message: fmt.Sprintf("profiles: no profile named %q is declared (declared: %s)", name, profileNames(m.Profiles)),
 				Field:   "profiles",
@@ -521,7 +546,7 @@ func ResolveProfilesWithProvenance(m *Manifest, selection []string) (*Manifest, 
 		}
 		frag, iss := r.resolveFragment(name, []string{name}, 1)
 		if len(iss) > 0 {
-			return nil, nil, iss
+			return nil, nil, nil, iss
 		}
 		// Combinatoria: the selected profiles compose in selection order,
 		// the last one wins (later merges override earlier ones).
@@ -545,15 +570,20 @@ func ResolveProfilesWithProvenance(m *Manifest, selection []string) (*Manifest, 
 			Members:  nonNilStrings(members),
 		})
 	}
-	fp, ferr := ComposedFingerprint(effective)
-	if ferr != nil {
-		return nil, nil, []Issue{{
+	// The canonical encoding is computed once and carried out (faust-v2.0.0
+	// Q6, gap 7): the fingerprint is the sha256 of these exact bytes — the
+	// same digest ComposedFingerprint produces — and the bytes ride out so a
+	// caller that re-emits the composed document reuses the one encoding.
+	data, err := Encode(effective)
+	if err != nil {
+		return nil, nil, nil, []Issue{{
 			Code:    "decode_error",
-			Message: fmt.Sprintf("profiles: cannot fingerprint the composed manifest: %v", ferr),
+			Message: fmt.Sprintf("profiles: cannot fingerprint the composed manifest: %v", err),
 		}}
 	}
-	prov.Fingerprint = fp
-	return effective, prov, nil
+	sum := sha256.Sum256(data)
+	prov.Fingerprint = "sha256:" + hex.EncodeToString(sum[:])
+	return effective, data, prov, nil
 }
 
 // profileResolver resolves profile inheritance chains over a decoded

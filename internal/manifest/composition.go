@@ -186,15 +186,38 @@ func ResolveComposition(m *Manifest, manifestPath string) (*Manifest, []Issue) {
 // as Issues (exit 2 at every manifest reader), fail closed: no partial
 // effective manifest is ever returned alongside issues.
 func ResolveCompositionWithProvenance(m *Manifest, manifestPath string) (*Manifest, *CompositionProvenance, []Issue) {
+	composed, _, prov, issues := resolveCompositionWithEncoding(m, manifestPath)
+	return composed, prov, issues
+}
+
+// ResolveCompositionWithEncoding is ResolveCompositionWithProvenance plus the
+// canonical encoding of the composed effective manifest (faust-v2.0.0 Q6,
+// gap 7): the exact bytes ComposedFingerprint hashes. The resolver encodes
+// the composed document once to fingerprint it; this path carries those same
+// bytes out alongside the document and the provenance, so a caller that
+// re-emits the composed document (show --composed-yaml) reuses the one
+// encoding instead of encoding the document a second time. The resolution
+// semantics, the provenance record and every issue are exactly
+// ResolveCompositionWithProvenance's — the carried bytes are the same
+// canonical encoding ComposedFingerprint would produce, byte for byte. The
+// identity path (no composition.refs) carries a nil encoding with the nil
+// provenance, exactly as before.
+func ResolveCompositionWithEncoding(m *Manifest, manifestPath string) (*Manifest, []byte, *CompositionProvenance, []Issue) {
+	return resolveCompositionWithEncoding(m, manifestPath)
+}
+
+// resolveCompositionWithEncoding is the shared body of
+// ResolveCompositionWithProvenance and ResolveCompositionWithEncoding.
+func resolveCompositionWithEncoding(m *Manifest, manifestPath string) (*Manifest, []byte, *CompositionProvenance, []Issue) {
 	if m == nil {
-		return nil, nil, []Issue{{Code: "decode_error", Message: "composition: manifest is nil"}}
+		return nil, nil, nil, []Issue{{Code: "decode_error", Message: "composition: manifest is nil"}}
 	}
 	if m.Composition == nil || len(m.Composition.Refs) == 0 {
-		return m, nil, nil
+		return m, nil, nil, nil
 	}
 	absPath, err := filepath.Abs(manifestPath)
 	if err != nil {
-		return nil, nil, []Issue{{
+		return nil, nil, nil, []Issue{{
 			Code:    "decode_error",
 			Message: fmt.Sprintf("composition: cannot resolve the referring manifest path %s: %v", manifestPath, err),
 		}}
@@ -237,9 +260,14 @@ type compositionLayer struct {
 //
 // Alongside the composed manifest it returns the provenance record (T1/S2):
 // which layer contributed which top-level member, plus the fingerprint of the
-// composed document. The merge semantics are exactly the resolver's — the
-// provenance only observes which layer's declaration of each member survived.
-func composeManifestTracked(m *Manifest, absPath string, chain []string, depth int) (*Manifest, *CompositionProvenance, []Issue) {
+// composed document — and the canonical encoding of the composed document
+// itself (faust-v2.0.0 Q6, gap 7): the encoding is computed once, the
+// fingerprint is the sha256 of those exact bytes, and the bytes ride out so a
+// caller that re-emits the composed document reuses the one encoding instead
+// of encoding the document a second time. The merge semantics are exactly the
+// resolver's — the provenance only observes which layer's declaration of each
+// member survived.
+func composeManifestTracked(m *Manifest, absPath string, chain []string, depth int) (*Manifest, []byte, *CompositionProvenance, []Issue) {
 	base := filepath.Dir(absPath)
 	layers := make([]compositionLayer, 0, len(m.Composition.Refs))
 	for i, ref := range m.Composition.Refs {
@@ -248,7 +276,7 @@ func composeManifestTracked(m *Manifest, absPath string, chain []string, depth i
 		// an absolute-looking ref is joined under it, never escapes it.
 		absRef, err := filepath.Abs(filepath.Join(base, ref))
 		if err != nil {
-			return nil, nil, []Issue{{
+			return nil, nil, nil, []Issue{{
 				Code:    "decode_error",
 				Message: fmt.Sprintf("composition ref %q: cannot resolve path: %v", ref, err),
 				Field:   field,
@@ -257,7 +285,7 @@ func composeManifestTracked(m *Manifest, absPath string, chain []string, depth i
 		// Cycle: a ref resolving to a path already in the current chain.
 		for _, seen := range chain {
 			if seen == absRef {
-				return nil, nil, []Issue{{
+				return nil, nil, nil, []Issue{{
 					Code:    "composition_cycle",
 					Message: fmt.Sprintf("composition ref %q resolves to %s, which is already in the resolution chain", ref, absRef),
 					Field:   field,
@@ -266,7 +294,7 @@ func composeManifestTracked(m *Manifest, absPath string, chain []string, depth i
 		}
 		// Depth limit: the chain may not grow beyond CompositionMaxDepth.
 		if depth+1 > CompositionMaxDepth {
-			return nil, nil, []Issue{{
+			return nil, nil, nil, []Issue{{
 				Code:    "composition_depth",
 				Message: fmt.Sprintf("composition chain exceeds the depth limit of %d at ref %q", CompositionMaxDepth, ref),
 				Field:   field,
@@ -274,7 +302,7 @@ func composeManifestTracked(m *Manifest, absPath string, chain []string, depth i
 		}
 		data, rerr := os.ReadFile(absRef)
 		if rerr != nil {
-			return nil, nil, []Issue{{
+			return nil, nil, nil, []Issue{{
 				Code:    "decode_error",
 				Message: fmt.Sprintf("composition ref %q (%s): cannot read: %v", ref, absRef, rerr),
 				Field:   field,
@@ -286,17 +314,19 @@ func composeManifestTracked(m *Manifest, absPath string, chain []string, depth i
 			for _, iss := range issues {
 				iss.Message = fmt.Sprintf("composition ref %q (%s): %s", ref, absRef, iss.Message)
 			}
-			return nil, nil, issues
+			return nil, nil, nil, issues
 		}
 		// Transitive composition: the ref's own refs resolve relative to the
 		// ref's directory, under the same chain and depth budget. The
 		// transitive provenance is internal to the ref's effective manifest:
 		// at this level the DIRECT ref is the layer that contributed its
-		// members, so the transitive record is discarded here.
+		// members, so the transitive record is discarded here (and with it the
+		// transitive encoding — only the top-level composed document's bytes
+		// ride out).
 		if refM.Composition != nil && len(refM.Composition.Refs) > 0 {
-			refM, _, issues = composeManifestTracked(refM, absRef, append(chain, absRef), depth+1)
+			refM, _, _, issues = composeManifestTracked(refM, absRef, append(chain, absRef), depth+1)
 			if len(issues) > 0 {
-				return nil, nil, issues
+				return nil, nil, nil, issues
 			}
 		}
 		layers = append(layers, compositionLayer{m: refM, ref: ref, path: absRef})
@@ -317,15 +347,20 @@ func composeManifestTracked(m *Manifest, absPath string, chain []string, depth i
 	mergeLayerTracked(effective, m, claims, selfIdx)
 
 	prov := buildCompositionProvenance(layers, absPath, claims, selfIdx)
-	fp, ferr := ComposedFingerprint(effective)
-	if ferr != nil {
-		return nil, nil, []Issue{{
+	// The canonical encoding is computed once and carried out (faust-v2.0.0
+	// Q6, gap 7): the fingerprint is the sha256 of these exact bytes — the
+	// same digest ComposedFingerprint produces — and the bytes ride out so a
+	// caller that re-emits the composed document reuses the one encoding.
+	data, err := Encode(effective)
+	if err != nil {
+		return nil, nil, nil, []Issue{{
 			Code:    "decode_error",
-			Message: fmt.Sprintf("composition: cannot fingerprint the composed manifest: %v", ferr),
+			Message: fmt.Sprintf("composition: cannot fingerprint the composed manifest: %v", err),
 		}}
 	}
-	prov.Fingerprint = fp
-	return effective, prov, nil
+	sum := sha256.Sum256(data)
+	prov.Fingerprint = "sha256:" + hex.EncodeToString(sum[:])
+	return effective, data, prov, nil
 }
 
 // buildCompositionProvenance assembles the provenance record from the merge

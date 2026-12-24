@@ -370,14 +370,22 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	// drops the profiles member).
 	declaredProfiles := res.Manifest.Profiles
 	var prov *manifest.CompositionProvenance
+	// composedEncoding is the canonical encoding of the composed effective
+	// manifest, carried out by the resolver that produced the final composed
+	// document (faust-v2.0.0 Q6, gap 7): the bytes the composition fingerprint
+	// hashes. --composed-yaml reuses them instead of encoding the composed
+	// document a second time; it stays nil on the identity paths (no
+	// composition.refs, no --profile), which encode once, exactly as before.
+	var composedEncoding []byte
 	if len(f.Profiles) > 0 {
-		composed, p, iss := manifest.ResolveProfilesWithProvenance(res.Manifest, f.Profiles)
+		composed, enc, p, iss := manifest.ResolveProfilesWithEncoding(res.Manifest, f.Profiles)
 		if len(iss) > 0 {
 			res.Violations = append(res.Violations, iss...)
 			return manifestFailure("show", f, res, stdout)
 		}
 		res.Manifest = composed
 		prov = p
+		composedEncoding = enc
 	}
 	// faust-composition-resolver L3(a): the show face computes from the
 	// EFFECTIVE composed config, exactly like the session faces
@@ -397,13 +405,14 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	// additively as data.composition, the same record the session face
 	// serves, and --composed-yaml re-emits the composed document itself.
 	if res.Manifest.Composition != nil && len(res.Manifest.Composition.Refs) > 0 {
-		composed, p, iss := manifest.ResolveCompositionWithProvenance(res.Manifest, res.ManifestPath)
+		composed, enc, p, iss := manifest.ResolveCompositionWithEncoding(res.Manifest, res.ManifestPath)
 		if len(iss) > 0 {
 			res.Violations = append(res.Violations, iss...)
 			return manifestFailure("show", f, res, stdout)
 		}
 		res.Manifest = composed
 		prov = p
+		composedEncoding = enc
 	}
 	m := res.Manifest
 	// faust-external-review-consolidation T2/S2: --composed-yaml re-emits the
@@ -416,10 +425,20 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	// with the other show output modes (refused in Main, exit 1); warnings go
 	// to stderr, like the --toolkit branch: stdout stays exactly the document.
 	if f.ComposedYAML {
-		encoded, encErr := manifest.Encode(m)
-		if encErr != nil {
-			fmt.Fprintf(stderr, "jai_faust: show: cannot encode the composed manifest: %v\n", encErr)
-			return 1
+		// faust-v2.0.0 Q6 (gap 7): reuse the canonical encoding the resolver
+		// carried out (the exact bytes the composition fingerprint hashes)
+		// instead of encoding the composed document a second time. The identity
+		// paths carry no encoding and encode once, exactly as before. Either
+		// way the bytes are the same canonical encoding — the output is
+		// byte-identical (trim_test.go pins it).
+		encoded := composedEncoding
+		if encoded == nil {
+			var encErr error
+			encoded, encErr = manifest.Encode(m)
+			if encErr != nil {
+				fmt.Fprintf(stderr, "jai_faust: show: cannot encode the composed manifest: %v\n", encErr)
+				return 1
+			}
 		}
 		if _, werr := stdout.Write(encoded); werr != nil {
 			return 1

@@ -10,39 +10,22 @@
 // imports this package observes exactly the behavior the jai_faust binary
 // implements.
 //
-// # Experimental status (user decision, 2026-12-23)
+// # Stability: the stable public Go API of the Faust Core
 //
-// This package is EXPERIMENTAL. "Experimental" means the member set may
-// grow and the design may be refined without notice; it does not mean the
-// existing surface can be broken. The two statements cohere by scope:
+// This package is the STABLE public Go API of the Faust Core (external
+// review item 3 / Fase 3 of odd/tasks/faust-v2.0.0.md). Consumers may build
+// on it as a supported contract within a major version.
 //
-//   - Additive-only (§15.6) governs the shape of the API within a major
-//     version: no exported member here is removed, renamed, re-signatured
-//     or semantically reinterpreted inside a major version. That rule
-//     binds experimental members too (SPEC §15.6, docs/ai/CORE-BOUNDARY.md).
-//   - "Experimental" governs everything else: new members may be added at
-//     any time, the facade's shape and coverage may be refined, and no
-//     stability guarantee attaches to the package as a whole until it
-//     proves a full release cycle. Consumers should not build on it as a
-//     stable contract; a consumer that needs a guarantee waits for the next
-//     major release.
+// The exported surface is pinned by the contract test in this package
+// (api_contract_test.go) and evolves ADDITIVELY ONLY within a major version
+// (SPEC §15.6): new functions, new type aliases and new constants may be
+// added at any time; existing signatures, names, types and meanings never
+// change inside a major version. A breaking change requires a new major
+// version and a SPEC revision first.
 //
-// `session/` (repo root) remains the only STABLE public Go library boundary
-// of jai_faust (docs/ai/CORE-BOUNDARY.md).
-//
-// # Stability and the additive-only contract (SPEC §15.6)
-//
-// Everything exported by this package is the public surface of the library
-// interface, governed by the same versioning rule as every other Faust
-// interface (§15.6): within a major version the surface is ADDITIVE-ONLY.
-// New functions, new type aliases and new constants may be added;
-// existing identifiers are never removed, renamed, re-signatured or
-// semantically changed inside a major version. A breaking change requires a
-// new major version and a SPEC revision first.
-//
-// The exact surface is pinned by the contract test in this package
-// (api_contract_test.go): its golden list is the public contract, and any
-// drift fails the test instead of silently breaking consumers.
+// The contract test's golden list is the public contract: any drift — an
+// addition not recorded in the pin, a removal, a rename or a re-signature —
+// fails the test instead of silently breaking consumers.
 //
 // # What is exposed
 //
