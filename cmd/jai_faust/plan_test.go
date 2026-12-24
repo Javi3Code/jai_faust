@@ -676,6 +676,7 @@ func TestSchemaServesPlanRowAndPreservesTheRest(t *testing.T) {
 		"scan", "up", "down", "status", "plan", "session", "hooks emit", "agent", "baseline", "delta", "check",
 		"guard", "diff check", "receipt verify",
 		"suite plan", "suite apply", "suite check", "suite lock",
+		"migrate check", "migrate plan", "migrate apply",
 		"grant", "launch", "job", "memory put", "memory get", "memory list", "acp connect", "mcp",
 		"audit show",
 	}
