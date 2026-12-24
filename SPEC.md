@@ -164,6 +164,17 @@ older than the manifest; a manifest failure carrying `unknown_field` also
 names `contract_generation`, so a stale binary can be told apart from a wrong
 manifest.
 
+**Migration boundary.** Capability grants are keyed by the capability
+fingerprint (§6): a change in the canonicalization of that fingerprint or in
+any declared capability field — or in the content of a file it references —
+invalidates existing grants and lock entries. Drift fails closed and is never
+silently migrated: `suite check` exits 2 with `grant_drift` / `lock_drift`
+naming the changed fields, and the runtime paths (`up`, `mcp --serve`) exit 5.
+Recovery is re-authorization — a human re-grants the new fingerprint — not an
+automatic upgrade. The product version (binary `--version`) and the
+document/schema version (manifest `version`, served contract) evolve
+independently; neither implies migration of the other.
+
 ## 9. Pointers
 
 - Detailed local spec: `docs/ai/SPEC.md` — unversioned scaffolding, gitignored, not shipped with releases.
