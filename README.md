@@ -18,6 +18,8 @@ jai_faust states what exists, what it needs, and whether the machine has
 granted it. The harness decides what to load; the contract decides what is
 allowed to load.
 
+The normative contract this binary implements is [SPEC.md](SPEC.md).
+
 In policy terms jai_faust is the PDP (policy decision point) and the harness
 the PEP (enforcement point) — a PDP the PEP ignores enforces nothing. One
 boundary is stated plainly, because it is where trust actually lives:
