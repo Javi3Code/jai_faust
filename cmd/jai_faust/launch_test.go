@@ -552,6 +552,166 @@ func TestLaunchChangedDeclarationRefusedUntilRegranted(t *testing.T) {
 	}
 }
 
+// ---- OQ4: launch resolves inheritance — a child with `inherits` and no own
+// cmd launches under the parent's cmd (previously exit 2 "declares no cmd").
+// findAgent resolves the EFFECTIVE declaration via manifest.ResolveAgentSpecs
+// before anything else; the missing-cmd exit 2 stays, but only after
+// resolution.
+
+func TestLaunchInheritsParentCmd(t *testing.T) {
+	bin := faustBin(t)
+	marker := filepath.Join(t.TempDir(), "launched.txt")
+	manifest := fmt.Sprintf(`version: 1
+name: demo
+short: demo
+purpose: inheritance launch test.
+path: "."
+tooling:
+  agents:
+    - name: parent
+      why: the base declaration
+      cmd: echo LAUNCHED-parent > %s; sleep 60
+      cwd: "."
+    - name: child
+      inherits: parent
+`, marker)
+	repo := fixtureRepo(t, manifest)
+	env := runtimeEnv(t)
+	grantAll(t, bin, repo, env)
+
+	r := runIn(t, bin, repo, env, "launch", "child", "--json")
+	if r.exit != 0 {
+		t.Fatalf("launch child (inherits, no own cmd) exit = %d, want 0 (stdout: %q stderr: %q)", r.exit, r.stdout, r.stderr)
+	}
+	data := envelopeData(t, r)
+	if data["agent"] != "child" {
+		t.Fatalf("data.agent = %v, want child", data["agent"])
+	}
+	if data["action"] != "started" {
+		t.Fatalf("data.action = %v, want started: %v", data["action"], data)
+	}
+	pid := data["pid"].(float64)
+	if pid <= 0 {
+		t.Fatalf("pid must be > 0: %v", data)
+	}
+	t.Cleanup(func() { syscall.Kill(int(pid), syscall.SIGKILL) })
+
+	// The child actually ran under the PARENT's cmd: the marker file exists.
+	waitFor(t, func() bool { return markerExists(marker) }, "inherited agent cmd must run (marker file)")
+
+	// The provisioning document carries the EFFECTIVE declaration: the
+	// parent's cmd verbatim and the parent's why (the child declares none).
+	doc := launchDocumentOf(t, r)
+	if doc["cmd"] != fmt.Sprintf("echo LAUNCHED-parent > %s; sleep 60", marker) {
+		t.Fatalf("doc.cmd = %v, want the inherited parent cmd", doc["cmd"])
+	}
+	if doc["why"] != "the base declaration" {
+		t.Fatalf("doc.why = %v, want the inherited parent why", doc["why"])
+	}
+	if doc["agent"] != "child" {
+		t.Fatalf("doc.agent = %v, want child (identity is always the child's)", doc["agent"])
+	}
+
+	// The pidfile is keyed by the child, not the parent.
+	files := agentStateFiles(t, env)
+	var pidCount int
+	for _, f := range files {
+		if strings.HasSuffix(f, ".pid") {
+			pidCount++
+		}
+	}
+	if pidCount != 1 {
+		t.Fatalf("expected exactly 1 pidfile, got %v", files)
+	}
+}
+
+// ---- OQ4/S5: fail-closed staleness — editing the agent-spec members
+// (constraints, capabilities, references, id) of a granted agent changes the
+// agents/<name> fingerprint: the next launch exits 5 capability_not_granted
+// with no spawn (the marker is not rewritten) and the old child untouched.
+
+func TestLaunchAgentSpecEditStalesGrantExit5NoSpawn(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(string) string
+	}{
+		{"constraints", func(s string) string {
+			return strings.Replace(s, "      cwd: \".\"\n      env:",
+				"      cwd: \".\"\n      constraints:\n        deny_paths:\n          - secrets/**\n      env:", 1)
+		}},
+		{"capabilities", func(s string) string {
+			return strings.Replace(s, "      when: on demand\n",
+				"      when: on demand\n      capabilities:\n        - git\n", 1)
+		}},
+		{"references", func(s string) string {
+			return strings.Replace(s, "      when: on demand\n",
+				"      when: on demand\n      references:\n        - README.md\n", 1)
+		}},
+		{"id", func(s string) string {
+			return strings.Replace(s, "      when: on demand\n",
+				"      when: on demand\n      id: worker-v1\n", 1)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := faustBin(t)
+			marker := filepath.Join(t.TempDir(), "launched.txt")
+			// Append-mode marker: a second spawn would add a line, so the
+			// marker content proves whether the agent ran again.
+			manifest := strings.Replace(launchManifest(t, marker), "echo LAUNCHED-worker >", "echo LAUNCHED-worker >>", 1)
+			repo := fixtureRepo(t, manifest)
+			if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# demo\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			env := runtimeEnv(t)
+			grantAll(t, bin, repo, env)
+
+			first := runIn(t, bin, repo, env, "launch", "worker", "--json")
+			if first.exit != 0 {
+				t.Fatalf("first launch exit = %d (stdout: %q)", first.exit, first.stdout)
+			}
+			pid1 := envelopeData(t, first)["pid"].(float64)
+			t.Cleanup(func() { syscall.Kill(int(pid1), syscall.SIGKILL) })
+			waitFor(t, func() bool { return markerExists(marker) }, "agent cmd must run (marker file)")
+			before, err := os.ReadFile(marker)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			changed := tc.edit(manifest)
+			if changed == manifest {
+				t.Fatalf("%s: the fixture no longer contains the text this case edits", tc.name)
+			}
+			if err := os.WriteFile(filepath.Join(repo, "jai_faust.yml"), []byte(changed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			r := runIn(t, bin, repo, env, "launch", "worker", "--json")
+			if r.exit != 5 {
+				t.Fatalf("launch after %s edit exit = %d, want 5 (stdout: %q)", tc.name, r.exit, r.stdout)
+			}
+			var envDoc map[string]any
+			json.Unmarshal([]byte(r.stdout), &envDoc)
+			errObj, _ := envDoc["error"].(map[string]any)
+			if errObj == nil || errObj["code"] != "capability_not_granted" {
+				t.Fatalf("error.code wrong: %v", envDoc["error"])
+			}
+			// No spawn: the marker was not rewritten.
+			after, err := os.ReadFile(marker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != string(before) {
+				t.Fatalf("%s edit: the agent must NOT spawn again (marker %q -> %q)", tc.name, before, after)
+			}
+			// The old child is untouched (not signalled): still alive.
+			if !pidAlive(int(pid1)) {
+				t.Fatalf("the running agent %d must NOT be signalled on a declaration change", int(pid1))
+			}
+		})
+	}
+}
+
 // ---- spawn failure exits 4 (a cwd that cannot be entered) ----
 
 func TestLaunchSpawnFailureExit4(t *testing.T) {
