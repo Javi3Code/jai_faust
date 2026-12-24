@@ -1,0 +1,177 @@
+# Historical fixture — v1.4.0. Added at this version (CHANGELOG 1.4.0):
+# the restrict-only agent_profile surface (deny_paths, deny_commands,
+# deny_classes, why). Everything else is the v1.3 surface carried over.
+version: 1
+name: acme-api
+short: acme
+purpose: Go HTTP API for the Acme billing product (v1.4 contract).
+path: "."
+stack:
+  - go
+  - postgres
+commands:
+  build: go build ./...
+  lint: golangci-lint run
+  run: acme-api serve
+  test:
+    cmd: go test ./... -race
+    timeout_s: 900
+    env:
+      ACME_ENV: local
+    stdin_mode: close
+    max_output_bytes: 65536
+    require_tools:
+      - golangci-lint
+services:
+  - name: db
+    cmd: docker compose up postgres
+    readiness:
+      port: 5432
+    stop:
+      signal: SIGTERM
+      timeout_s: 20
+  - name: worker
+    cmd: acme-worker
+    readiness:
+      log:
+        pattern: "worker ready"
+        stream: stdout
+boundaries:
+  deny_paths:
+    - pattern: "secrets/**"
+      why: "credentials must never be read by an agent."
+  deny_commands:
+    - pattern: "git push --force"
+      why: "a force-push rewrites shared history."
+agent_profile:
+  deny_paths:
+    - vendor/**
+  deny_commands:
+    - git reset --hard
+  deny_classes:
+    - ci_workflows
+  why: "restrict-only overlay for untrusted agents."
+tooling:
+  mcp:
+    - name: postgres
+      transport: stdio
+      command: npx
+      args: ["-y", "server", "${REPO_ROOT}"]
+      env_allow:
+        - PGHOST
+  skills:
+    - skills/acme/SKILL.md
+  subagents:
+    - name: helper
+      path: agents/helper.md
+      description: "A helper subagent for scoped tasks."
+  agents:
+    - name: reviewer
+      why: "reviews diffs before merge."
+      when: "pre-merge"
+      cmd: acme-review
+      cwd: "."
+      env:
+        REVIEW_MODE: strict
+  permissions:
+    allow:
+      - golangci-lint
+    deny:
+      - rm
+  model:
+    hint: fast
+    reason: "routine reviews do not need a large model."
+tools:
+  allowed:
+    - name: golangci-lint
+      why: "the sanctioned linter."
+      cost: cheap
+      when: "pre-commit"
+  denied:
+    - curl
+handoff:
+  must_report:
+    - changed_files
+    - proof
+context:
+  links:
+    - title: Runbook
+      url: https://wiki.internal.acme.dev/runbooks/acme-api
+  docs:
+    - docs/guide.md
+  tasks:
+    - id: guard-rules
+      triggers:
+        - guard rule
+        - deny_paths
+      sections:
+        - boundaries
+        - commands
+        - context
+      hints:
+        - "check the always-blocked tier first."
+      rules:
+        - git_hooks
+      budget_tokens: 600
+procedures:
+  - id: release-checklist
+    triggers:
+      - "release-*"
+    match: glob
+    when: task_match
+    path: docs/procedures/release.md
+hooks:
+  pre_commit: scripts/pre-commit.sh
+  pre_push:
+    cmd: scripts/pre-push.sh
+  ci: scripts/ci.sh
+harness:
+  - kind: deterministic
+    gate: guard
+  - kind: probabilistic
+    stage: llm
+    when: task_match
+acp:
+  enabled: true
+  endpoint: http://localhost:7331
+  protocol: "1"
+  env_policy: minimal
+  capabilities:
+    - streaming
+memory:
+  backend: file
+  endpoint: memory/acme
+  scope: repo
+  ttl_seconds: 3600
+budgets:
+  max_tokens: 12000
+  max_commands: 500
+  max_wall_seconds: 3600
+  max_writes_bytes: 1048576
+prompts:
+  - id: onboarding
+    triggers:
+      - onboarding
+      - start
+    match: substring
+    when: task_match
+    text: "Read docs/guide.md before changing code."
+jobs:
+  - id: migrate
+    cmd: acme-migrate up
+    cwd: "."
+    env:
+      MIGRATE_ENV: local
+    when: check_failed
+setup:
+  dependencies:
+    language: go
+    version: "1.22"
+    package_manager: go
+  environment:
+    - GOFLAGS=-mod=readonly
+  validation_commands:
+    - go build ./...
+verification:
+  checks:
+    - go build ./...
