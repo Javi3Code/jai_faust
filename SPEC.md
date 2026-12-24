@@ -193,6 +193,26 @@ above — referenced, not restated.
 | Grants | `grants.yml` machine-owned, `0600`, keyed by capability fingerprint; drift fails closed | Changing the key scheme, ownership, or drift semantics |
 | Composition | §7 semantics frozen: nearest-wins, list replacement, `composition_cycle` / `composition_depth` (exit 2) | Changing merge order, the replacement rule, or the cycle/depth codes |
 
+**Per-surface validation depth.** Surfaces read the manifest at different
+depths, and the split is contractual (Q5, odd/tasks/faust-v2.0.0.md):
+
+- **Verdict surfaces** — the CLI `guard` (every stage) and the MCP
+  `guard_verdict` tool — run `validate.Run` (strict decode plus the §3.5
+  semantic checks) before compiling boundaries. A manifest that decodes but
+  fails validation is refused fail-closed: the CLI exits 2 with no verdict,
+  the MCP tool returns an error result with no verdict. Verdict surfaces
+  must agree.
+- **Composition surfaces** — `session/` — are decode-only (`manifest.Parse`):
+  a semantically-dirty-but-decodable manifest still composes a session
+  document. Semantic validity is validate's job, never the composition
+  face's.
+- `pkg/faust` exposes both faces: `faust.Validate` at verdict depth, the
+  composition API at decode depth.
+
+Pinned differentially by `cmd/jai_faust/surface_depth_test.go` and by
+`internal/mcpserver/guard_verdict_test.go` (valid-manifest verdict bytes stay
+byte-identical across the alignment).
+
 ## 9. Agent Spec
 
 A Faust agent is a declarative entry of `tooling.agents[]` — identity,
