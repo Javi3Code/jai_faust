@@ -155,12 +155,17 @@ func validateComposition(c *Composition) []Issue {
 // relative to its directory, and its own path seeds the cycle-detection
 // chain (a ref resolving to it is composition_cycle).
 //
+// The composed result is a defensive deep copy: it never aliases m or any
+// ref's manifest, so mutating it never changes an input (S4 of
+// odd/tasks/faust-lts-consolidation.md).
+//
 // A manifest without the section, or with an empty refs list, is returned
 // unchanged (identity, no issues): the member is additive and absent is the
-// byte-identical default. Every failure — an unreadable ref, a ref that does
-// not parse, a cycle, a chain beyond CompositionMaxDepth — is returned as
-// Issues (exit 2 at every manifest reader), fail closed: no partial
-// effective manifest is ever returned alongside issues.
+// byte-identical default — the identity path returns the caller's own
+// document, which the caller owns. Every failure — an unreadable ref, a ref
+// that does not parse, a cycle, a chain beyond CompositionMaxDepth — is
+// returned as Issues (exit 2 at every manifest reader), fail closed: no
+// partial effective manifest is ever returned alongside issues.
 func ResolveComposition(m *Manifest, manifestPath string) (*Manifest, []Issue) {
 	composed, _, issues := ResolveCompositionWithProvenance(m, manifestPath)
 	return composed, issues
@@ -172,7 +177,8 @@ func ResolveComposition(m *Manifest, manifestPath string) (*Manifest, []Issue) {
 // of the composed document) and the issues. The resolution semantics are
 // exactly ResolveComposition's — nearest-wins, list replacement, cycle
 // detection and the depth bound are unchanged; the provenance only observes
-// the merge.
+// the merge. The composed result is a defensive deep copy that never aliases
+// the inputs, exactly like ResolveComposition's.
 //
 // A manifest without the section, or with an empty refs list, is returned
 // unchanged with a nil provenance (identity, no issues): the member is
@@ -379,8 +385,12 @@ type memberClaims map[string]int
 // an empty result — the session layer's section-presence rule), a non-empty
 // map or a non-zero scalar. LIST members are REPLACED wholesale by the nearest
 // layer that declares them, never concatenated; a section is composed as a
-// whole from the one layer that declares it. Values are shared, not copied: the
-// composed manifest is read-only downstream.
+// whole from the one layer that declares it. The layer is deep-copied before
+// it merges (deepCopyManifest), so the composed manifest never aliases any
+// input manifest: mutating a composed result never changes a layer — the
+// defensive copy is the composition boundary's guarantee (S4 of
+// odd/tasks/faust-lts-consolidation.md), not a read-only rule the caller has
+// to remember.
 //
 // When claims is non-nil, it records for each member it sets the index of the
 // layer (layer) whose declaration won. The claim is recorded
@@ -389,6 +399,10 @@ type memberClaims map[string]int
 // survived, which is exactly the layer that set it last (merge order is
 // farthest-first, so the last setter is the nearest layer that declares it).
 func mergeLayerTracked(dst, src *Manifest, claims memberClaims, layer int) {
+	// Defensive copy at the composition boundary: the merge consumes a fresh
+	// deep copy of the layer, so every member dst takes is a value the layer
+	// does not share — the composed manifest never aliases its inputs.
+	src = deepCopyManifest(src)
 	claim := func(name string) {
 		if claims != nil {
 			claims[name] = layer
@@ -502,4 +516,596 @@ func mergeLayerTracked(dst, src *Manifest, claims memberClaims, layer int) {
 		dst.RegistrySignature = src.RegistrySignature
 		claim("registry_signature")
 	}
+}
+
+// ── defensive deep copy (S4 of odd/tasks/faust-lts-consolidation.md) ───────
+//
+// The composition boundary guarantees the composed effective manifest never
+// aliases its inputs: mergeLayerTracked deep-copies every layer before it
+// merges, so mutating a composed result never changes an input manifest. The
+// copy is exhaustive — every slice, map, pointer and nested section of the
+// Manifest is a fresh value — and content-preserving: the copy encodes
+// byte-identically to its source, so the fingerprint semantics are unchanged.
+
+// deepCopyManifest returns a deep copy of m: every slice, map, pointer and
+// nested section is a fresh value, so the copy never aliases m. A nil manifest
+// copies to nil.
+func deepCopyManifest(m *Manifest) *Manifest {
+	if m == nil {
+		return nil
+	}
+	c := &Manifest{
+		Version:           m.Version,
+		Name:              m.Name,
+		Short:             m.Short,
+		Purpose:           m.Purpose,
+		Path:              m.Path,
+		Stack:             copyStrings(m.Stack),
+		RegistrySignature: m.RegistrySignature,
+	}
+	if m.Commands != nil {
+		c.Commands = make(map[string]*Command, len(m.Commands))
+		for k, v := range m.Commands {
+			c.Commands[k] = copyCommand(v)
+		}
+	}
+	c.Services = copyServices(m.Services)
+	c.Boundaries = copyBoundaries(m.Boundaries)
+	c.Tooling = copyTooling(m.Tooling)
+	c.Tools = copyTools(m.Tools)
+	c.Handoff = copyHandoff(m.Handoff)
+	c.Context = copyContext(m.Context)
+	c.Prompts = copyPrompts(m.Prompts)
+	c.Jobs = copyJobs(m.Jobs)
+	c.Procedures = copyProcedures(m.Procedures)
+	c.Hooks = copyHooks(m.Hooks)
+	c.Harness = copyHarness(m.Harness)
+	c.ACP = copyACP(m.ACP)
+	c.Memory = copyMemory(m.Memory)
+	c.Setup = copySetup(m.Setup)
+	c.Verification = copyVerification(m.Verification)
+	c.Budgets = copyBudgets(m.Budgets)
+	c.AgentProfile = copyAgentProfile(m.AgentProfile)
+	c.Audit = copyAudit(m.Audit)
+	c.Guard = copyGuard(m.Guard)
+	c.Composition = copyComposition(m.Composition)
+	c.Profiles = copyProfiles(m.Profiles)
+	return c
+}
+
+// copyStrings copies a string slice, preserving the nil/empty distinction.
+func copyStrings(s []string) []string {
+	if s == nil {
+		return nil
+	}
+	out := make([]string, len(s))
+	copy(out, s)
+	return out
+}
+
+// copyStringMap copies a string map, preserving the nil/empty distinction.
+func copyStringMap(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// copyIntPtr copies an *int, preserving nil.
+func copyIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// copyBoolPtr copies a *bool, preserving nil.
+func copyBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// copyAny copies one decoded YAML value: scalar values are immutable and pass
+// through; maps and slices are copied recursively, so a nested structure never
+// aliases its source.
+func copyAny(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[k] = copyAny(val)
+		}
+		return out
+	case []any:
+		if t == nil {
+			return []any(nil)
+		}
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = copyAny(val)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// copyAnySlice copies a slice of decoded YAML values (HTTPProbe.ExpectStatus),
+// preserving the nil/empty distinction.
+func copyAnySlice(s []any) []any {
+	if s == nil {
+		return nil
+	}
+	out := make([]any, len(s))
+	for i, v := range s {
+		out[i] = copyAny(v)
+	}
+	return out
+}
+
+// copyCommand copies one commands.<key> entry.
+func copyCommand(c *Command) *Command {
+	if c == nil {
+		return nil
+	}
+	return &Command{
+		Shorthand:      c.Shorthand,
+		Cmd:            c.Cmd,
+		Cwd:            c.Cwd,
+		TimeoutS:       copyIntPtr(c.TimeoutS),
+		Env:            copyStringMap(c.Env),
+		StdinMode:      c.StdinMode,
+		MaxOutputBytes: copyIntPtr(c.MaxOutputBytes),
+		RequireTools:   copyStrings(c.RequireTools),
+	}
+}
+
+// copyServices copies the services list.
+func copyServices(services []Service) []Service {
+	if services == nil {
+		return nil
+	}
+	out := make([]Service, len(services))
+	for i, s := range services {
+		out[i] = Service{
+			Name: s.Name,
+			Cmd:  s.Cmd,
+			Cwd:  s.Cwd,
+			Env:  copyStringMap(s.Env),
+			Readiness: Readiness{
+				Port: copyIntPtr(s.Readiness.Port),
+				HTTP: copyHTTPProbe(s.Readiness.HTTP),
+				Log:  copyLogProbe(s.Readiness.Log),
+			},
+			Stop:       copyStop(s.Stop),
+			CheckInput: s.CheckInput,
+		}
+	}
+	return out
+}
+
+// copyHTTPProbe copies one readiness http probe.
+func copyHTTPProbe(p *HTTPProbe) *HTTPProbe {
+	if p == nil {
+		return nil
+	}
+	return &HTTPProbe{URL: p.URL, ExpectStatus: copyAnySlice(p.ExpectStatus)}
+}
+
+// copyLogProbe copies one readiness log probe.
+func copyLogProbe(p *LogProbe) *LogProbe {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	return &c
+}
+
+// copyStop copies one service stop directive.
+func copyStop(s *Stop) *Stop {
+	if s == nil {
+		return nil
+	}
+	return &Stop{Signal: s.Signal, TimeoutS: copyIntPtr(s.TimeoutS)}
+}
+
+// copyBoundaries copies the boundaries section, including the why maps and the
+// class/protected lists.
+func copyBoundaries(b *Boundaries) *Boundaries {
+	if b == nil {
+		return nil
+	}
+	return &Boundaries{
+		DenyPaths:         copyStrings(b.DenyPaths),
+		DenyCommands:      copyStrings(b.DenyCommands),
+		DenyPathWhys:      copyStringMap(b.DenyPathWhys),
+		DenyCommandWhys:   copyStringMap(b.DenyCommandWhys),
+		DenyClasses:       copyStrings(b.DenyClasses),
+		ProtectedPaths:    copyStrings(b.ProtectedPaths),
+		ProtectedPathWhys: copyStringMap(b.ProtectedPathWhys),
+	}
+}
+
+// copyTooling copies the tooling section.
+func copyTooling(t *Tooling) *Tooling {
+	if t == nil {
+		return nil
+	}
+	out := &Tooling{Skills: copyStrings(t.Skills)}
+	if t.MCP != nil {
+		out.MCP = make([]MCPServer, len(t.MCP))
+		for i, s := range t.MCP {
+			out.MCP[i] = MCPServer{
+				Name:      s.Name,
+				Transport: s.Transport,
+				Command:   s.Command,
+				Args:      copyStrings(s.Args),
+				URL:       s.URL,
+				EnvAllow:  copyStrings(s.EnvAllow),
+				Tools:     copyMCPTools(s.Tools),
+			}
+		}
+	}
+	if t.Subagents != nil {
+		out.Subagents = make([]Subagent, len(t.Subagents))
+		copy(out.Subagents, t.Subagents)
+	}
+	if t.Agents != nil {
+		out.Agents = make([]AgentDecl, len(t.Agents))
+		for i, a := range t.Agents {
+			out.Agents[i] = AgentDecl{
+				Name:         a.Name,
+				Why:          a.Why,
+				When:         a.When,
+				Cmd:          a.Cmd,
+				Cwd:          a.Cwd,
+				Env:          copyStringMap(a.Env),
+				ID:           a.ID,
+				Version:      a.Version,
+				Description:  a.Description,
+				Capabilities: copyStrings(a.Capabilities),
+				References:   copyStrings(a.References),
+				Constraints:  copyAgentProfile(a.Constraints),
+				Inherits:     a.Inherits,
+			}
+		}
+	}
+	if t.Permissions != nil {
+		out.Permissions = &Permissions{
+			Allow: copyStrings(t.Permissions.Allow),
+			Deny:  copyStrings(t.Permissions.Deny),
+		}
+	}
+	if t.Model != nil {
+		out.Model = &Model{Hint: t.Model.Hint, Reason: t.Model.Reason}
+	}
+	return out
+}
+
+// copyMCPTools copies one MCP server's declared tool identities.
+func copyMCPTools(tools []MCPTool) []MCPTool {
+	if tools == nil {
+		return nil
+	}
+	out := make([]MCPTool, len(tools))
+	for i, t := range tools {
+		out[i] = MCPTool{
+			Name:        t.Name,
+			Description: t.Description,
+			InputSchema: copyStringAnyMap(t.InputSchema),
+		}
+	}
+	return out
+}
+
+// copyStringAnyMap copies a map of decoded YAML values (MCPTool.InputSchema).
+func copyStringAnyMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = copyAny(v)
+	}
+	return out
+}
+
+// copyAgentProfile copies one restrict-only profile (agent_profile and the
+// per-agent constraints member share the type).
+func copyAgentProfile(p *AgentProfile) *AgentProfile {
+	if p == nil {
+		return nil
+	}
+	return &AgentProfile{
+		DenyPaths:    copyStrings(p.DenyPaths),
+		DenyCommands: copyStrings(p.DenyCommands),
+		DenyClasses:  copyStrings(p.DenyClasses),
+		Why:          p.Why,
+	}
+}
+
+// copyTools copies the tools section.
+func copyTools(t *Tools) *Tools {
+	if t == nil {
+		return nil
+	}
+	out := &Tools{Denied: copyStrings(t.Denied)}
+	if t.Allowed != nil {
+		out.Allowed = make([]ToolEntry, len(t.Allowed))
+		copy(out.Allowed, t.Allowed)
+	}
+	return out
+}
+
+// copyHandoff copies the handoff section.
+func copyHandoff(h *Handoff) *Handoff {
+	if h == nil {
+		return nil
+	}
+	return &Handoff{MustReport: copyStrings(h.MustReport)}
+}
+
+// copyContext copies the context section.
+func copyContext(c *Context) *Context {
+	if c == nil {
+		return nil
+	}
+	out := &Context{Docs: copyStrings(c.Docs)}
+	if c.Links != nil {
+		out.Links = make([]Link, len(c.Links))
+		copy(out.Links, c.Links)
+	}
+	if c.Tasks != nil {
+		out.Tasks = make([]ContextTask, len(c.Tasks))
+		for i, t := range c.Tasks {
+			out.Tasks[i] = ContextTask{
+				ID:           t.ID,
+				Triggers:     copyStrings(t.Triggers),
+				Sections:     copyStrings(t.Sections),
+				Hints:        copyStrings(t.Hints),
+				Rules:        copyStrings(t.Rules),
+				BudgetTokens: copyIntPtr(t.BudgetTokens),
+			}
+		}
+	}
+	return out
+}
+
+// copyPrompts copies the prompts list.
+func copyPrompts(prompts []Prompt) []Prompt {
+	if prompts == nil {
+		return nil
+	}
+	out := make([]Prompt, len(prompts))
+	for i, p := range prompts {
+		out[i] = Prompt{
+			ID:       p.ID,
+			Triggers: copyStrings(p.Triggers),
+			Match:    p.Match,
+			When:     p.When,
+			Text:     p.Text,
+		}
+	}
+	return out
+}
+
+// copyJobs copies the jobs list.
+func copyJobs(jobs []Job) []Job {
+	if jobs == nil {
+		return nil
+	}
+	out := make([]Job, len(jobs))
+	for i, j := range jobs {
+		out[i] = Job{
+			ID:        j.ID,
+			Cmd:       j.Cmd,
+			Cwd:       j.Cwd,
+			Env:       copyStringMap(j.Env),
+			DependsOn: copyStrings(j.DependsOn),
+			When:      j.When,
+		}
+	}
+	return out
+}
+
+// copyProcedures copies the procedures list.
+func copyProcedures(procedures []Procedure) []Procedure {
+	if procedures == nil {
+		return nil
+	}
+	out := make([]Procedure, len(procedures))
+	for i, p := range procedures {
+		out[i] = Procedure{
+			ID:       p.ID,
+			Triggers: copyStrings(p.Triggers),
+			Match:    p.Match,
+			When:     p.When,
+			Path:     p.Path,
+		}
+	}
+	return out
+}
+
+// copyHooks copies the hooks section.
+func copyHooks(h *Hooks) *Hooks {
+	if h == nil {
+		return nil
+	}
+	return &Hooks{
+		PreCommit: copyHookEntry(h.PreCommit),
+		PrePush:   copyHookEntry(h.PrePush),
+		Ci:        copyHookEntry(h.Ci),
+	}
+}
+
+// copyHookEntry copies one hooks entry.
+func copyHookEntry(h *HookEntry) *HookEntry {
+	if h == nil {
+		return nil
+	}
+	return &HookEntry{Shorthand: h.Shorthand, Cmd: h.Cmd}
+}
+
+// copyHarness copies the harness stages list.
+func copyHarness(stages []HarnessStage) []HarnessStage {
+	if stages == nil {
+		return nil
+	}
+	out := make([]HarnessStage, len(stages))
+	for i, s := range stages {
+		out[i] = HarnessStage{
+			Kind:         s.Kind,
+			Gate:         s.Gate,
+			Stage:        s.Stage,
+			When:         s.When,
+			Endpoint:     s.Endpoint,
+			Prompt:       s.Prompt,
+			BudgetTokens: copyIntPtr(s.BudgetTokens),
+		}
+	}
+	return out
+}
+
+// copyACP copies the acp section.
+func copyACP(a *ACP) *ACP {
+	if a == nil {
+		return nil
+	}
+	return &ACP{
+		Enabled:      copyBoolPtr(a.Enabled),
+		Endpoint:     a.Endpoint,
+		Protocol:     a.Protocol,
+		Capabilities: copyStrings(a.Capabilities),
+		EnvPolicy:    a.EnvPolicy,
+	}
+}
+
+// copyMemory copies the memory section.
+func copyMemory(m *Memory) *Memory {
+	if m == nil {
+		return nil
+	}
+	return &Memory{
+		Backend:    m.Backend,
+		Endpoint:   m.Endpoint,
+		Scope:      m.Scope,
+		TTLSeconds: copyIntPtr(m.TTLSeconds),
+	}
+}
+
+// copySetup copies the setup section.
+func copySetup(s *Setup) *Setup {
+	if s == nil {
+		return nil
+	}
+	return &Setup{
+		Dependencies: Dependencies{
+			Language:       s.Dependencies.Language,
+			Version:        s.Dependencies.Version,
+			PackageManager: s.Dependencies.PackageManager,
+		},
+		Environment:        copyStrings(s.Environment),
+		ValidationCommands: copyStrings(s.ValidationCommands),
+	}
+}
+
+// copyVerification copies the verification section.
+func copyVerification(v *Verification) *Verification {
+	if v == nil {
+		return nil
+	}
+	return &Verification{Checks: copyStrings(v.Checks)}
+}
+
+// copyBudgets copies the budgets section.
+func copyBudgets(b *Budgets) *Budgets {
+	if b == nil {
+		return nil
+	}
+	return &Budgets{
+		MaxTokens:      copyIntPtr(b.MaxTokens),
+		MaxCommands:    copyIntPtr(b.MaxCommands),
+		MaxWallSeconds: copyIntPtr(b.MaxWallSeconds),
+		MaxWritesBytes: copyIntPtr(b.MaxWritesBytes),
+	}
+}
+
+// copyAudit copies the audit section.
+func copyAudit(a *Audit) *Audit {
+	if a == nil {
+		return nil
+	}
+	return &Audit{Policy: a.Policy}
+}
+
+// copyGuard copies the guard section.
+func copyGuard(g *Guard) *Guard {
+	if g == nil {
+		return nil
+	}
+	return &Guard{Mode: g.Mode}
+}
+
+// copyComposition copies the composition section.
+func copyComposition(c *Composition) *Composition {
+	if c == nil {
+		return nil
+	}
+	return &Composition{Refs: copyStrings(c.Refs)}
+}
+
+// copyProfiles copies the profiles list: each profile is a full faust-yaml
+// fragment, copied with the same exhaustive helpers as the manifest itself.
+func copyProfiles(profiles []Profile) []Profile {
+	if profiles == nil {
+		return nil
+	}
+	out := make([]Profile, len(profiles))
+	for i, p := range profiles {
+		out[i] = Profile{
+			Name:              p.Name,
+			Inherits:          copyStrings(p.Inherits),
+			Version:           copyIntPtr(p.Version),
+			Short:             p.Short,
+			Purpose:           p.Purpose,
+			Path:              p.Path,
+			Stack:             copyStrings(p.Stack),
+			Services:          copyServices(p.Services),
+			Boundaries:        copyBoundaries(p.Boundaries),
+			Tooling:           copyTooling(p.Tooling),
+			Tools:             copyTools(p.Tools),
+			Handoff:           copyHandoff(p.Handoff),
+			Context:           copyContext(p.Context),
+			Prompts:           copyPrompts(p.Prompts),
+			Jobs:              copyJobs(p.Jobs),
+			Procedures:        copyProcedures(p.Procedures),
+			Hooks:             copyHooks(p.Hooks),
+			Harness:           copyHarness(p.Harness),
+			Memory:            copyMemory(p.Memory),
+			ACP:               copyACP(p.ACP),
+			Setup:             copySetup(p.Setup),
+			Verification:      copyVerification(p.Verification),
+			Budgets:           copyBudgets(p.Budgets),
+			AgentProfile:      copyAgentProfile(p.AgentProfile),
+			Audit:             copyAudit(p.Audit),
+			Guard:             copyGuard(p.Guard),
+			Composition:       copyComposition(p.Composition),
+			RegistrySignature: p.RegistrySignature,
+		}
+		if p.Commands != nil {
+			out[i].Commands = make(map[string]*Command, len(p.Commands))
+			for k, v := range p.Commands {
+				out[i].Commands[k] = copyCommand(v)
+			}
+		}
+	}
+	return out
 }

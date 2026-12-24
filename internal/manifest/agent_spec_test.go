@@ -936,3 +936,161 @@ func TestResolveAgentSpecsDefensiveErrors(t *testing.T) {
 		t.Fatalf("the resolver must not mutate its input: %+v vs %+v", input[1], before)
 	}
 }
+
+// ---- L4 of odd/tasks/faust-lts-consolidation.md: the resolution boundary
+// never aliases (the S4 class on the agent-resolution axis) ----
+//
+// ResolveAgentSpecs must guarantee exactly what the composition boundary
+// guarantees: the effective declarations it returns never alias the input
+// declarations or each other. Mutating a resolved declaration's Env,
+// Capabilities, References or Constraints must never change the input
+// declarations, the parent's resolved declaration or the child's resolved
+// declaration — in either direction.
+
+const agentSpecAliasingManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+tooling:
+  agents:
+    - name: parent
+      env:
+        MODE: release
+      capabilities:
+        - tools/go
+      references:
+        - contracts/reviewer.yml
+      constraints:
+        deny_paths:
+          - "ops/prod/**"
+        why: parent restrictions
+    - name: child
+      inherits: parent
+      capabilities:
+        - tools/node
+`
+
+func TestResolveAgentSpecsEffectiveDeclarationsDoNotAlias(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	m, issues := Parse([]byte(agentSpecAliasingManifest))
+	if len(issues) != 0 {
+		t.Fatalf("Parse issues: %v", issues)
+	}
+	resolved, issues := ResolveAgentSpecs(m.Tooling.Agents)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs issues: %v", issues)
+	}
+	if len(resolved) != 2 {
+		t.Fatalf("resolved length = %d, want 2", len(resolved))
+	}
+
+	// Mutate every reference member of the CHILD's effective declaration.
+	resolved[1].Env["INJECTED"] = "x"
+	resolved[1].Capabilities[0] = "MUTATED-CHILD-CAP"
+	resolved[1].References[0] = "MUTATED-CHILD-REF"
+	resolved[1].Constraints.DenyPaths[0] = "MUTATED-CHILD-PATH"
+	resolved[1].Constraints.Why = "MUTATED-CHILD-WHY"
+
+	// The parent's resolved declaration must be untouched.
+	p := resolved[0]
+	if _, ok := p.Env["INJECTED"]; ok {
+		t.Fatalf("mutating the child's Env changed the parent's resolved Env: %v", p.Env)
+	}
+	if p.Env["MODE"] != "release" {
+		t.Fatalf("the parent's resolved Env lost its own value: %v", p.Env)
+	}
+	if p.Capabilities[0] != "tools/go" {
+		t.Fatalf("mutating the child's Capabilities changed the parent's resolved Capabilities: %v", p.Capabilities)
+	}
+	if p.References[0] != "contracts/reviewer.yml" {
+		t.Fatalf("mutating the child's References changed the parent's resolved References: %v", p.References)
+	}
+	if p.Constraints.DenyPaths[0] != "ops/prod/**" || p.Constraints.Why != "parent restrictions" {
+		t.Fatalf("mutating the child's Constraints changed the parent's resolved Constraints: %+v", p.Constraints)
+	}
+
+	// The INPUT declarations must be untouched too (the resolution boundary
+	// deep-copies: a resolved declaration never aliases its input).
+	inParent := m.Tooling.Agents[0]
+	if _, ok := inParent.Env["INJECTED"]; ok {
+		t.Fatalf("mutating the child's Env changed the input parent declaration's Env: %v", inParent.Env)
+	}
+	if inParent.Capabilities[0] != "tools/go" || inParent.References[0] != "contracts/reviewer.yml" {
+		t.Fatalf("mutating the child's lists changed the input parent declaration's lists: %v %v",
+			inParent.Capabilities, inParent.References)
+	}
+	if inParent.Constraints == nil || inParent.Constraints.DenyPaths[0] != "ops/prod/**" ||
+		inParent.Constraints.Why != "parent restrictions" {
+		t.Fatalf("mutating the child's Constraints changed the input parent declaration's Constraints: %+v", inParent.Constraints)
+	}
+	inChild := m.Tooling.Agents[1]
+	if inChild.Capabilities[0] != "tools/node" {
+		t.Fatalf("mutating the child's resolved Capabilities changed the input child declaration's Capabilities: %v", inChild.Capabilities)
+	}
+
+	// Vice versa: mutating the PARENT's resolved declaration must not change
+	// the child's resolved declaration.
+	resolved[0].Env["INJECTED2"] = "y"
+	resolved[0].Capabilities[0] = "MUTATED-PARENT-CAP"
+	resolved[0].References[0] = "MUTATED-PARENT-REF"
+	resolved[0].Constraints.DenyPaths[0] = "MUTATED-PARENT-PATH"
+	resolved[0].Constraints.Why = "MUTATED-PARENT-WHY"
+
+	c := resolved[1]
+	if _, ok := c.Env["INJECTED2"]; ok {
+		t.Fatalf("mutating the parent's Env changed the child's resolved Env: %v", c.Env)
+	}
+	if c.Capabilities[0] != "MUTATED-CHILD-CAP" {
+		t.Fatalf("mutating the parent's Capabilities changed the child's resolved Capabilities: %v", c.Capabilities)
+	}
+	if c.References[0] != "MUTATED-CHILD-REF" {
+		t.Fatalf("mutating the parent's References changed the child's resolved References: %v", c.References)
+	}
+	if c.Constraints.DenyPaths[0] != "MUTATED-CHILD-PATH" || c.Constraints.Why != "MUTATED-CHILD-WHY" {
+		t.Fatalf("mutating the parent's Constraints changed the child's resolved Constraints: %+v", c.Constraints)
+	}
+}
+
+// TestResolveAgentSpecsDeterministic: resolving the same input twice yields
+// identical results, and mutating a resolved declaration never leaks into a
+// later resolution of the same input.
+func TestResolveAgentSpecsDeterministic(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	m, issues := Parse([]byte(agentSpecAliasingManifest))
+	if len(issues) != 0 {
+		t.Fatalf("Parse issues: %v", issues)
+	}
+	first, issues := ResolveAgentSpecs(m.Tooling.Agents)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs issues: %v", issues)
+	}
+	second, issues := ResolveAgentSpecs(m.Tooling.Agents)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs issues: %v", issues)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("resolving twice must yield identical results:\nfirst:  %+v\nsecond: %+v", first, second)
+	}
+
+	// Mutate every reference member of the first result, then resolve again:
+	// the new result must equal the pristine second resolution.
+	first[0].Env["INJECTED"] = "x"
+	first[0].Capabilities[0] = "MUTATED"
+	first[0].References[0] = "MUTATED"
+	first[0].Constraints.DenyPaths[0] = "MUTATED"
+	first[0].Constraints.Why = "MUTATED"
+	first[1].Env["INJECTED"] = "x"
+	first[1].Capabilities[0] = "MUTATED"
+	first[1].References[0] = "MUTATED"
+	first[1].Constraints.DenyPaths[0] = "MUTATED"
+	first[1].Constraints.Why = "MUTATED"
+
+	third, issues := ResolveAgentSpecs(m.Tooling.Agents)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs issues: %v", issues)
+	}
+	if !reflect.DeepEqual(second, third) {
+		t.Fatalf("mutating a resolved declaration leaked into a later resolution:\nsecond: %+v\nthird:  %+v", second, third)
+	}
+}

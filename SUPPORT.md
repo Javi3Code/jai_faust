@@ -1,0 +1,35 @@
+# Support
+
+## What is supported
+
+- The latest minor version of `jai_faust` is the supported line; upgrade to it.
+- Patches (fix releases) are issued against the latest version only.
+- Security fixes are prioritized over all other work.
+- Older minors receive no backports.
+
+## Bug or breaking change
+
+A **bug** is behavior that contradicts the normative contract in
+[SPEC.md](SPEC.md): a broken invariant, a changed exit-code meaning, a JSON
+envelope that deviates from the served schema, or a fingerprint that is not
+stable across re-encodes.
+
+A **breaking change** is any change to the compatibility rules of SPEC §8:
+additive-only JSON within a major version, stable exit codes 0–5 whose meaning
+never changes in-major, and an additive-only manifest schema. Breaking changes
+require a new major version and a SPEC revision first — they are never shipped
+as patches.
+
+## Reporting
+
+Open a GitHub issue with:
+
+- the output of `jai_faust --version`;
+- the command you ran;
+- the `--json` envelope or error code it produced (for guard or grant
+  problems, include the violation code from the envelope).
+
+## LTS
+
+A 24-month LTS commitment is planned for v2.0.0. It is **not** in force for
+1.x: no long-term support window applies to any 1.x release.

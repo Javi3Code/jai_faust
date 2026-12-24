@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [1.9.0](#190---2026-12-24) | 2026-12-24 | Add the root SPEC.md normative contract, historical v1.0–v1.8 compatibility fixtures, composition and agent-spec defensive-copy fixes, and the composition property / non-aliasing tests. |
 | [1.8.0](#180---2026-12-23) | 2026-12-23 | Add inline profiles — named faust-yaml fragments in the manifest, `--profile` selection with combinatoria (last wins) and `show` discovery. |
 | [1.7.1](#171---2026-12-23) | 2026-12-23 | Correct grant-gate load-error routing, drain both log streams, group-kill readiness failures, harden Agent Spec list decoding and session task copies, and pin the §14 lifecycle vocabulary. |
 | [1.7.0](#170---2026-12-23) | 2026-12-23 | Add the Faust Agent Spec on tooling.agents, composition provenance with a sha256 fingerprint and show --composed-yaml, §14 lifecycle-state tagging, and the experimental pkg/faust library facade. |
@@ -30,6 +31,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | [1.1.1](#111---2026-12-20) | 2026-12-20 | Derive the truncation budgets from the served slice. |
 | [1.1.0](#110---2026-12-20) | 2026-12-20 | Add a compact task slice to the session output and ship an SBOM, a keyless signature and SLSA provenance with releases. |
 | [1.0.0](#100---2026-12-20) | 2026-12-20 | First public release of the machine-checkable contract layer. |
+
+## [1.9.0] - 2026-12-24
+
+### Added
+
+- **spec:** add the root `SPEC.md` — the concise, versioned normative contract shipped with every release: invariants, command surface, exit and error codes, trust model, the four fingerprint identities, composition semantics and compatibility rules; facts verified against the code and the served `schema --json` (f1c6c8f).
+- **manifest:** add historical compatibility fixtures v1.0–v1.8 under `testdata/compat/` — one representative manifest per released version line, derived from the manifest code at each git tag; `compat_test.go` decodes, validates, re-encodes and re-parses each fixture with current code, asserting semantic preservation and strict unknown-field rejection (18 subtests) (68628d8).
+- **manifest:** add composition property tests — determinism, nearest-wins, wholesale list replacement, transitive cycle, max-depth boundary and non-aliasing (de2222e).
+- **manifest:** add agent-spec non-aliasing and determinism tests (db7d349).
+
+### Fixed
+
+- **manifest:** composition resolution no longer aliases input manifests — `mergeLayerTracked` now deep-copies each layer (`deepCopyManifest`), so mutating a composed result no longer mutates its inputs; public signatures, JSON output and fingerprint semantics unchanged (de2222e).
+- **manifest:** `ResolveAgentSpecs` no longer aliases parent/child declarations — `resolveAgentSpec` deep-copies the Env/Capabilities/References/Constraints members at the resolution boundary (reusing the composition copy helpers), so mutating one declaration no longer mutates the other; public signatures and JSON/YAML output unchanged (db7d349).
+- **cli:** update the stale forbidden-token in the detect test after the runtime move — the list still named `internal/service` after the package moved under `internal/runtime/`; it now names `internal/runtime/service` (f92d809).
 
 ## [1.8.0] - 2026-12-23
 

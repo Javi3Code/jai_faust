@@ -65,7 +65,7 @@ func TestDetectSourceHasNoWritePath(t *testing.T) {
 	// authority surface.
 	forbidden := []string{
 		"atomicfs", "mutate.", "internal/grant", "internal/suite", "internal/index",
-		"internal/mcpserver", "internal/service", "internal/hook",
+		"internal/mcpserver", "internal/runtime/service", "internal/hook",
 		"os.WriteFile", "os.Create", "os.OpenFile", "os.Rename", "os.Remove",
 		"os.RemoveAll", "os.Mkdir", "os.MkdirAll", "os.Chmod", "os.Link",
 		"os.Symlink", "os.Truncate", "io.Copy", "exec.Command", "net/http",

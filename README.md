@@ -18,6 +18,8 @@ jai_faust states what exists, what it needs, and whether the machine has
 granted it. The harness decides what to load; the contract decides what is
 allowed to load.
 
+The normative contract this binary implements is [SPEC.md](SPEC.md).
+
 In policy terms jai_faust is the PDP (policy decision point) and the harness
 the PEP (enforcement point) — a PDP the PEP ignores enforces nothing. One
 boundary is stated plainly, because it is where trust actually lives:
@@ -191,6 +193,11 @@ These are enforced by tests, not by documentation:
   they agree — with the `faust/guard-suite/v1` schema pinned too — so editing
   this number alone turns the suite red. Loosening a guard rule turns the
   build red; the corpus has already caught two real tier bypasses.
+- **Four fingerprints, four identities**: the manifest document fingerprint,
+  the composed-document fingerprint, the capability fingerprint and
+  `contract_generation` are distinct digests with distinct invalidation rules
+  — one term never names several identities: [SPEC §14.2 Fingerprint
+  semantics](docs/ai/SPEC.md).
 
 ## The manifest
 

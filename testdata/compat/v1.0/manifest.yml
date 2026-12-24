@@ -1,0 +1,143 @@
+# Historical fixture — manifest shape accepted at v1.0.0 (first public
+# release) and unchanged through v1.2.3: the internal/manifest package is
+# identical at v1.0.0, v1.1.0 and v1.2.0 (git diff --stat is empty across
+# those tags), so this shape is the representative document of all three.
+#
+# Fields used (every one existed and validated at v1.0.0):
+#   version, name, short, purpose, path, stack,
+#   commands (shorthand + object form: cmd, timeout_s, env, stdin_mode,
+#     max_output_bytes, require_tools),
+#   services (port readiness + stop),
+#   boundaries ({pattern, why} entry form),
+#   tooling (mcp stdio, skills, agents with the legacy members name/why/
+#     when/cmd/cwd/env, permissions, model),
+#   tools (allowed with why/cost/when, denied),
+#   handoff (must_report),
+#   context (links, docs, tasks with triggers/sections/hints/rules/
+#     budget_tokens),
+#   prompts (id, triggers, when, text — no match member yet),
+#   jobs (id, cmd, cwd, env, when),
+#   setup (dependencies, environment, validation_commands),
+#   verification (checks).
+#
+# registry_signature is deliberately absent: it is optional and its digest
+# is computed over the canonical encoding, so a hand-written fixture cannot
+# carry a valid one.
+version: 1
+name: acme-api
+short: acme
+purpose: Go HTTP API for the Acme billing product (v1.0 contract).
+path: "."
+stack:
+  - go
+  - postgres
+commands:
+  build: go build ./...
+  test:
+    cmd: go test ./... -race
+    timeout_s: 900
+    env:
+      ACME_ENV: local
+    stdin_mode: close
+    max_output_bytes: 65536
+    require_tools:
+      - golangci-lint
+services:
+  - name: db
+    cmd: docker compose up postgres
+    readiness:
+      port: 5432
+    stop:
+      signal: SIGTERM
+      timeout_s: 20
+boundaries:
+  deny_paths:
+    - pattern: "secrets/**"
+      why: "credentials must never be read by an agent."
+  deny_commands:
+    - pattern: "git push --force"
+      why: "a force-push rewrites shared history."
+tooling:
+  mcp:
+    - name: postgres
+      transport: stdio
+      command: npx
+      args: ["-y", "server", "${REPO_ROOT}"]
+      env_allow:
+        - PGHOST
+  skills:
+    - skills/acme/SKILL.md
+  agents:
+    - name: reviewer
+      why: "reviews diffs before merge."
+      when: "pre-merge"
+      cmd: acme-review
+      cwd: "."
+      env:
+        REVIEW_MODE: strict
+  permissions:
+    allow:
+      - golangci-lint
+    deny:
+      - rm
+  model:
+    hint: fast
+    reason: "routine reviews do not need a large model."
+tools:
+  allowed:
+    - name: golangci-lint
+      why: "the sanctioned linter."
+      cost: cheap
+      when: "pre-commit"
+  denied:
+    - curl
+handoff:
+  must_report:
+    - changed_files
+    - proof
+context:
+  links:
+    - title: Runbook
+      url: https://wiki.internal.acme.dev/runbooks/acme-api
+  docs:
+    - docs/guide.md
+  tasks:
+    - id: guard-rules
+      triggers:
+        - guard rule
+        - deny_paths
+      sections:
+        - boundaries
+        - commands
+        - context
+      hints:
+        - "check the always-blocked tier first."
+      rules:
+        - git_hooks
+      budget_tokens: 600
+prompts:
+  - id: onboarding
+    triggers:
+      - onboarding
+      - start
+    when: task_match
+    text: "Read docs/guide.md before changing code."
+jobs:
+  - id: migrate
+    cmd: acme-migrate up
+    cwd: "."
+    env:
+      MIGRATE_ENV: local
+    when: check_failed
+setup:
+  dependencies:
+    language: go
+    version: "1.22"
+    package_manager: go
+  environment:
+    - GOFLAGS=-mod=readonly
+  validation_commands:
+    - go build ./...
+verification:
+  checks:
+    - go build ./...

@@ -1,0 +1,130 @@
+# Historical fixture — v1.1.0. The internal/manifest package is identical to
+# v1.0.0 at this tag (v1.1.0 added the session task slice, SBOM, keyless
+# signature and SLSA provenance — no manifest surface), so the shape is the
+# v1.0 surface; this document exercises two more v1.0-era forms the v1.0
+# fixture does not: the http readiness probe and the lint command key.
+version: 1
+name: acme-api
+short: acme
+purpose: Go HTTP API for the Acme billing product (v1.1 contract).
+path: "."
+stack:
+  - go
+  - postgres
+commands:
+  build: go build ./...
+  lint: golangci-lint run
+  test:
+    cmd: go test ./... -race
+    timeout_s: 900
+    env:
+      ACME_ENV: local
+    stdin_mode: close
+    max_output_bytes: 65536
+    require_tools:
+      - golangci-lint
+services:
+  - name: db
+    cmd: docker compose up postgres
+    readiness:
+      port: 5432
+    stop:
+      signal: SIGTERM
+      timeout_s: 20
+  - name: api
+    cmd: acme-api serve
+    cwd: "."
+    readiness:
+      http:
+        url: http://localhost:8080/healthz
+boundaries:
+  deny_paths:
+    - pattern: "secrets/**"
+      why: "credentials must never be read by an agent."
+  deny_commands:
+    - pattern: "git push --force"
+      why: "a force-push rewrites shared history."
+tooling:
+  mcp:
+    - name: postgres
+      transport: stdio
+      command: npx
+      args: ["-y", "server", "${REPO_ROOT}"]
+      env_allow:
+        - PGHOST
+  skills:
+    - skills/acme/SKILL.md
+  agents:
+    - name: reviewer
+      why: "reviews diffs before merge."
+      when: "pre-merge"
+      cmd: acme-review
+      cwd: "."
+      env:
+        REVIEW_MODE: strict
+  permissions:
+    allow:
+      - golangci-lint
+    deny:
+      - rm
+  model:
+    hint: fast
+    reason: "routine reviews do not need a large model."
+tools:
+  allowed:
+    - name: golangci-lint
+      why: "the sanctioned linter."
+      cost: cheap
+      when: "pre-commit"
+  denied:
+    - curl
+handoff:
+  must_report:
+    - changed_files
+    - proof
+context:
+  links:
+    - title: Runbook
+      url: https://wiki.internal.acme.dev/runbooks/acme-api
+  docs:
+    - docs/guide.md
+  tasks:
+    - id: guard-rules
+      triggers:
+        - guard rule
+        - deny_paths
+      sections:
+        - boundaries
+        - commands
+        - context
+      hints:
+        - "check the always-blocked tier first."
+      rules:
+        - git_hooks
+      budget_tokens: 600
+prompts:
+  - id: onboarding
+    triggers:
+      - onboarding
+      - start
+    when: task_match
+    text: "Read docs/guide.md before changing code."
+jobs:
+  - id: migrate
+    cmd: acme-migrate up
+    cwd: "."
+    env:
+      MIGRATE_ENV: local
+    when: check_failed
+setup:
+  dependencies:
+    language: go
+    version: "1.22"
+    package_manager: go
+  environment:
+    - GOFLAGS=-mod=readonly
+  validation_commands:
+    - go build ./...
+verification:
+  checks:
+    - go build ./...

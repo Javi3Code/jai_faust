@@ -53,7 +53,9 @@
 //   - Composition: ResolveComposition and
 //     ResolveCompositionWithProvenance (deterministic composition with cycle
 //     detection, depth bound and per-member provenance) and
-//     ComposedFingerprint (the sha256 identity of a composed document).
+//     ComposedFingerprint (the sha256 identity of a composed document). The
+//     composed result is a defensive deep copy: it never aliases the input
+//     manifests, so mutating it never changes them.
 //   - Agent specs (Faust Agent Spec): ResolveAgentSpecs, the deterministic
 //     inheritance resolution of tooling.agents declarations.
 //   - The served contract: Contract, ContractGeneration and ExitCodes over
