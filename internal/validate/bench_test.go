@@ -7,10 +7,11 @@ package validate
 // so the machine config is never the real one, and a temp repo dir with a
 // .git marker so the path field's repo-root check passes).
 //
-// The large document is generated programmatically (many commands,
-// services and boundaries entries), never read from a fixture file, and is
-// built to validate CLEAN: the measured path is the full rule set over a
-// valid document, not early-exit error paths.
+// The large document is generated programmatically by the shared
+// internal/testgen generator (many commands, services and boundaries
+// entries), never read from a fixture file, and is built to validate
+// CLEAN: the measured path is the full rule set over a valid document, not
+// early-exit error paths. The same document feeds the manifest benchmarks.
 //
 // Determinism contract (same as internal/acp/acp_bench_test.go): these
 // benchmarks only report ns/op and allocs — no wall-clock assertions, no
@@ -21,11 +22,11 @@ package validate
 // testing framework in teardown.
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"github.com/Javi3Code/jai_faust/internal/testgen"
 )
 
 // benchSink keeps the benchmark results observable so the compiler cannot
@@ -60,63 +61,6 @@ func benchRepo(b *testing.B, manifestYAML string) string {
 	return dir
 }
 
-// benchLargeManifestYAML generates the large benchmark document
-// programmatically: 150 object-form commands (x- keys, valid command
-// keys), 80 services with port readiness, 120 deny_paths (a third in the
-// {pattern, why} object form), 60 deny_commands, 40 protected_paths, both
-// deny classes, 20 http MCP servers and 30+30 permissions entries. Every
-// entry is valid and every declared path is absent from the document's
-// judged surfaces (no context.docs, tooling.skills, subagents or
-// require_tools), so validate.Run must report no violations and no
-// warnings on it.
-func benchLargeManifestYAML() string {
-	var b strings.Builder
-	b.WriteString("version: 1\n")
-	b.WriteString("name: bench-large\n")
-	b.WriteString("short: bench\n")
-	b.WriteString("purpose: A large programmatically generated benchmark manifest.\n")
-	b.WriteString("path: \".\"\n")
-	b.WriteString("stack:\n  - go\n  - node\n  - x-bench\n")
-	b.WriteString("commands:\n")
-	for i := 0; i < 150; i++ {
-		fmt.Fprintf(&b, "  x-bench-cmd-%03d:\n    cmd: echo cmd-%03d\n    timeout_s: 60\n    env:\n      BENCH_VAR_%03d: \"value-%03d\"\n", i, i, i, i)
-	}
-	b.WriteString("services:\n")
-	for i := 0; i < 80; i++ {
-		fmt.Fprintf(&b, "  - name: bench-svc-%03d\n    cmd: serve-%03d\n    readiness:\n      port: %d\n    env:\n      SVC_ENV_%03d: \"v-%03d\"\n", i, i, 5000+i, i, i)
-	}
-	b.WriteString("boundaries:\n  deny_paths:\n")
-	for i := 0; i < 120; i++ {
-		if i%3 == 0 {
-			fmt.Fprintf(&b, "    - pattern: \"gen/deny-%03d/**\"\n      why: \"generated deny path %03d\"\n", i, i)
-		} else {
-			fmt.Fprintf(&b, "    - \"gen/deny-%03d/**\"\n", i)
-		}
-	}
-	b.WriteString("  deny_commands:\n")
-	for i := 0; i < 60; i++ {
-		fmt.Fprintf(&b, "    - \"gen-cmd-%03d*\"\n", i)
-	}
-	b.WriteString("  deny_classes:\n    - git_hooks\n    - ci_workflows\n")
-	b.WriteString("  protected_paths:\n")
-	for i := 0; i < 40; i++ {
-		fmt.Fprintf(&b, "    - \"gen/protected-%03d/**\"\n", i)
-	}
-	b.WriteString("tooling:\n  mcp:\n")
-	for i := 0; i < 20; i++ {
-		fmt.Fprintf(&b, "    - name: bench-mcp-%03d\n      transport: http\n      url: https://mcp-%03d.bench.invalid\n", i, i)
-	}
-	b.WriteString("  permissions:\n    allow:\n")
-	for i := 0; i < 30; i++ {
-		fmt.Fprintf(&b, "      - \"bench.allow.%03d\"\n", i)
-	}
-	b.WriteString("    deny:\n")
-	for i := 0; i < 30; i++ {
-		fmt.Fprintf(&b, "      - \"bench.deny.%03d\"\n", i)
-	}
-	return b.String()
-}
-
 // benchRunClean runs validate.Run on the manifest in dir and fails the
 // benchmark on any violation or warning: the measured path is the full
 // rule set over a valid document.
@@ -149,6 +93,6 @@ func BenchmarkRunSmall(b *testing.B) {
 // manifest with hundreds of entries.
 func BenchmarkRunLarge(b *testing.B) {
 	benchHermetic(b)
-	dir := benchRepo(b, benchLargeManifestYAML())
+	dir := benchRepo(b, string(testgen.LargeManifest()))
 	benchRunClean(b, filepath.Join(dir, "jai_faust.yml"))
 }
