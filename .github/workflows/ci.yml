@@ -27,8 +27,6 @@ jobs:
           fi
       - run: go build ./...
       - run: go vet ./...
-      - name: Guard corpus
-        run: go test ./internal/guard/... -count=1
       - run: go test ./... -count=1
 
   cross-compile:
