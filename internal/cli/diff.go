@@ -138,7 +138,8 @@ func runDiffCheck(f flags, prog string, positional []string, stdout, stderr io.W
 	// deny_paths: the existing guard matcher, so the rule/reason pair and the
 	// boundary field are exactly what guard --paths gives for the same path.
 	if boundaries != nil && len(boundaries.DenyPaths) > 0 {
-		violations = append(violations, guard.CheckPaths(changed, boundaryRules(boundaries.DenyPaths, boundaries.DenyPathWhys))...)
+		_, denyPaths := guard.RulesFromBoundaries(boundaries)
+		violations = append(violations, guard.CheckPaths(changed, denyPaths)...)
 	}
 
 	// deny_classes: each declared class expands to its documented globs; the

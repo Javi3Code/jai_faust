@@ -108,9 +108,8 @@ func judgeGuardVerdict(manifestPath string, params GuardVerdictParams) (*mcp.Cal
 	if b == nil {
 		b = &manifest.Boundaries{}
 	}
-	compiled := guard.Compile(
-		boundaryRules(b.DenyCommands, b.DenyCommandWhys),
-		boundaryRules(b.DenyPaths, b.DenyPathWhys))
+	denyCommands, denyPaths := guard.RulesFromBoundaries(b)
+	compiled := guard.Compile(denyCommands, denyPaths)
 
 	if hasCommand {
 		cmdline := strings.TrimSpace(params.Command)
@@ -149,16 +148,4 @@ func verdictOf(violations []guard.Violation) GuardVerdictOutput {
 // the wire.
 func allowVerdict() GuardVerdictOutput {
 	return GuardVerdictOutput{Decision: "allow", Violations: []guard.Violation{}}
-}
-
-// boundaryRules converts a manifest boundary list plus its optional why
-// documentation (T1) into the guard rules the checks judge — the same
-// conversion the CLI guard surface performs (cli.boundaryRules); this
-// package cannot import the CLI, so the five-line conversion lives here.
-func boundaryRules(patterns []string, whys map[string]string) []guard.Rule {
-	rules := make([]guard.Rule, 0, len(patterns))
-	for _, p := range patterns {
-		rules = append(rules, guard.Rule{Pattern: p, Why: whys[p]})
-	}
-	return rules
 }
