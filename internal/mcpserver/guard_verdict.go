@@ -32,6 +32,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -110,7 +111,10 @@ func judgeGuardVerdict(manifestPath string, params GuardVerdictParams) (*mcp.Cal
 	// validation depth reaches the boundary compilation below.
 	res := validate.Run(validate.Options{ManifestPath: manifestPath})
 	if res.NotFound {
-		return nil, GuardVerdictOutput{}, fmt.Errorf("guard_verdict: cannot read manifest %s", manifestPath)
+		// validate.Run does not expose the read cause, so classify the
+		// refusal here: the error result names the concrete cause (missing,
+		// unreadable, or a directory) instead of dropping it (R1-001).
+		return nil, GuardVerdictOutput{}, fmt.Errorf("guard_verdict: manifest %s: %v", manifestPath, manifestReadCause(manifestPath))
 	}
 	if res.Manifest == nil || len(res.Violations) > 0 {
 		return nil, GuardVerdictOutput{}, fmt.Errorf("guard_verdict: manifest %s is not valid: %v", manifestPath, res.Violations)
@@ -146,6 +150,26 @@ func judgeGuardVerdict(manifestPath string, params GuardVerdictParams) (*mcp.Cal
 		return nil, verdictOf(tv), nil
 	}
 	return nil, verdictOf(compiled.CheckPaths([]string{p})), nil
+}
+
+// manifestReadCause classifies why validate.Run reported the manifest as
+// NotFound, so the refusal can name the concrete cause: a stat failure
+// means the manifest is missing (or its parent is unreadable) and the stat
+// error is the cause; a directory is named as such; a stat that succeeds
+// but a read that fails (validate.Run saw the file disappear or become
+// unreadable between the two calls) carries the read error.
+func manifestReadCause(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("is a directory")
+	}
+	if _, rerr := os.ReadFile(path); rerr != nil {
+		return rerr
+	}
+	return fmt.Errorf("cannot read manifest")
 }
 
 // verdictOf renders violations as the verdict: deny when any violation

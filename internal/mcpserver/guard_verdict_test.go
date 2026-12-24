@@ -89,6 +89,73 @@ func TestGuardVerdictRefusesSemanticallyInvalidManifest(t *testing.T) {
 	}
 }
 
+// TestGuardVerdictRefusalNamesManifestReadCause pins R1-001
+// (review-d9fb4e5536785d33): the unreadable/missing-manifest refusal names
+// the underlying read cause instead of dropping it — a missing manifest
+// yields an error result naming the missing cause, and an unreadable
+// (chmod 000) manifest yields an error result naming the read cause. The
+// fail-closed shape is unchanged: error result, never a verdict.
+func TestGuardVerdictRefusalNamesManifestReadCause(t *testing.T) {
+	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
+	repo := t.TempDir()
+
+	// Missing manifest: the error result names the cause (missing).
+	missing := filepath.Join(repo, "missing.yml")
+	srv, err := NewMCPServer("test", grant.NewStore("grants.yml"), repo, nil, missing)
+	if err != nil {
+		t.Fatalf("NewMCPServer: %v", err)
+	}
+	cs := connectMCPServer(t, srv)
+	_, res := callGuardVerdict(t, cs, map[string]any{"command": "git status"})
+	if !res.IsError {
+		t.Fatalf("a missing manifest was served a verdict: %+v", res)
+	}
+	text := toolResultText(t, res)
+	if strings.Contains(text, `"decision"`) {
+		t.Fatalf("the error result carries a verdict: %s", text)
+	}
+	if !strings.Contains(text, missing) {
+		t.Fatalf("the error result does not name the manifest: %s", text)
+	}
+	if !strings.Contains(text, "no such file or directory") {
+		t.Fatalf("the error result drops the missing cause: %s", text)
+	}
+
+	// Unreadable manifest (chmod 000): the error result names the read
+	// cause. Skipped when the environment defeats the permission bits —
+	// root ignores them, and some CI containers mount no-permission
+	// filesystems that still serve reads.
+	unreadable := filepath.Join(repo, "unreadable.yml")
+	if err := os.WriteFile(unreadable, []byte(guardManifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, rerr := os.ReadFile(unreadable); rerr == nil {
+		t.Skip("chmod 000 does not defeat reads in this environment; skipping the unreadable case")
+	}
+	srv2, err := NewMCPServer("test", grant.NewStore("grants.yml"), repo, nil, unreadable)
+	if err != nil {
+		t.Fatalf("NewMCPServer: %v", err)
+	}
+	cs2 := connectMCPServer(t, srv2)
+	_, res = callGuardVerdict(t, cs2, map[string]any{"command": "git status"})
+	if !res.IsError {
+		t.Fatalf("an unreadable manifest was served a verdict: %+v", res)
+	}
+	text = toolResultText(t, res)
+	if strings.Contains(text, `"decision"`) {
+		t.Fatalf("the error result carries a verdict: %s", text)
+	}
+	if !strings.Contains(text, unreadable) {
+		t.Fatalf("the error result does not name the manifest: %s", text)
+	}
+	if !strings.Contains(text, "permission denied") {
+		t.Fatalf("the error result drops the unreadable cause: %s", text)
+	}
+}
+
 // Golden verdict bytes for a VALID manifest on the existing guard fixture
 // (guardManifest in mcpserver_guard_test.go). Q5 changes the manifest gate,
 // never the verdict computation: these bytes are the pre-alignment verdict

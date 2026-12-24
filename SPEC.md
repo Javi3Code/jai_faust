@@ -201,7 +201,10 @@ depths, and the split is contractual (Q5, odd/tasks/faust-v2.0.0.md):
   semantic checks) before compiling boundaries. A manifest that decodes but
   fails validation is refused fail-closed: the CLI exits 2 with no verdict,
   the MCP tool returns an error result with no verdict. Verdict surfaces
-  must agree.
+  must agree. The MCP verdict surface now requires a valid manifest
+  (including existence of manifest-declared paths and machine config),
+  matching the CLI guard; a manifest that decodes but does not validate
+  yields an error, not a verdict.
 - **Composition surfaces** — `session/` — are decode-only (`manifest.Parse`):
   a semantically-dirty-but-decodable manifest still composes a session
   document. Semantic validity is validate's job, never the composition
