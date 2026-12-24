@@ -18,8 +18,17 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+      - name: Check gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "$out"
+            exit 1
+          fi
       - run: go build ./...
       - run: go vet ./...
+      - name: Guard corpus
+        run: go test ./internal/guard/... -count=1
       - run: go test ./... -count=1
 
   cross-compile:

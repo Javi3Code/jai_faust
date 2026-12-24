@@ -172,8 +172,8 @@ type Procedure struct {
 	// carry a spurious trailing blank line. A harness that compares the
 	// content against the file (e.g. by digest) must account for that single
 	// trailing newline.
-	Content  string   `json:"content"`
-	Source   Source   `json:"source"`
+	Content string `json:"content"`
+	Source  Source `json:"source"`
 }
 
 // Capability is one resolved capability with its store-computed grant status
