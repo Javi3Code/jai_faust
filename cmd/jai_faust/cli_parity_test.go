@@ -7,9 +7,14 @@ package main
 // (`validate --json`, `show --json`, `show --composed-yaml`) and compares the
 // observable results with the library face:
 //
-//   - validate: the faust/v1 envelope's issues (error.violations: code,
-//     message, field — in order) and the warnings list against
-//     faust.Validate's Violations/Warnings on the same bytes.
+//   - validate: the faust/v1 envelope's issues — EVERY field the envelope's
+//     issues carry (code, message, field, plus the guard-explainability
+//     rule, reason, pattern, input and boundary: the complete manifest.Issue
+//     shape, in order) — and the warnings list against faust.Validate's
+//     Violations/Warnings on the same bytes. Both faces serve the same
+//     []manifest.Issue type (the CLI's error.violations and the library's
+//     ValidationResult.Violations), so the comparison is the full issue
+//     shape: any field divergence between CLI and library fails the test.
 //   - show: the composed effective document against
 //     faust.ResolveCompositionWithProvenance + faust.EncodeManifest.
 //
@@ -24,6 +29,13 @@ package main
 // run, and its additive data.composition record (fingerprint + sources) is
 // compared with the library's CompositionProvenance, pinning the identity the
 // composition face serves.
+//
+// What this test does NOT pin: the rest of the faust/v1 envelope (error
+// code/message/path/hint/retryable/details, meta, next), the text-mode
+// output, and the guard/diff verdict envelopes — those surfaces have their
+// own tests. The parity contract here is exactly: the validate exit code,
+// every field of every issue, the warnings list, and the show composed
+// document + composition provenance.
 //
 // This is a parity characterization test: it passes against current code. If
 // it ever fails, the CLI and the library have diverged — that is the signal,
@@ -163,20 +175,11 @@ func parityLibraryEnv(t *testing.T) {
 	t.Setenv("FAUST_CONFIG_DIR", t.TempDir())
 }
 
-// parityIssue is one comparable issue: the fields the task pins (code,
-// message, field). The guard-explainability fields (rule, reason, pattern,
-// input, boundary) are empty on every validate/show producer and are not
-// part of the parity contract.
-type parityIssue struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Field   string `json:"field,omitempty"`
-}
-
 // TestParityValidateIssues pins that `jai_faust validate --json` and
 // faust.Validate produce identical results for the same manifest bytes: the
-// same exit code, the same issues (code + message + field, in the same order)
-// and the same warnings. The repo's own manifest is clean (empty issue list
+// same exit code, the same issues — every field the envelope's issues carry
+// (code, message, field, rule, reason, pattern, input, boundary: the full
+// manifest.Issue shape), in the same order — and the same warnings. The repo's own manifest is clean (empty issue list
 // on both faces); the two compat fixtures run in a fixture repo without their
 // declared paths materialized, so both faces must report the same
 // non-empty containment violations — the comparison is not vacuous.
@@ -209,8 +212,8 @@ func TestParityValidateIssues(t *testing.T) {
 				OK       bool     `json:"ok"`
 				Warnings []string `json:"warnings"`
 				Error    *struct {
-					Code       string        `json:"code"`
-					Violations []parityIssue `json:"violations"`
+					Code       string           `json:"code"`
+					Violations []manifest.Issue `json:"violations"`
 				} `json:"error"`
 			}
 			if err := json.Unmarshal([]byte(r.stdout), &env); err != nil {
@@ -220,14 +223,15 @@ func TestParityValidateIssues(t *testing.T) {
 				t.Fatalf("envelope schema = %v, want faust/v1", env.Schema)
 			}
 
-			var cliIssues []parityIssue
+			// The full manifest.Issue shape on both faces: the CLI serves
+			// error.violations as []manifest.Issue and the library returns the
+			// same type, so every field the envelope's issues carry is
+			// compared — no field is exempt from the parity contract.
+			var cliIssues []manifest.Issue
 			if env.Error != nil {
 				cliIssues = env.Error.Violations
 			}
-			libIssues := make([]parityIssue, 0, len(res.Violations))
-			for _, v := range res.Violations {
-				libIssues = append(libIssues, parityIssue{Code: v.Code, Message: v.Message, Field: v.Field})
-			}
+			libIssues := res.Violations
 			if len(cliIssues) == 0 {
 				cliIssues = nil
 			}

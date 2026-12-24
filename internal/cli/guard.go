@@ -983,12 +983,10 @@ func runGuardSuite(f flags, prog string, stdout, stderr io.Writer) int {
 	if m == nil {
 		return usageError(prog, f, "internal: manifest is nil after validation", "guard", stdout, stderr)
 	}
-	boundaries := m.Boundaries
-	if boundaries == nil {
-		boundaries = &manifest.Boundaries{}
-	}
-
-	denyCommands, denyPaths := guard.RulesFromBoundaries(boundaries)
+	// RulesFromBoundaries is nil-safe: a nil Boundaries section yields the
+	// same empty (non-nil) rule slices an empty section yields, so no
+	// normalization is needed at this call site.
+	denyCommands, denyPaths := guard.RulesFromBoundaries(m.Boundaries)
 	results := guard.RunSuite(suite, denyCommands, denyPaths, filepath.Dir(mp))
 
 	passed, failed := 0, 0

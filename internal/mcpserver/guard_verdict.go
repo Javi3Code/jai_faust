@@ -104,11 +104,10 @@ func judgeGuardVerdict(manifestPath string, params GuardVerdictParams) (*mcp.Cal
 	}
 
 	repoRoot := filepath.Dir(manifestPath)
-	b := m.Boundaries
-	if b == nil {
-		b = &manifest.Boundaries{}
-	}
-	denyCommands, denyPaths := guard.RulesFromBoundaries(b)
+	// RulesFromBoundaries is nil-safe: a nil Boundaries section yields the
+	// same empty (non-nil) rule slices an empty section yields, so no
+	// normalization is needed at this call site.
+	denyCommands, denyPaths := guard.RulesFromBoundaries(m.Boundaries)
 	compiled := guard.Compile(denyCommands, denyPaths)
 
 	if hasCommand {
