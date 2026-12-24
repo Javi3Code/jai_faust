@@ -191,6 +191,11 @@ These are enforced by tests, not by documentation:
   they agree — with the `faust/guard-suite/v1` schema pinned too — so editing
   this number alone turns the suite red. Loosening a guard rule turns the
   build red; the corpus has already caught two real tier bypasses.
+- **Four fingerprints, four identities**: the manifest document fingerprint,
+  the composed-document fingerprint, the capability fingerprint and
+  `contract_generation` are distinct digests with distinct invalidation rules
+  — one term never names several identities: [SPEC §14.2 Fingerprint
+  semantics](docs/ai/SPEC.md).
 
 ## The manifest
 
