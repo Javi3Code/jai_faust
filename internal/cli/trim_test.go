@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/pkg/faust"
 )
 
 // TestTrimPinComposedYAMLBytes pins the `show --composed-yaml` face against
@@ -198,5 +199,138 @@ func TestTrimResolverCarriesCanonicalEncoding(t *testing.T) {
 	emptyComposed, emptyEnc, emptyProv, emptyIss := manifest.ResolveProfilesWithEncoding(pm, nil)
 	if len(emptyIss) > 0 || emptyComposed != pm || emptyEnc != nil || emptyProv != nil {
 		t.Fatalf("profile identity path = (composed=%v enc=%v prov=%v iss=%v), want (self, nil, nil, none)", emptyComposed, emptyEnc, emptyProv, emptyIss)
+	}
+}
+
+// dualAxesManifest carries BOTH composition axes at once: composition.refs
+// (the file-composition axis) and a profiles section (the profile-selection
+// axis). The two resolvers are independent — each consumes its own member
+// and never merges the other's — so one fixture pins both axes.
+const dualAxesManifest = `version: 1
+name: dual-axes
+short: dual
+purpose: A manifest carrying both composition axes.
+path: "."
+commands:
+  lint: go vet ./...
+composition:
+  refs:
+    - base/jai_faust.yml
+profiles:
+  - name: tight
+    boundaries:
+      deny_paths:
+        - "secrets/**"
+`
+
+// TestTrimFingerprintCrossChecksPublicComposedFingerprint pins the
+// fingerprint definition on BOTH axes against the PUBLIC definition
+// (R3-fingerprint-digest-reimplementation, review-bf0c43cfd066b76c): the
+// resolvers carry the fingerprint as an inline digest over the canonical
+// encoding they computed once (the faust-v2.0.0 Q6 trim), while
+// faust.ComposedFingerprint is the public definition of the same digest —
+// re-encode the composed document and hash it. On a fixture manifest
+// carrying both axes (composition.refs AND a profile selection), the
+// resolver-carried fingerprint must equal faust.ComposedFingerprint of the
+// composed document the resolver returned, on both axes.
+//
+// Non-tautological: the two digests are computed by different code paths —
+// the resolver's inline sha256 over the carried encoding bytes versus the
+// public function's re-encode-and-hash of the returned document. A trim
+// that carried an encoding that is not the canonical encoding of the
+// returned document, or that fingerprinted a different document than the
+// one it returned, makes the two digests diverge. The carried encodings are
+// cross-checked against the public canonical encoder (faust.EncodeManifest)
+// on both axes as well.
+func TestTrimFingerprintCrossChecksPublicComposedFingerprint(t *testing.T) {
+	hermeticCLI(t)
+	repo := envelopeFixtureRepo(t, dualAxesManifest)
+	writeShowCompFile(t, repo, "base/jai_faust.yml", rcCompBaseRef)
+	mp := filepath.Join(repo, "jai_faust.yml")
+	data, err := os.ReadFile(mp)
+	if err != nil {
+		t.Fatalf("read fixture manifest: %v", err)
+	}
+	m, issues := manifest.Parse(data)
+	if len(issues) > 0 {
+		t.Fatalf("fixture manifest invalid: %v", issues)
+	}
+
+	// Composition axis: the resolver-carried fingerprint equals the public
+	// definition over the composed document the resolver returned.
+	composed, enc, prov, iss := manifest.ResolveCompositionWithEncoding(m, mp)
+	if len(iss) > 0 {
+		t.Fatalf("ResolveCompositionWithEncoding issues = %v, want none", iss)
+	}
+	if composed == nil || prov == nil || len(enc) == 0 {
+		t.Fatalf("composition axis: composed=%v prov=%v enc=%d bytes, want all present", composed, prov, len(enc))
+	}
+	publicFP, err := faust.ComposedFingerprint(composed)
+	if err != nil {
+		t.Fatalf("faust.ComposedFingerprint: %v", err)
+	}
+	if prov.Fingerprint != publicFP {
+		t.Fatalf("composition axis: resolver fingerprint diverges from the public definition:\n  resolver: %s\n  faust.ComposedFingerprint: %s", prov.Fingerprint, publicFP)
+	}
+	publicEnc, err := faust.EncodeManifest(composed)
+	if err != nil {
+		t.Fatalf("faust.EncodeManifest: %v", err)
+	}
+	if string(enc) != string(publicEnc) {
+		t.Fatalf("composition axis: carried encoding diverges from the public canonical encoding:\n got: %q\nwant: %q", enc, string(publicEnc))
+	}
+	// The composed document the fingerprint covers: the ref's members ride,
+	// the nearest layer's commands win (the map is replaced wholesale), the
+	// composition member is consumed by the resolution.
+	if composed.Composition != nil {
+		t.Fatalf("composition axis: composed Composition = %+v, want nil (consumed)", composed.Composition)
+	}
+	if _, ok := composed.Commands["lint"]; !ok {
+		t.Fatalf("composition axis: composed commands = %v, want the nearest layer's lint (map replaced wholesale)", composed.Commands)
+	}
+	if _, ok := composed.Commands["build"]; ok {
+		t.Fatalf("composition axis: composed commands = %v, want the ref's build replaced by the nearest layer", composed.Commands)
+	}
+	if composed.Tools == nil {
+		t.Fatalf("composition axis: composed Tools = nil, want the ref's tools (fall-through)")
+	}
+
+	// Profile axis: the same cross-check over a profile selection.
+	pComposed, pEnc, pProv, pIss := manifest.ResolveProfilesWithEncoding(m, []string{"tight"})
+	if len(pIss) > 0 {
+		t.Fatalf("ResolveProfilesWithEncoding issues = %v, want none", pIss)
+	}
+	if pComposed == nil || pProv == nil || len(pEnc) == 0 {
+		t.Fatalf("profile axis: composed=%v prov=%v enc=%d bytes, want all present", pComposed, pProv, len(pEnc))
+	}
+	publicPFP, err := faust.ComposedFingerprint(pComposed)
+	if err != nil {
+		t.Fatalf("faust.ComposedFingerprint: %v", err)
+	}
+	if pProv.Fingerprint != publicPFP {
+		t.Fatalf("profile axis: resolver fingerprint diverges from the public definition:\n  resolver: %s\n  faust.ComposedFingerprint: %s", pProv.Fingerprint, publicPFP)
+	}
+	publicPEnc, err := faust.EncodeManifest(pComposed)
+	if err != nil {
+		t.Fatalf("faust.EncodeManifest: %v", err)
+	}
+	if string(pEnc) != string(publicPEnc) {
+		t.Fatalf("profile axis: carried encoding diverges from the public canonical encoding:\n got: %q\nwant: %q", pEnc, string(publicPEnc))
+	}
+	// The profile-composed document: the selection is consumed, the
+	// composition member never rides (composition.refs are the file-composition
+	// resolver's input, not this axis's), the profile's boundary won and the
+	// base's command fell through.
+	if pComposed.Profiles != nil {
+		t.Fatalf("profile axis: composed Profiles = %+v, want nil (selection consumed)", pComposed.Profiles)
+	}
+	if pComposed.Composition != nil {
+		t.Fatalf("profile axis: composed Composition = %+v, want nil (not the profile axis's input)", pComposed.Composition)
+	}
+	if pComposed.Boundaries == nil || len(pComposed.Boundaries.DenyPaths) != 1 || pComposed.Boundaries.DenyPaths[0] != "secrets/**" {
+		t.Fatalf("profile axis: composed boundaries = %+v, want the profile's deny_paths [secrets/**]", pComposed.Boundaries)
+	}
+	if _, ok := pComposed.Commands["lint"]; !ok {
+		t.Fatalf("profile axis: composed commands = %v, want the base's lint (fall-through)", pComposed.Commands)
 	}
 }
