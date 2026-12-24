@@ -63,6 +63,11 @@ type parityManifest struct {
 	// refs declares composition.refs, so the fixture repo must also carry
 	// refs/base.yml for the composition to resolve.
 	refs bool
+	// clean marks a manifest that must validate clean on BOTH faces: the
+	// test pins the clean branch by assertion (Parse reports zero
+	// violations, validate exits 0 with an empty issue list on the CLI
+	// envelope AND on the library result, each checked independently).
+	clean bool
 }
 
 // parityManifests returns the three manifests under comparison: the repo's own
@@ -82,7 +87,7 @@ func parityManifests(t *testing.T) []parityManifest {
 		return data
 	}
 	return []parityManifest{
-		{name: "repo-root", data: repoData, atRoot: true},
+		{name: "repo-root", data: repoData, atRoot: true, clean: true},
 		{name: "compat-v1.6", data: readFixture("v1.6"), refs: true},
 		{name: "compat-v1.8", data: readFixture("v1.8"), refs: true},
 	}
@@ -179,8 +184,11 @@ func parityLibraryEnv(t *testing.T) {
 // faust.Validate produce identical results for the same manifest bytes: the
 // same exit code, the same issues — every field the envelope's issues carry
 // (code, message, field, rule, reason, pattern, input, boundary: the full
-// manifest.Issue shape), in the same order — and the same warnings. The repo's own manifest is clean (empty issue list
-// on both faces); the two compat fixtures run in a fixture repo without their
+// manifest.Issue shape), in the same order — and the same warnings. The repo's own manifest is clean: the clean branch
+// is pinned by assertion, not assumption — Parse reports zero violations on
+// its bytes, and validate exits 0 with an empty issue list on BOTH faces,
+// each face checked independently against that expectation (not derived from
+// the other). The two compat fixtures run in a fixture repo without their
 // declared paths materialized, so both faces must report the same
 // non-empty containment violations — the comparison is not vacuous.
 func TestParityValidateIssues(t *testing.T) {
@@ -188,6 +196,17 @@ func TestParityValidateIssues(t *testing.T) {
 	for _, m := range parityManifests(t) {
 		t.Run(m.name, func(t *testing.T) {
 			parityLibraryEnv(t)
+
+			// Clean-path precondition, asserted before either face runs:
+			// the manifest's bytes must parse with zero violations, so the
+			// clean branch below is pinned by this assertion rather than
+			// assumed from the repo's state.
+			if m.clean {
+				if _, parseIssues := faust.ParseManifest(m.data); len(parseIssues) != 0 {
+					t.Fatalf("clean-path precondition: %s does not parse clean: %+v", m.name, parseIssues)
+				}
+			}
+
 			repo, manifestPath := parityRepo(t, m, false)
 
 			r := runFaust(t, bin, repo, "validate", "--json")
@@ -242,6 +261,23 @@ func TestParityValidateIssues(t *testing.T) {
 				t.Fatalf("validate issues diverge:\nCLI:    %+v\nfaust:  %+v", cliIssues, libIssues)
 			}
 
+			// The clean branch, pinned independently on each face: exit 0
+			// and an empty issue list on the CLI envelope AND on the library
+			// result, each compared against the literal expectation — never
+			// derived from the other face.
+			if m.clean {
+				if r.exit != 0 {
+					t.Fatalf("clean manifest: validate --json exit = %d, want 0 (stdout: %q stderr: %q)",
+						r.exit, r.stdout, r.stderr)
+				}
+				if len(cliIssues) != 0 {
+					t.Fatalf("clean manifest: CLI envelope issues = %+v, want empty", cliIssues)
+				}
+				if len(libIssues) != 0 {
+					t.Fatalf("clean manifest: library violations = %+v, want empty", libIssues)
+				}
+			}
+
 			// Warnings parity (empty on both faces in the hermetic env).
 			cliWarnings := env.Warnings
 			if cliWarnings == nil {
@@ -272,6 +308,10 @@ func TestParityShowComposedDocument(t *testing.T) {
 	bin := faustBin(t)
 	for _, m := range parityManifests(t) {
 		t.Run(m.name, func(t *testing.T) {
+			// Same machine-config pin as TestParityValidateIssues: the
+			// library face sees the same empty config dir the CLI's hermetic
+			// env gives it, so both faces resolve identical machine config.
+			parityLibraryEnv(t)
 			repo, manifestPath := parityRepo(t, m, true)
 
 			// The binary's composed-document surface.
