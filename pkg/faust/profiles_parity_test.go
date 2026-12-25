@@ -20,8 +20,13 @@
 //   - fail-closed: `validate --profile <unknown>` exits 2 with the same
 //     issues as faust.ResolveProfiles returns for the same selection — the
 //     envelope's violations are compared as JSON documents against the
-//     library's JSON encoding of the issues, so every field the CLI serves
-//     must match and no field can hide on either side.
+//     library's JSON encoding of the same issues, so every field the
+//     manifest.Issue struct serializes must appear identically on both
+//     faces. Both sides are encoded from the same Go struct, so a field the
+//     struct's JSON tags omit (or that omitempty drops at zero value) is
+//     invisible to this test on both sides: the comparison pins that the
+//     CLI serves the library's Issue JSON shape exactly, not that every
+//     conceivable field is covered.
 //
 // This is a parity characterization test: it passes against current code.
 // If it ever fails, the CLI and the library have diverged — that is the
@@ -251,9 +256,12 @@ func TestParityProfilesProvenanceRecord(t *testing.T) {
 // faust.ResolveProfiles returns for the same selection. The comparison is
 // exhaustive over the served shape: the CLI's raw violations JSON is
 // compared as a JSON document against the library's JSON encoding of the
-// same issues, so a field the CLI drops or renames cannot hide (a
-// decode-into-manifest.Issue comparison would silently drop any field the
-// CLI does not serialize).
+// same issues, so a field the CLI drops, renames or adds cannot hide. The
+// hazard the raw-JSON comparison guards against is the decode direction:
+// decoding the CLI payload into the library's Issue struct would silently
+// drop any field the library struct does not serialize — including extra
+// fields the CLI serves that the struct never emits — so the two raw JSON
+// documents are compared instead of decoded structs.
 func TestParityProfilesFailClosed(t *testing.T) {
 	bin := parityBin(t)
 	repo := parityProfilesRepo(t, profilesFixtureManifest)
@@ -292,6 +300,18 @@ func TestParityProfilesFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(cliViolations, libViolations) {
-		t.Fatalf("profile failure issues diverge:\nCLI:   %s\nfaust: %s", env.Error.Violations, libJSON)
+		// Print one issue per line: a multi-issue divergence as raw
+		// single-line JSON is one unreadable line, where the previous %+v
+		// form printed one issue per line (v2-lts-followups S8). The
+		// comparison itself stays exhaustive over the full JSON documents.
+		cliPretty, err := json.MarshalIndent(cliViolations, "", "  ")
+		if err != nil {
+			t.Fatalf("re-marshal CLI violations for the failure report: %v", err)
+		}
+		libPretty, err := json.MarshalIndent(libViolations, "", "  ")
+		if err != nil {
+			t.Fatalf("re-marshal library issues for the failure report: %v", err)
+		}
+		t.Fatalf("profile failure issues diverge:\nCLI:\n%s\nfaust:\n%s", cliPretty, libPretty)
 	}
 }

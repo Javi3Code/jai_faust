@@ -1,6 +1,6 @@
 // Contract test for the public library surface (T5, S3+S4 of the
 // faust-external-review-consolidation work, extended by S3 of the
-// v2-lts-closure work; context: docs/ai/SPEC.md §15.6 and the CHANGELOG.md
+// v2-lts-closure work; context: SPEC.md §15.6 and the CHANGELOG.md
 // v1.9.0/v2.0.0 entries): the exported API of pkg/faust is a versioned
 // contract (SPEC §15.6, additive-only inside a major version). This test pins
 // the EXACT exported surface — every exported type alias, constant and
@@ -19,12 +19,14 @@
 package faust_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/printer"
 	"go/token"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -68,21 +70,9 @@ var goldenSurface = []string{
 // goldenSurface. It fails on any addition, removal, rename or signature
 // change of the public surface.
 func TestExportedSurfaceIsPinned(t *testing.T) {
-	fset := token.NewFileSet()
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatalf("cannot read the package directory: %v", err)
-	}
+	fset, files := parsePackageSources(t, ".")
 	var got []string
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, name, nil, 0)
-		if err != nil {
-			t.Fatalf("cannot parse %s: %v", name, err)
-		}
+	for _, f := range files {
 		for _, decl := range f.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
@@ -124,6 +114,34 @@ func TestExportedSurfaceIsPinned(t *testing.T) {
 		t.Errorf("the exported API surface changed; the public contract (SPEC §15.6, additive-only) is broken.\nwant:\n%s\ngot:\n%s",
 			strings.Join(want, "\n"), strings.Join(got, "\n"))
 	}
+}
+
+// parsePackageSources parses every non-test .go file of dir (skipping
+// directories and _test.go files) and returns the parsed files with the
+// FileSet they were parsed into. The surface pin, the alias cross-check and
+// the core-package walks all derive their source set from this one walk, so
+// the skip rules and the file naming live in a single place and the tests
+// cannot drift apart (v2-lts-followups S2).
+func parsePackageSources(t *testing.T, dir string) (*token.FileSet, []*ast.File) {
+	t.Helper()
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("cannot read package directory %s: %v", dir, err)
+	}
+	var files []*ast.File
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, dir+"/"+name, nil, 0)
+		if err != nil {
+			t.Fatalf("cannot parse %s/%s: %v", dir, name, err)
+		}
+		files = append(files, f)
+	}
+	return fset, files
 }
 
 // formatFunc renders a function declaration as its canonical contract string:
@@ -210,20 +228,47 @@ type aliasRewrite struct {
 	alias string
 }
 
-// aliasRewrites builds the rewrite table from pinnedTypes: the public alias
-// spelling of every core type the facade serves. goldenTypeSurface pins the
-// PUBLIC surface, so collected type strings are normalized through this table
-// instead of depending on how each core package happens to spell its own
-// field types (import-qualified names like *manifest.Manifest leaking into
-// the pin).
-func aliasRewrites() []aliasRewrite {
-	rewrites := make([]aliasRewrite, 0, len(pinnedTypes))
-	for _, pt := range pinnedTypes {
-		qualified := path.Base(pt.pkgDir) + "." + pt.typeName
-		rewrites = append(rewrites, aliasRewrite{
+// buildAliasRewrites builds the rewrite table from the pinned types, keyed
+// by their core-qualified name (<qualifier>.<TypeName>, the qualifier
+// derived from each core package's own package clause). It returns the
+// table and the duplicate qualified names it found (sorted): a duplicate
+// means two pinned types claim the same qualified name and the table cannot
+// represent them — the caller fails loudly instead of letting the
+// normalized spelling depend on the order of pinnedTypes (v2-lts-followups
+// S3). Pure (no *testing.T) so the duplicate-key contract is testable on
+// its own.
+func buildAliasRewrites(pinned []pinnedType, qualifierOf func(pkgDir string) string) (map[string]aliasRewrite, []string) {
+	rewrites := make(map[string]aliasRewrite, len(pinned))
+	var dups []string
+	for _, pt := range pinned {
+		qualified := qualifierOf(pt.pkgDir) + "." + pt.typeName
+		if _, dup := rewrites[qualified]; dup {
+			dups = append(dups, qualified)
+			continue
+		}
+		rewrites[qualified] = aliasRewrite{
 			re:    regexp.MustCompile(`\b` + regexp.QuoteMeta(qualified) + `\b`),
 			alias: pt.alias,
-		})
+		}
+	}
+	sort.Strings(dups)
+	return rewrites, dups
+}
+
+// aliasRewrites builds the rewrite table from pinnedTypes: the public alias
+// spelling of every core type the facade serves. goldenTypeSurface pins the
+// PUBLIC surface, so collected type strings are normalized through this
+// table instead of depending on how each core package happens to spell its
+// own field types (import-qualified names like *manifest.Manifest leaking
+// into the pin). The table is keyed by qualified name and fails the test
+// when two pinned types claim the same key (v2-lts-followups S3).
+func aliasRewrites(t *testing.T) map[string]aliasRewrite {
+	t.Helper()
+	rewrites, dups := buildAliasRewrites(pinnedTypes, func(pkgDir string) string {
+		return coreQualifier(t, pkgDir)
+	})
+	if len(dups) != 0 {
+		t.Fatalf("pinnedTypes maps two core types to the same qualified name(s) %v: the rewrite table is keyed by qualified name and cannot tell them apart", dups)
 	}
 	return rewrites
 }
@@ -231,8 +276,12 @@ func aliasRewrites() []aliasRewrite {
 // normalizeTypeSpelling rewrites every core-qualified type reference in s to
 // its public alias spelling. Only exact qualified names in the rewrite table
 // are touched; anything else (including an unknown qualifier) is left
-// verbatim, so a real type change still fails the pin loudly.
-func normalizeTypeSpelling(s string, rewrites []aliasRewrite) string {
+// verbatim, so a real type change still fails the pin loudly. The table is
+// keyed by qualified name and its \b-anchored patterns are mutually
+// exclusive (a qualified name is a package identifier, a dot and a type
+// identifier, so no key can match inside another key's match), so the
+// result does not depend on map iteration order.
+func normalizeTypeSpelling(s string, rewrites map[string]aliasRewrite) string {
 	for _, r := range rewrites {
 		s = r.re.ReplaceAllString(s, r.alias)
 	}
@@ -343,23 +392,11 @@ var goldenTypeSurface = []string{
 // the types the facade serves — the full public surface, aliases included
 // (v2-lts-closure S3).
 func TestPublicTypeSurfaceIsPinned(t *testing.T) {
-	fset := token.NewFileSet()
-	rewrites := aliasRewrites()
+	rewrites := aliasRewrites(t)
 	var got []string
 	for _, pt := range pinnedTypes {
-		entries, err := os.ReadDir(pt.pkgDir)
-		if err != nil {
-			t.Fatalf("cannot read core package dir %s: %v", pt.pkgDir, err)
-		}
-		for _, e := range entries {
-			name := e.Name()
-			if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			f, err := parser.ParseFile(fset, pt.pkgDir+"/"+name, nil, 0)
-			if err != nil {
-				t.Fatalf("cannot parse %s/%s: %v", pt.pkgDir, name, err)
-			}
+		fset, files := parsePackageSources(t, pt.pkgDir)
+		for _, f := range files {
 			for _, decl := range f.Decls {
 				switch d := decl.(type) {
 				case *ast.FuncDecl:
@@ -402,31 +439,20 @@ func TestPublicTypeSurfaceIsPinned(t *testing.T) {
 	}
 }
 
-// TestPinnedTypesMatchGoldenAliases cross-checks the alias lists this file
-// maintains by hand: the "type X = core.Y" entries of goldenSurface and the
-// pinnedTypes slice. It derives the alias set from the parsed pkg/faust
-// sources and asserts that both lists cover exactly that set — each
-// pinnedTypes entry pointing at the core type the alias actually names — so
-// a new alias added to faust.go and forgotten in either list fails here
-// instead of silently leaving a hole (v2-lts-followups S7).
-func TestPinnedTypesMatchGoldenAliases(t *testing.T) {
-	// The alias set derived from the parsed package sources: alias -> the
-	// core-qualified target ("manifest.Manifest").
-	fset := token.NewFileSet()
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatalf("cannot read the package directory: %v", err)
-	}
-	sourceAliases := map[string]string{}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, name, nil, 0)
-		if err != nil {
-			t.Fatalf("cannot parse %s: %v", name, err)
-		}
+// parsePackageSources walks the package's non-test sources — the same source
+// set TestExportedSurfaceIsPinned pins — and returns the exported type
+// aliases they declare, keyed by alias name with the qualified target as
+// value ("manifest.Manifest"). TestPinnedTypesMatchGoldenAliases derives its
+// alias set from this one walk instead of re-implementing the ReadDir/skip/
+// ParseFile walk, so a future change to the skip rules or to the
+// alias-detection predicate (s.Assign == token.NoPos, IsExported) cannot
+// make the cross-check drift away from the pin it protects (v2-lts-followups
+// S2).
+func sourceAliasMap(t *testing.T) map[string]string {
+	t.Helper()
+	fset, files := parsePackageSources(t, ".")
+	aliases := map[string]string{}
+	for _, f := range files {
 		for _, decl := range f.Decls {
 			d, ok := decl.(*ast.GenDecl)
 			if !ok {
@@ -437,10 +463,70 @@ func TestPinnedTypesMatchGoldenAliases(t *testing.T) {
 				if !ok || s.Assign == token.NoPos || !s.Name.IsExported() {
 					continue
 				}
-				sourceAliases[s.Name.Name] = exprString(fset, s.Type)
+				aliases[s.Name.Name] = exprString(fset, s.Type)
 			}
 		}
 	}
+	return aliases
+}
+
+// coreQualifier returns the import qualifier of the core package rooted at
+// dir, derived from the package clause of its parsed sources (v2-lts-
+// followups S5): the rewrite table and the alias cross-check key core types
+// by <qualifier>.<TypeName>, and the qualifier must be the package's own
+// name. Equating it with the directory's base name would report a false
+// mismatch — and silently stop normalizing — the moment a core package's
+// directory base name stops matching its package qualifier.
+func coreQualifier(t *testing.T, dir string) string {
+	t.Helper()
+	_, files := parsePackageSources(t, dir)
+	if len(files) == 0 {
+		t.Fatalf("core package dir %s declares no non-test Go source", dir)
+	}
+	return files[0].Name.Name
+}
+
+// aliasDivergences reports the divergences between two alias maps (alias ->
+// qualified target) as sorted messages: for every alias, missing on the
+// other side, or pinned differently. Sorting the messages makes repeated
+// runs of a failing pin produce identical, diff-able diagnostics instead of
+// map-iteration-order noise (v2-lts-followups S7).
+func aliasDivergences(a, b map[string]string, aName, bName string) []string {
+	var msgs []string
+	for alias, av := range a {
+		bv, ok := b[alias]
+		if !ok {
+			msgs = append(msgs, fmt.Sprintf("%s declares alias %s = %s but %s does not pin it", aName, alias, av, bName))
+			continue
+		}
+		if bv != av {
+			msgs = append(msgs, fmt.Sprintf("%s pins alias %s = %s but %s declares %s = %s", bName, alias, bv, aName, alias, av))
+		}
+	}
+	for alias := range b {
+		if _, ok := a[alias]; !ok {
+			msgs = append(msgs, fmt.Sprintf("%s pins alias %s but %s no longer declares it", bName, alias, aName))
+		}
+	}
+	sort.Strings(msgs)
+	return msgs
+}
+
+// TestPinnedTypesMatchGoldenAliases cross-checks the alias lists this file
+// maintains by hand: the "type X = core.Y" entries of goldenSurface and the
+// pinnedTypes slice. It derives the alias set from the parsed pkg/faust
+// sources (sourceAliasMap, the same walk the surface pin uses) and asserts
+// that both lists cover exactly that set — each pinnedTypes entry pointing
+// at the core type the alias actually names, keyed by the qualifier derived
+// from the core package's own package clause (v2-lts-followups S5) — so a
+// new alias added to faust.go and forgotten in either list fails here
+// instead of silently leaving a hole. Every divergence is reported as a
+// sorted message, so repeated runs of a failing pin produce identical,
+// diff-able diagnostics (v2-lts-followups S7).
+func TestPinnedTypesMatchGoldenAliases(t *testing.T) {
+	// The alias set derived from the parsed package sources: alias -> the
+	// core-qualified target ("manifest.Manifest").
+	sourceAliases := sourceAliasMap(t)
 
 	// The alias set pinned by goldenSurface's "type X = core.Y" entries.
 	goldenAliases := map[string]string{}
@@ -457,24 +543,16 @@ func TestPinnedTypesMatchGoldenAliases(t *testing.T) {
 	}
 
 	// goldenSurface must cover exactly the source alias set.
-	for alias, target := range sourceAliases {
-		got, ok := goldenAliases[alias]
-		if !ok {
-			t.Errorf("faust.go declares alias %s = %s but goldenSurface does not pin it", alias, target)
-			continue
-		}
-		if got != target {
-			t.Errorf("goldenSurface pins %s = %s but faust.go declares %s = %s", alias, got, alias, target)
-		}
-	}
-	for alias := range goldenAliases {
-		if _, ok := sourceAliases[alias]; !ok {
-			t.Errorf("goldenSurface pins alias %s but the package sources no longer declare it", alias)
-		}
+	for _, msg := range aliasDivergences(sourceAliases, goldenAliases, "faust.go", "goldenSurface") {
+		t.Error(msg)
 	}
 
 	// pinnedTypes must cover exactly the source alias set, each entry
-	// pointing at the core type the alias actually names.
+	// pointing at the core type the alias actually names. The type surface
+	// contract covers the full public surface, aliases included: a new alias
+	// added to faust.go and forgotten in pinnedTypes fails here. The
+	// qualifier is derived from the core package's package clause, not from
+	// the directory base name (v2-lts-followups S5).
 	pinned := map[string]pinnedType{}
 	for _, pt := range pinnedTypes {
 		if _, dup := pinned[pt.alias]; dup {
@@ -482,20 +560,95 @@ func TestPinnedTypesMatchGoldenAliases(t *testing.T) {
 		}
 		pinned[pt.alias] = pt
 	}
-	for alias, target := range sourceAliases {
-		pt, ok := pinned[alias]
-		if !ok {
-			t.Errorf("faust.go declares alias %s = %s but pinnedTypes does not list it: the type surface contract covers the full public surface, aliases included", alias, target)
-			continue
-		}
-		if want := path.Base(pt.pkgDir) + "." + pt.typeName; want != target {
-			t.Errorf("pinnedTypes entry for %s points at %s, but faust.go aliases %s = %s", alias, want, alias, target)
+	pinnedTargets := make(map[string]string, len(pinned))
+	for alias, pt := range pinned {
+		pinnedTargets[alias] = coreQualifier(t, pt.pkgDir) + "." + pt.typeName
+	}
+	for _, msg := range aliasDivergences(sourceAliases, pinnedTargets, "faust.go", "pinnedTypes") {
+		t.Error(msg)
+	}
+}
+
+// TestCoreQualifierDerivesFromPackageClause pins the v2-lts-followups S5
+// fix: the qualifier the rewrite table and the alias cross-check key core
+// types by comes from the package's own package clause, not from the
+// directory's base name. The fixture directory's base name is a temp-dir
+// number, so a base-name-based implementation would report it instead of
+// "manifest".
+func TestCoreQualifierDerivesFromPackageClause(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "doc.go"), []byte("package manifest\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := coreQualifier(t, dir); got != "manifest" {
+		t.Errorf("coreQualifier(%s) = %q, want %q (the package clause name, not the directory base name %q)", dir, got, "manifest", filepath.Base(dir))
+	}
+}
+
+// TestAliasRewriteTableRejectsDuplicateQualifiedNames pins the
+// v2-lts-followups S3 fix: the rewrite table is keyed by qualified name,
+// and two pinned types claiming the same qualified name are reported as
+// duplicates instead of silently making the normalized spelling depend on
+// the order of pinnedTypes.
+func TestAliasRewriteTableRejectsDuplicateQualifiedNames(t *testing.T) {
+	pinned := []pinnedType{
+		{"Manifest", "../../internal/manifest", "Manifest"},
+		{"ManifestDup", "../../internal/manifest", "Manifest"},
+		{"ExitCode", "../../internal/schema", "ExitCode"},
+	}
+	qualifierOf := func(pkgDir string) string { return path.Base(pkgDir) }
+	table, dups := buildAliasRewrites(pinned, qualifierOf)
+	if len(dups) != 1 || dups[0] != "manifest.Manifest" {
+		t.Errorf("duplicate qualified names = %v, want exactly [manifest.Manifest]", dups)
+	}
+	if len(table) != 2 {
+		t.Errorf("table size = %d, want 2 (manifest.Manifest and schema.ExitCode)", len(table))
+	}
+	if r, ok := table["manifest.Manifest"]; !ok || r.alias != "Manifest" {
+		t.Errorf("table[manifest.Manifest] = %+v, want the first entry's alias", r)
+	}
+}
+
+// TestNormalizeTypeSpellingUsesAliasTable pins the normalization contract:
+// exact qualified names in the table are rewritten to their public alias,
+// anything else (unknown qualifiers, word-boundary extensions) is left
+// verbatim, and the result does not depend on map iteration order.
+func TestNormalizeTypeSpellingUsesAliasTable(t *testing.T) {
+	table, dups := buildAliasRewrites([]pinnedType{
+		{"Manifest", "../../internal/manifest", "Manifest"},
+		{"ExitCode", "../../internal/schema", "ExitCode"},
+	}, func(pkgDir string) string { return path.Base(pkgDir) })
+	if len(dups) != 0 {
+		t.Fatalf("unexpected duplicate qualified names: %v", dups)
+	}
+	in := "field Manifest.ACP *manifest.ACP, []schema.ExitCode, manifest.Manifest and manifest.ManifestX"
+	want := "field Manifest.ACP *manifest.ACP, []ExitCode, Manifest and manifest.ManifestX"
+	for i := 0; i < 20; i++ {
+		if got := normalizeTypeSpelling(in, table); got != want {
+			t.Fatalf("normalizeTypeSpelling = %q, want %q (iteration %d)", got, want, i)
 		}
 	}
-	for alias := range pinned {
-		if _, ok := sourceAliases[alias]; !ok {
-			t.Errorf("pinnedTypes lists alias %s but the package sources no longer declare it", alias)
-		}
+}
+
+// TestAliasDivergencesAreSortedAndComplete pins the v2-lts-followups S7
+// fix: the divergence diagnostics are sorted and complete, so repeated runs
+// of a failing pin produce identical, diff-able messages instead of
+// map-iteration-order noise.
+func TestAliasDivergencesAreSortedAndComplete(t *testing.T) {
+	source := map[string]string{"b": "pkg.B", "a": "pkg.A", "c": "pkg.C"}
+	pinned := map[string]string{"a": "pkg.A", "c": "pkg.WRONG", "d": "pkg.D"}
+	got := aliasDivergences(source, pinned, "faust.go", "goldenSurface")
+	want := []string{
+		"faust.go declares alias b = pkg.B but goldenSurface does not pin it",
+		"goldenSurface pins alias c = pkg.WRONG but faust.go declares c = pkg.C",
+		"goldenSurface pins alias d but faust.go no longer declares it",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("aliasDivergences =\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// Identical maps diverge in neither direction.
+	if msgs := aliasDivergences(source, source, "faust.go", "goldenSurface"); len(msgs) != 0 {
+		t.Errorf("identical maps produced divergences: %v", msgs)
 	}
 }
 

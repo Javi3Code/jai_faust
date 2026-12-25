@@ -164,6 +164,41 @@ func TestResolveProfilesIdentity(t *testing.T) {
 	}
 }
 
+// TestResolveProfilesIdentityAliasing pins the published identity-path
+// contract (v2-lts-followups S6): an empty selection returns the caller's
+// own document, so mutating the result mutates the input. The guarantee is
+// stated in the ResolveProfiles/ResolveProfilesWithProvenance doc blocks;
+// a future change that deep-copies the identity path would silently
+// invalidate the published contract and fails here.
+func TestResolveProfilesIdentityAliasing(t *testing.T) {
+	lib := parseProfilesFixture(t, profilesFixtureManifest)
+
+	composed, issues := faust.ResolveProfiles(lib, nil)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveProfiles(nil selection) issues = %+v, want none", issues)
+	}
+	if composed != lib {
+		t.Fatalf("empty selection returned a different document (%p vs %p): the identity path must return the caller's own document", composed, lib)
+	}
+	composed.Name = "mutated-through-the-identity-path"
+	if lib.Name != "mutated-through-the-identity-path" {
+		t.Errorf("mutating the identity-path result did not mutate the input (lib.Name = %q): the published aliasing contract is broken", lib.Name)
+	}
+
+	lib2 := parseProfilesFixture(t, profilesFixtureManifest)
+	composed2, prov, iss := faust.ResolveProfilesWithProvenance(lib2, []string{})
+	if len(iss) != 0 || prov != nil {
+		t.Fatalf("ResolveProfilesWithProvenance(empty selection) = prov %+v, iss %+v, want nil/none (identity path)", prov, iss)
+	}
+	if composed2 != lib2 {
+		t.Fatalf("empty selection returned a different document (%p vs %p): the identity path must return the caller's own document", composed2, lib2)
+	}
+	composed2.Name = "mutated-through-the-provenance-identity-path"
+	if lib2.Name != "mutated-through-the-provenance-identity-path" {
+		t.Errorf("mutating the identity-path result did not mutate the input (lib2.Name = %q): the published aliasing contract is broken", lib2.Name)
+	}
+}
+
 // TestResolveProfilesFailClosed pins the fail-closed contract: an unknown
 // selection and an inherits cycle are returned as Issues with no partial
 // effective manifest alongside.

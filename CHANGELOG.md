@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [2.1.0](#210---2026-12-25) | 2026-12-25 | Complete the additive `pkg/faust` public API (profiles resolution, full pinned type surface, CLI↔API parity tests), SPEC §8 Profiles normative + section renumbering, README/SUPPORT stability and LTS clarifications, and the advisory follow-ups; release published with verified artifacts. |
 | [2.0.0](#200---2026-12-24) | 2026-12-24 | LTS release: SPEC.md frozen (§8 compatibility matrix + per-surface validation depth, §9 Agent Spec), `pkg/faust` declared stable public API, CLI↔API parity, MCP `guard_verdict` aligned to CLI validation depth, single-encode composition, and the 24-month LTS commitment in force. |
 | [1.9.0](#190---2026-12-24) | 2026-12-24 | Add the root SPEC.md normative contract, historical v1.0–v1.8 compatibility fixtures, composition and agent-spec defensive-copy fixes, and the composition property / non-aliasing tests. |
 | [1.8.0](#180---2026-12-23) | 2026-12-23 | Add inline profiles — named faust-yaml fragments in the manifest, `--profile` selection with combinatoria (last wins) and `show` discovery. |
@@ -36,6 +37,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 No unreleased changes yet.
+
+## [2.1.0] - 2026-12-25
+
+### Added
+
+- **faust:** complete the additive public API — `ResolveProfiles` and `ResolveProfilesWithProvenance` (the library face of profiles resolution: combinatoria selection over the base manifest, per-profile provenance and the composed-document fingerprint) and the `ProfileSource` type alias (5b50aa4).
+- **faust:** pin the full public type surface — `TestPublicTypeSurfaceIsPinned` pins the exported fields and methods of the core types behind every public alias, and `TestPinnedTypesMatchGoldenAliases` cross-checks the alias lists against the parsed package sources, so a new alias forgotten in either list fails the pin (5b50aa4).
+- **faust:** CLI↔API parity tests for profiles resolution — the composed document is byte-identical to `EncodeManifest(ResolveProfilesWithProvenance(…))` for the identity, single and combinatoria selections; the `show --json` provenance record and fingerprint match the library; `validate --profile <unknown>` fails closed with identical issues on both faces (5b50aa4).
+
+### Changed
+
+- **spec:** add the normative `SPEC.md` §8 Profiles section (composition over the base manifest, fail-closed codes, byte-identical default without the section) and renumber the following sections — compatibility rules §8→§9, Agent Spec §9→§10, Pointers §10→§11 — with cross-references updated (c0b2091).
+- **docs:** declare `pkg/faust` the **stable public Go API** in README (its exported surface pinned by the API contract test, additive-only within a major version) and clarify the 2.x LTS policy in SUPPORT.md (c0b2091).
+
+### Tests
+
+- **faust:** apply the seven advisory follow-ups from review-ed6d08b684a8de95 — fail-closed parity comparison over raw JSON documents, identity-path aliasing documentation on the facade, and contract-test hardening (b6da31c).
+
+### Docs
+
+- **faust:** close the residual doc-hygiene items from the advisory review (f91aad7).
+
+### Release
+
+- v2.1.0 published 2026-12-25 with verified artifacts: `shasum -c` OK, `cosign verify-blob` Verified OK (keyless identity `release.yml@refs/tags/v2.1.0`), `gh attestation verify` exit 0; tag `v2.1.0` on f91aad7.
 
 ## [2.0.0] - 2026-12-24
 

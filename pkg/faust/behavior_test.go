@@ -182,6 +182,48 @@ func TestResolveCompositionWithProvenance(t *testing.T) {
 	}
 }
 
+// TestResolveCompositionIdentityAliasing pins the published identity-path
+// contract on the composition face (v2-lts-followups S6): a manifest
+// without composition.refs is returned unchanged — the caller's own
+// document — so mutating the result mutates the input, exactly as the
+// ResolveComposition/ResolveCompositionWithProvenance doc blocks state.
+func TestResolveCompositionIdentityAliasing(t *testing.T) {
+	dir := t.TempDir()
+	mp := writeFixture(t, dir, "jai_faust.yml", cleanManifest)
+
+	m, issues := faust.ParseManifest([]byte(cleanManifest))
+	if len(issues) != 0 {
+		t.Fatalf("ParseManifest issues = %v, want none", issues)
+	}
+	composed, issues := faust.ResolveComposition(m, mp)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveComposition issues = %v, want none", issues)
+	}
+	if composed != m {
+		t.Fatalf("identity path returned a different document (%p vs %p): it must return the caller's own document", composed, m)
+	}
+	composed.Name = "mutated-through-the-identity-path"
+	if m.Name != "mutated-through-the-identity-path" {
+		t.Errorf("mutating the identity-path result did not mutate the input (m.Name = %q): the published aliasing contract is broken", m.Name)
+	}
+
+	m2, issues := faust.ParseManifest([]byte(cleanManifest))
+	if len(issues) != 0 {
+		t.Fatalf("ParseManifest issues = %v, want none", issues)
+	}
+	composed2, prov, issues := faust.ResolveCompositionWithProvenance(m2, mp)
+	if len(issues) != 0 || prov != nil {
+		t.Fatalf("ResolveCompositionWithProvenance identity = prov %+v, issues %+v, want nil/none", prov, issues)
+	}
+	if composed2 != m2 {
+		t.Fatalf("identity path returned a different document (%p vs %p): it must return the caller's own document", composed2, m2)
+	}
+	composed2.Name = "mutated-through-the-provenance-identity-path"
+	if m2.Name != "mutated-through-the-provenance-identity-path" {
+		t.Errorf("mutating the identity-path result did not mutate the input (m2.Name = %q): the published aliasing contract is broken", m2.Name)
+	}
+}
+
 func TestResolveCompositionCycleFailsClosed(t *testing.T) {
 	dir := t.TempDir()
 	doc := `version: 1
