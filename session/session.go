@@ -292,6 +292,24 @@ func loadManifest(root, role string) (*loadedManifest, error) {
 	return &loadedManifest{root: root, role: role, path: path, m: m}, nil
 }
 
+// chainIssueAxis classifies one resolution-chain issue by the axis that
+// produced it: "profiles" for the profile axis (profile_not_found, an
+// inherits cycle or depth — those carry a profiles[...] field — and the
+// profile-specific codes), "composition" otherwise (the composition axis:
+// ref decode errors, composition_cycle, composition_depth). The chain fails
+// closed on the first failing phase, so a failure list is single-axis in
+// practice; this keeps the session error message's axis qualifier exact.
+func chainIssueAxis(iss manifest.Issue) string {
+	switch iss.Code {
+	case "profile_not_found", "profile_inherit_unknown", "profile_provenance_missing":
+		return "profiles"
+	}
+	if strings.HasPrefix(iss.Field, "profiles") || strings.HasPrefix(iss.Message, "profiles: ") {
+		return "profiles"
+	}
+	return "composition"
+}
+
 // Resolve composes the resolved Session document from the nearest manifest at
 // opts.RepoRoot and the optional parent manifest at opts.ParentRoot: per
 // section the nearest wins, absent sections fall back to the parent, and
@@ -340,11 +358,33 @@ func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 	if hasRefs || len(opts.Profiles) > 0 {
 		composed, prov, iss := manifest.ResolveCompositionProfilesWithProvenance(nearest.m, nearest.path, opts.Profiles)
 		if len(iss) > 0 {
-			msgs := make([]string, 0, len(iss))
+			// The baseline axis qualifier is observable command output on the
+			// failure path and the chain must not drop it: composition-axis
+			// failures (an unreadable or invalid ref, composition_cycle,
+			// composition_depth) carry "composition: ", profile-axis failures
+			// (profile_not_found, an inherits cycle, a chain beyond the depth
+			// bound) carry "profiles: ". The chain fails closed on the first
+			// failing phase, so a failure list is single-axis in practice; the
+			// issues are still classified per issue and grouped, composition
+			// first (the chain's own order), so the message stays exact even
+			// if a mixed list ever arrives.
+			var compMsgs, profMsgs []string
 			for _, i := range iss {
-				msgs = append(msgs, i.Code+": "+i.Message)
+				entry := i.Code + ": " + i.Message
+				if chainIssueAxis(i) == "profiles" {
+					profMsgs = append(profMsgs, entry)
+				} else {
+					compMsgs = append(compMsgs, entry)
+				}
 			}
-			return nil, nil, fmt.Errorf("session: manifest %s: %s", nearest.path, strings.Join(msgs, "; "))
+			segs := make([]string, 0, 2)
+			if len(compMsgs) > 0 {
+				segs = append(segs, "composition: "+strings.Join(compMsgs, "; "))
+			}
+			if len(profMsgs) > 0 {
+				segs = append(segs, "profiles: "+strings.Join(profMsgs, "; "))
+			}
+			return nil, nil, fmt.Errorf("session: manifest %s %s", nearest.path, strings.Join(segs, "; "))
 		}
 		nearest.m = composed
 		if hasRefs {

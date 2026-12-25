@@ -10,6 +10,7 @@ package session
 // (composed + profiled) document.
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -108,5 +109,78 @@ func TestResolveChainRefsWithoutProfileIsUnchanged(t *testing.T) {
 	}
 	if len(s.Composition.Profiles) != 0 {
 		t.Fatalf("composition.profiles = %+v, want none (no selection: the additive face stays absent — byte-identical)", s.Composition.Profiles)
+	}
+}
+
+// chainProfilesOnlySessionNearest declares ONLY the profiles axis: no
+// composition.refs, so every chain failure on it is a profile-axis failure.
+const chainProfilesOnlySessionNearest = `version: 1
+name: chain-profiles-only
+short: chain
+purpose: A manifest carrying profiles only.
+path: "."
+profiles:
+  - name: dev
+    commands:
+      lint: go vet ./...
+`
+
+// TestResolveChainCompositionFailureCarriesAxisQualifier pins the baseline
+// error-message shape on the composition axis: a refs manifest whose ref is
+// unreadable fails closed with "session: manifest <path> composition: <code>:
+// <message>" — the axis qualifier is observable command output on the failure
+// path and the chain must not drop it.
+func TestResolveChainCompositionFailureCarriesAxisQualifier(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	// chainBothSessionNearest declares the ref base/jai_faust.yml, which this
+	// test deliberately does NOT write: the ref is unreadable.
+	writeManifest(t, root, chainBothSessionNearest)
+
+	_, err := Resolve(Options{RepoRoot: root, Profiles: []string{"dev"}})
+	if err == nil {
+		t.Fatal("Resolve with an unreadable ref: want a fail-closed error, got nil")
+	}
+	if want := " composition: decode_error"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to contain %q (the composition axis qualifier)", err.Error(), want)
+	}
+}
+
+// TestResolveChainProfileFailureCarriesAxisQualifier pins the baseline
+// error-message shape on the profile axis: a profiles-only manifest with an
+// unknown --profile fails closed with "session: manifest <path> profiles: <code>:
+// <message>" — the axis qualifier is observable command output on the failure
+// path and the chain must not drop it.
+func TestResolveChainProfileFailureCarriesAxisQualifier(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, chainProfilesOnlySessionNearest)
+
+	_, err := Resolve(Options{RepoRoot: root, Profiles: []string{"nope"}})
+	if err == nil {
+		t.Fatal("Resolve with an unknown profile: want a fail-closed error, got nil")
+	}
+	if want := " profiles: profile_not_found"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to contain %q (the profiles axis qualifier)", err.Error(), want)
+	}
+}
+
+// TestResolveChainProfileFailureOverRefsCarriesAxisQualifier pins the axis
+// qualifier in the combination case the chain uniquely produces: a clean
+// composition followed by a profile failure (unknown selection over the
+// composed document) still carries the "profiles: " qualifier — the failure
+// belongs to the profile axis even though refs are declared.
+func TestResolveChainProfileFailureOverRefsCarriesAxisQualifier(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	writeManifest(t, root, chainBothSessionNearest)
+	writeCompFile(t, root, "base/jai_faust.yml", chainBothSessionRef)
+
+	_, err := Resolve(Options{RepoRoot: root, Profiles: []string{"nope"}})
+	if err == nil {
+		t.Fatal("Resolve with an unknown profile over refs: want a fail-closed error, got nil")
+	}
+	if want := " profiles: profile_not_found"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to contain %q (the profiles axis qualifier)", err.Error(), want)
 	}
 }
