@@ -1,6 +1,7 @@
-// Contract test for the public library surface (T5, S3+S4 of
-// odd/tasks/faust-external-review-consolidation.md; extended by S3 of
-// odd/tasks/v2-lts-closure.md): the exported API of pkg/faust is a versioned
+// Contract test for the public library surface (T5, S3+S4 of the
+// faust-external-review-consolidation work, extended by S3 of the
+// v2-lts-closure work; context: docs/ai/SPEC.md §15.6 and the CHANGELOG.md
+// v1.9.0/v2.0.0 entries): the exported API of pkg/faust is a versioned
 // contract (SPEC §15.6, additive-only inside a major version). This test pins
 // the EXACT exported surface — every exported type alias, constant and
 // function signature — by parsing the package's own non-test sources, and
@@ -23,6 +24,8 @@ import (
 	"go/printer"
 	"go/token"
 	"os"
+	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -183,6 +186,9 @@ type pinnedType struct {
 // pinnedTypes lists every exported type alias of pkg/faust and the core type
 // behind it. Adding an alias to faust.go requires adding it here: the type
 // surface contract covers the full public surface, aliases included.
+// TestPinnedTypesMatchGoldenAliases enforces that cross-check against the
+// alias entries goldenSurface pins and the parsed package sources, so a new
+// alias forgotten in either list fails the test.
 var pinnedTypes = []pinnedType{
 	{"AgentDecl", "../../internal/manifest", "AgentDecl"},
 	{"AgentProfile", "../../internal/manifest", "AgentProfile"},
@@ -197,12 +203,52 @@ var pinnedTypes = []pinnedType{
 	{"ValidationResult", "../../internal/validate", "Result"},
 }
 
+// aliasRewrite rewrites one core-qualified type spelling to its pkg/faust
+// alias (e.g. "manifest.Manifest" -> "Manifest").
+type aliasRewrite struct {
+	re    *regexp.Regexp
+	alias string
+}
+
+// aliasRewrites builds the rewrite table from pinnedTypes: the public alias
+// spelling of every core type the facade serves. goldenTypeSurface pins the
+// PUBLIC surface, so collected type strings are normalized through this table
+// instead of depending on how each core package happens to spell its own
+// field types (import-qualified names like *manifest.Manifest leaking into
+// the pin).
+func aliasRewrites() []aliasRewrite {
+	rewrites := make([]aliasRewrite, 0, len(pinnedTypes))
+	for _, pt := range pinnedTypes {
+		qualified := path.Base(pt.pkgDir) + "." + pt.typeName
+		rewrites = append(rewrites, aliasRewrite{
+			re:    regexp.MustCompile(`\b` + regexp.QuoteMeta(qualified) + `\b`),
+			alias: pt.alias,
+		})
+	}
+	return rewrites
+}
+
+// normalizeTypeSpelling rewrites every core-qualified type reference in s to
+// its public alias spelling. Only exact qualified names in the rewrite table
+// are touched; anything else (including an unknown qualifier) is left
+// verbatim, so a real type change still fails the pin loudly.
+func normalizeTypeSpelling(s string, rewrites []aliasRewrite) string {
+	for _, r := range rewrites {
+		s = r.re.ReplaceAllString(s, r.alias)
+	}
+	return s
+}
+
 // goldenTypeSurface pins the exported field sets and exported methods of the
 // core types behind the pkg/faust aliases, one canonical entry per field or
 // method, sorted. Field entries read "field <Alias>.<Name> <type>"; method
-// entries read "method <Alias>.<Name>(params) (results)". Like goldenSurface,
-// entries may be added (additive) but never removed or re-typed inside a
-// major version (SPEC §15.6).
+// entries read "method <Alias>.<Name>(params) (results)". Type strings are
+// written in the PUBLIC alias spelling: collected type strings are
+// normalized through the pinnedTypes alias table (normalizeTypeSpelling), so
+// the pin tracks the public surface instead of how each core package happens
+// to spell its own field types. Like goldenSurface, entries may be added
+// (additive) but never removed or re-typed inside a major version
+// (SPEC §15.6).
 var goldenTypeSurface = []string{
 	"field AgentDecl.Capabilities []string",
 	"field AgentDecl.Cmd string",
@@ -279,10 +325,10 @@ var goldenTypeSurface = []string{
 	"field ProfileSource.Inherits []string",
 	"field ProfileSource.Members []string",
 	"field ProfileSource.Name string",
-	"field ValidationResult.Manifest *manifest.Manifest",
+	"field ValidationResult.Manifest *Manifest",
 	"field ValidationResult.ManifestPath string",
 	"field ValidationResult.NotFound bool",
-	"field ValidationResult.Violations []manifest.Issue",
+	"field ValidationResult.Violations []Issue",
 	"field ValidationResult.Warnings []string",
 	"field ValidateOptions.ConfigPath string",
 	"field ValidateOptions.ManifestPath string",
@@ -298,6 +344,7 @@ var goldenTypeSurface = []string{
 // (v2-lts-closure S3).
 func TestPublicTypeSurfaceIsPinned(t *testing.T) {
 	fset := token.NewFileSet()
+	rewrites := aliasRewrites()
 	var got []string
 	for _, pt := range pinnedTypes {
 		entries, err := os.ReadDir(pt.pkgDir)
@@ -322,7 +369,7 @@ func TestPublicTypeSurfaceIsPinned(t *testing.T) {
 					if receiverTypeName(d.Recv.List[0].Type) != pt.typeName {
 						continue
 					}
-					got = append(got, "method "+pt.alias+"."+methodSig(fset, d))
+					got = append(got, "method "+pt.alias+"."+normalizeTypeSpelling(methodSig(fset, d), rewrites))
 				case *ast.GenDecl:
 					for _, spec := range d.Specs {
 						s, ok := spec.(*ast.TypeSpec)
@@ -338,7 +385,7 @@ func TestPublicTypeSurfaceIsPinned(t *testing.T) {
 								if !n.IsExported() {
 									continue
 								}
-								got = append(got, "field "+pt.alias+"."+n.Name+" "+exprString(fset, field.Type))
+								got = append(got, "field "+pt.alias+"."+n.Name+" "+normalizeTypeSpelling(exprString(fset, field.Type), rewrites))
 							}
 						}
 					}
@@ -352,6 +399,103 @@ func TestPublicTypeSurfaceIsPinned(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("the exported type surface changed (fields/methods of the types behind the pkg/faust aliases); the public contract (SPEC §15.6, additive-only) is broken.\nwant:\n%s\ngot:\n%s",
 			strings.Join(want, "\n"), strings.Join(got, "\n"))
+	}
+}
+
+// TestPinnedTypesMatchGoldenAliases cross-checks the alias lists this file
+// maintains by hand: the "type X = core.Y" entries of goldenSurface and the
+// pinnedTypes slice. It derives the alias set from the parsed pkg/faust
+// sources and asserts that both lists cover exactly that set — each
+// pinnedTypes entry pointing at the core type the alias actually names — so
+// a new alias added to faust.go and forgotten in either list fails here
+// instead of silently leaving a hole (v2-lts-followups S7).
+func TestPinnedTypesMatchGoldenAliases(t *testing.T) {
+	// The alias set derived from the parsed package sources: alias -> the
+	// core-qualified target ("manifest.Manifest").
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("cannot read the package directory: %v", err)
+	}
+	sourceAliases := map[string]string{}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("cannot parse %s: %v", name, err)
+		}
+		for _, decl := range f.Decls {
+			d, ok := decl.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range d.Specs {
+				s, ok := spec.(*ast.TypeSpec)
+				if !ok || s.Assign == token.NoPos || !s.Name.IsExported() {
+					continue
+				}
+				sourceAliases[s.Name.Name] = exprString(fset, s.Type)
+			}
+		}
+	}
+
+	// The alias set pinned by goldenSurface's "type X = core.Y" entries.
+	goldenAliases := map[string]string{}
+	for _, entry := range goldenSurface {
+		rest, ok := strings.CutPrefix(entry, "type ")
+		if !ok {
+			continue
+		}
+		alias, target, ok := strings.Cut(rest, " = ")
+		if !ok {
+			t.Fatalf("goldenSurface entry %q is not a canonical alias entry", entry)
+		}
+		goldenAliases[alias] = target
+	}
+
+	// goldenSurface must cover exactly the source alias set.
+	for alias, target := range sourceAliases {
+		got, ok := goldenAliases[alias]
+		if !ok {
+			t.Errorf("faust.go declares alias %s = %s but goldenSurface does not pin it", alias, target)
+			continue
+		}
+		if got != target {
+			t.Errorf("goldenSurface pins %s = %s but faust.go declares %s = %s", alias, got, alias, target)
+		}
+	}
+	for alias := range goldenAliases {
+		if _, ok := sourceAliases[alias]; !ok {
+			t.Errorf("goldenSurface pins alias %s but the package sources no longer declare it", alias)
+		}
+	}
+
+	// pinnedTypes must cover exactly the source alias set, each entry
+	// pointing at the core type the alias actually names.
+	pinned := map[string]pinnedType{}
+	for _, pt := range pinnedTypes {
+		if _, dup := pinned[pt.alias]; dup {
+			t.Errorf("pinnedTypes lists alias %s more than once", pt.alias)
+		}
+		pinned[pt.alias] = pt
+	}
+	for alias, target := range sourceAliases {
+		pt, ok := pinned[alias]
+		if !ok {
+			t.Errorf("faust.go declares alias %s = %s but pinnedTypes does not list it: the type surface contract covers the full public surface, aliases included", alias, target)
+			continue
+		}
+		if want := path.Base(pt.pkgDir) + "." + pt.typeName; want != target {
+			t.Errorf("pinnedTypes entry for %s points at %s, but faust.go aliases %s = %s", alias, want, alias, target)
+		}
+	}
+	for alias := range pinned {
+		if _, ok := sourceAliases[alias]; !ok {
+			t.Errorf("pinnedTypes lists alias %s but the package sources no longer declare it", alias)
+		}
 	}
 }
 

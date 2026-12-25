@@ -1,5 +1,6 @@
 // profiles_parity_test.go — CLI/API parity for profiles resolution (S3 of
-// odd/tasks/v2-lts-closure.md), following the parity pattern of
+// the v2-lts-closure work; context: SPEC.md §8 Profiles and the CHANGELOG.md
+// v1.9.0/v2.0.0 entries), following the parity pattern of
 // cmd/jai_faust/cli_parity_test.go: the CLI and pkg/faust must produce
 // IDENTICAL results for the same manifest + selection. For a manifest
 // declaring profiles this file runs the built binary (`show
@@ -17,9 +18,10 @@
 //     CompositionProvenance, compared as JSON documents, and the fingerprint
 //     == faust.ComposedFingerprint of the library result.
 //   - fail-closed: `validate --profile <unknown>` exits 2 with the same
-//     issues — every field the envelope's violations carry (the full
-//     manifest.Issue shape) — as faust.ResolveProfiles returns for the same
-//     selection.
+//     issues as faust.ResolveProfiles returns for the same selection — the
+//     envelope's violations are compared as JSON documents against the
+//     library's JSON encoding of the issues, so every field the CLI serves
+//     must match and no field can hide on either side.
 //
 // This is a parity characterization test: it passes against current code.
 // If it ever fails, the CLI and the library have diverged — that is the
@@ -28,6 +30,7 @@ package faust_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +39,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/pkg/faust"
 )
 
@@ -59,10 +61,12 @@ func parityBin(t *testing.T) string {
 		parityBinPath = filepath.Join(dir, "jai_faust")
 		out, err := exec.Command("go", "build", "-o", parityBinPath, "github.com/Javi3Code/jai_faust/cmd/jai_faust").CombinedOutput()
 		if err != nil {
-			parityBinErr = err
+			// Surface the compiler diagnostics: the build output is the only
+			// evidence of why the binary failed to build, and every parity
+			// test in the package reports this same cached error.
+			parityBinErr = fmt.Errorf("go build failed:\n%s\n%w", out, err)
 			return
 		}
-		_ = out
 	})
 	if parityBinErr != nil {
 		t.Fatalf("build jai_faust binary: %v", parityBinErr)
@@ -243,9 +247,13 @@ func TestParityProfilesProvenanceRecord(t *testing.T) {
 
 // TestParityProfilesFailClosed pins that a profile resolution failure fails
 // closed identically on both faces: `validate --profile <unknown> --json`
-// exits 2 and its envelope violations — every field the manifest.Issue shape
-// carries, in the same order — are exactly the issues
-// faust.ResolveProfiles returns for the same selection.
+// exits 2 and its envelope violations are exactly the issues
+// faust.ResolveProfiles returns for the same selection. The comparison is
+// exhaustive over the served shape: the CLI's raw violations JSON is
+// compared as a JSON document against the library's JSON encoding of the
+// same issues, so a field the CLI drops or renames cannot hide (a
+// decode-into-manifest.Issue comparison would silently drop any field the
+// CLI does not serialize).
 func TestParityProfilesFailClosed(t *testing.T) {
 	bin := parityBin(t)
 	repo := parityProfilesRepo(t, profilesFixtureManifest)
@@ -256,8 +264,8 @@ func TestParityProfilesFailClosed(t *testing.T) {
 	}
 	var env struct {
 		Error *struct {
-			Code       string           `json:"code"`
-			Violations []manifest.Issue `json:"violations"`
+			Code       string          `json:"code"`
+			Violations json.RawMessage `json:"violations"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal([]byte(r.stdout), &env); err != nil {
@@ -272,7 +280,18 @@ func TestParityProfilesFailClosed(t *testing.T) {
 	if len(libIssues) == 0 {
 		t.Fatal("library face reported no issues for the unknown selection: the parity comparison would be vacuous")
 	}
-	if !reflect.DeepEqual(env.Error.Violations, libIssues) {
-		t.Fatalf("profile failure issues diverge:\nCLI:   %+v\nfaust: %+v", env.Error.Violations, libIssues)
+	libJSON, err := json.Marshal(libIssues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cliViolations, libViolations []map[string]any
+	if err := json.Unmarshal(env.Error.Violations, &cliViolations); err != nil {
+		t.Fatalf("CLI violations are not a JSON array of objects: %v\n%s", err, env.Error.Violations)
+	}
+	if err := json.Unmarshal(libJSON, &libViolations); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cliViolations, libViolations) {
+		t.Fatalf("profile failure issues diverge:\nCLI:   %s\nfaust: %s", env.Error.Violations, libJSON)
 	}
 }

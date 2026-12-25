@@ -1,5 +1,6 @@
-// Behavior tests for the profiles-resolution face of pkg/faust (S3 of
-// odd/tasks/v2-lts-closure.md): ResolveProfiles and
+// Behavior tests for the profiles-resolution face of pkg/faust (S3 of the
+// v2-lts-closure work; context: SPEC.md §8 Profiles and the CHANGELOG.md
+// v1.9.0/v2.0.0 entries): ResolveProfiles and
 // ResolveProfilesWithProvenance are the library face of the core resolver
 // (internal/manifest.ResolveProfiles/ResolveProfilesWithProvenance). These
 // tests pin the facade contract: the composed effective manifest, the
@@ -113,6 +114,15 @@ func TestResolveProfilesDefensiveDeepCopy(t *testing.T) {
 	}
 	if composed == lib {
 		t.Fatal("composed result aliases the input manifest: the result must be a defensive deep copy")
+	}
+	// Guard the shape before dereferencing: a regression to a nil Boundaries
+	// or Tooling must report the merge defect readably, not panic with a
+	// nil-pointer stack trace.
+	if composed.Boundaries == nil || len(composed.Boundaries.DenyPaths) == 0 {
+		t.Fatalf("composed boundaries = %+v, want non-nil boundaries carrying at least the inherited deny path (the base profile's fragment)", composed.Boundaries)
+	}
+	if composed.Tooling == nil || len(composed.Tooling.Agents) == 0 {
+		t.Fatalf("composed tooling = %+v, want non-nil tooling carrying at least the dev profile's agent", composed.Tooling)
 	}
 	// Mutate the result through every layer it draws from: the composed
 	// manifest itself, the inherited boundaries (the base profile's

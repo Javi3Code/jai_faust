@@ -151,10 +151,12 @@ func ComposedFingerprint(m *Manifest) (string, error) {
 // CompositionMaxDepth — is returned as Issues, fail closed: no partial
 // effective manifest is ever returned alongside issues.
 //
-// The composed result is a defensive deep copy, exactly like
-// ResolveComposition's: the merge deep-copies every layer before it merges,
-// so the result never aliases m or any declared profile's fragment, and
-// mutating it never changes an input.
+// For a non-empty selection the composed result is a defensive deep copy,
+// exactly like ResolveComposition's: the merge deep-copies every layer
+// before it merges, so the result never aliases m or any declared profile's
+// fragment, and mutating it never changes an input. The empty-selection
+// identity path is the exception stated above: it returns the caller's own
+// document, so mutating that result does mutate the input.
 func ResolveProfiles(m *Manifest, profiles []string) (*Manifest, []Issue) {
 	return manifest.ResolveProfiles(m, profiles)
 }
@@ -165,8 +167,10 @@ func ResolveProfiles(m *Manifest, profiles []string) (*Manifest, []Issue) {
 // fingerprint of the composed document) and the issues. The resolution
 // semantics are exactly ResolveProfiles' — the provenance only observes the
 // merge. An empty selection is the identity: the base manifest is returned
-// unchanged with a nil provenance. The composed result is a defensive deep
-// copy that never aliases the inputs, exactly like ResolveProfiles'.
+// unchanged with a nil provenance. For a non-empty selection the composed
+// result is a defensive deep copy that never aliases the inputs, exactly
+// like ResolveProfiles'; the empty-selection identity path returns the
+// caller's own document, so mutating it does mutate the input.
 func ResolveProfilesWithProvenance(m *Manifest, profiles []string) (*Manifest, *CompositionProvenance, []Issue) {
 	return manifest.ResolveProfilesWithProvenance(m, profiles)
 }
