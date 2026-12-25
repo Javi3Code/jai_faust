@@ -44,7 +44,7 @@ purpose: The base contract.
 path: "."
 boundaries:
   deny_paths:
-    - "base-secret/**"
+    - "base-private/**"
 commands:
   build: go build ./...
 `
@@ -87,8 +87,8 @@ func TestResolveCompositionProfilesChainCombination(t *testing.T) {
 		t.Fatalf("chain issues = %+v, want none", iss)
 	}
 	// The composed boundaries survive profile selection (S1/S3).
-	if final.Boundaries == nil || len(final.Boundaries.DenyPaths) != 1 || final.Boundaries.DenyPaths[0] != "base-secret/**" {
-		t.Fatalf("final boundaries = %+v, want [base-secret/**] (the composed boundary survives profile selection)", final.Boundaries)
+	if final.Boundaries == nil || len(final.Boundaries.DenyPaths) != 1 || final.Boundaries.DenyPaths[0] != "base-private/**" {
+		t.Fatalf("final boundaries = %+v, want [base-private/**] (the composed boundary survives profile selection)", final.Boundaries)
 	}
 	// The profile's members override the composed document (wholesale
 	// replacement of the commands map).
@@ -277,5 +277,82 @@ func TestResolveCompositionProfilesChainFailClosed(t *testing.T) {
 	}
 	if iss2[0].Code != "decode_error" {
 		t.Fatalf("broken ref issue code = %q, want decode_error (the unreadable ref fails closed)", iss2[0].Code)
+	}
+}
+
+// TestResolveCompositionProfilesChainPoolPrecedence pins the profiles-pool
+// precedence of the chain: the composition merge consumes the profiles
+// member, and the chain re-attaches the REFERRING manifest's declared
+// profiles as the selection pool — so a profile declared only by a
+// referenced manifest is NOT selectable when the referring manifest
+// declares its own pool (selecting it fails closed with profile_not_found),
+// while the referring pool's profiles resolve normally over the composed
+// document.
+func TestResolveCompositionProfilesChainPoolPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "base"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The ref declares its OWN profile (refonly) plus the composed boundary.
+	ref := `version: 1
+name: base-repo
+short: base
+purpose: The base contract.
+path: "."
+boundaries:
+  deny_paths:
+    - "base-private/**"
+profiles:
+  - name: refonly
+    commands:
+      refcmd: make ref
+`
+	if err := os.WriteFile(filepath.Join(dir, "base", "jai_faust.yml"), []byte(ref), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The referring manifest declares a DIFFERENT pool (dev).
+	nearest := `version: 1
+name: chain-both
+short: chain
+purpose: A manifest carrying composition.refs AND profiles.
+path: "."
+composition:
+  refs:
+    - base/jai_faust.yml
+profiles:
+  - name: dev
+    commands:
+      lint: go vet ./...
+`
+	mp := filepath.Join(dir, "jai_faust.yml")
+	if err := os.WriteFile(mp, []byte(nearest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, issues := Parse([]byte(nearest))
+	if len(issues) > 0 {
+		t.Fatalf("referring fixture does not parse: %+v", issues)
+	}
+
+	// Selecting the REF-ONLY profile fails closed: the selection pool is the
+	// referring manifest's declared profiles, not the union with the refs'.
+	final, _, prov, iss := ResolveCompositionProfilesWithEncoding(m, mp, []string{"refonly"})
+	if final != nil || prov != nil {
+		t.Fatalf("ref-only selection returned a partial result: final=%v prov=%v, want both nil", final, prov)
+	}
+	if len(iss) != 1 || iss[0].Code != "profile_not_found" {
+		t.Fatalf("ref-only selection issues = %+v, want exactly one profile_not_found (the ref's profiles are not in the selection pool)", iss)
+	}
+
+	// Selecting the REFERRING pool's profile works: the composed boundary
+	// survives and the profile's members override the composed document.
+	final2, _, _, iss2 := ResolveCompositionProfilesWithEncoding(m, mp, []string{"dev"})
+	if len(iss2) > 0 {
+		t.Fatalf("referring-pool selection issues = %+v, want none", iss2)
+	}
+	if final2.Boundaries == nil || len(final2.Boundaries.DenyPaths) != 1 || final2.Boundaries.DenyPaths[0] != "base-private/**" {
+		t.Fatalf("final boundaries = %+v, want [base-private/**] (the composed boundary survives)", final2.Boundaries)
+	}
+	if _, ok := final2.Commands["lint"]; !ok {
+		t.Fatalf("final commands = %v, want the referring pool's dev lint", final2.Commands)
 	}
 }

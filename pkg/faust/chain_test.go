@@ -49,7 +49,7 @@ purpose: The base contract.
 path: "."
 boundaries:
   deny_paths:
-    - "base-secret/**"
+    - "base-private/**"
 commands:
   build: go build ./...
 `
@@ -89,8 +89,8 @@ func TestResolveCompositionProfilesChainFacade(t *testing.T) {
 		t.Fatalf("ResolveCompositionProfilesWithEncoding issues: %+v", iss)
 	}
 	// The composed boundaries survive profile selection (S1/S3).
-	if final.Boundaries == nil || len(final.Boundaries.DenyPaths) != 1 || final.Boundaries.DenyPaths[0] != "base-secret/**" {
-		t.Fatalf("final boundaries = %+v, want [base-secret/**] (the composed boundary survives profile selection)", final.Boundaries)
+	if final.Boundaries == nil || len(final.Boundaries.DenyPaths) != 1 || final.Boundaries.DenyPaths[0] != "base-private/**" {
+		t.Fatalf("final boundaries = %+v, want [base-private/**] (the composed boundary survives profile selection)", final.Boundaries)
 	}
 	// The profile's members override the composed document: the commands map
 	// is replaced wholesale (the ref's build is gone).
@@ -244,8 +244,8 @@ func TestResolveCompositionProfilesChainAlwaysCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	refM := parseProfilesFixture(t, string(refData))
-	if len(refM.Boundaries.DenyPaths) != 1 || refM.Boundaries.DenyPaths[0] != "base-secret/**" {
-		t.Fatalf("ref manifest boundaries mutated: %+v, want [base-secret/**] untouched", refM.Boundaries)
+	if len(refM.Boundaries.DenyPaths) != 1 || refM.Boundaries.DenyPaths[0] != "base-private/**" {
+		t.Fatalf("ref manifest boundaries mutated: %+v, want [base-private/**] untouched", refM.Boundaries)
 	}
 
 	// Identity path (no refs, no selection): a deep copy, never the caller's
@@ -262,5 +262,38 @@ func TestResolveCompositionProfilesChainAlwaysCopies(t *testing.T) {
 	idFinal.Name = "mutated"
 	if plain.Name == "mutated" {
 		t.Fatal("identity path result aliases the input: mutating it changed the input")
+	}
+}
+
+// TestResolveCompositionProfilesNilManifest pins the nil-manifest facade
+// contract: all three chain entry points fail closed with the core's
+// decode_error issue and a nil manifest — they never panic on a nil input
+// (the facade's identity-path deep copy is nil-safe).
+func TestResolveCompositionProfilesNilManifest(t *testing.T) {
+	// ResolveCompositionProfiles: decode_error, nil manifest, no panic.
+	m, iss := faust.ResolveCompositionProfiles(nil, "", []string{"x"})
+	if m != nil {
+		t.Fatalf("nil manifest: got %+v, want nil", m)
+	}
+	if len(iss) != 1 || iss[0].Code != "decode_error" {
+		t.Fatalf("nil manifest issues = %+v, want exactly one decode_error", iss)
+	}
+
+	// ResolveCompositionProfilesWithProvenance: same contract.
+	m2, prov2, iss2 := faust.ResolveCompositionProfilesWithProvenance(nil, "", []string{"x"})
+	if m2 != nil || prov2 != nil {
+		t.Fatalf("nil manifest (WithProvenance): got manifest=%v prov=%v, want both nil", m2, prov2)
+	}
+	if len(iss2) != 1 || iss2[0].Code != "decode_error" {
+		t.Fatalf("nil manifest (WithProvenance) issues = %+v, want exactly one decode_error", iss2)
+	}
+
+	// ResolveCompositionProfilesWithEncoding: same contract.
+	m3, enc3, prov3, iss3 := faust.ResolveCompositionProfilesWithEncoding(nil, "", []string{"x"})
+	if m3 != nil || enc3 != nil || prov3 != nil {
+		t.Fatalf("nil manifest (WithEncoding): got manifest=%v enc=%v prov=%v, want all nil", m3, enc3, prov3)
+	}
+	if len(iss3) != 1 || iss3[0].Code != "decode_error" {
+		t.Fatalf("nil manifest (WithEncoding) issues = %+v, want exactly one decode_error", iss3)
 	}
 }

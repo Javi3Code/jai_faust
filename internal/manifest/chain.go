@@ -81,7 +81,12 @@ func ResolveCompositionProfilesWithProvenance(m *Manifest, manifestPath string, 
 // same bytes out alongside the document and the provenance, so a caller that
 // re-emits the final document (show --composed-yaml over a --profile
 // selection on a refs manifest) reuses the one encoding instead of encoding
-// the document a second time. The identity path (no refs AND no selection)
+// the document a second time. When the manifest declares composition.refs
+// AND a selection, the selection pool is the REFERRING manifest's declared
+// profiles: the composition merge consumes the profiles member and the chain
+// re-attaches the referring manifest's pool, so a profile declared only by a
+// referenced manifest is not selectable (selecting it fails closed with
+// profile_not_found). The identity path (no refs AND no selection)
 // carries a nil encoding with the nil provenance, exactly like the
 // underlying resolvers' identity paths.
 func ResolveCompositionProfilesWithEncoding(m *Manifest, manifestPath string, selection []string) (*Manifest, []byte, *CompositionProvenance, []Issue) {
@@ -118,6 +123,17 @@ func ResolveCompositionProfilesWithEncoding(m *Manifest, manifestPath string, se
 	final, enc, profProv, iss := resolveProfilesWithEncoding(base, selection)
 	if len(iss) > 0 {
 		return nil, nil, nil, iss
+	}
+	if profProv == nil {
+		// Fail-closed guard: the profiles resolver's contract is to carry a
+		// provenance record on every non-identity success path; a nil record
+		// here is a resolver contract violation the chain cannot rule out
+		// from here — fail closed with a named issue instead of panicking on
+		// the dereference below.
+		return nil, nil, nil, []Issue{{
+			Code:    "profile_provenance_missing",
+			Message: "composition/profiles: the profiles resolver returned no provenance record (resolver contract violation)",
+		}}
 	}
 	// Provenance of the FINAL chain (S5): the composed sources (no longer
 	// dropped to zero when a profile is selected) AND the per-profile

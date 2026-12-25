@@ -52,7 +52,7 @@ purpose: The base contract.
 path: "."
 boundaries:
   deny_paths:
-    - "base-secret/**"
+    - "base-private/**"
 commands:
   build: go build ./...
 `
@@ -112,8 +112,8 @@ func TestShowProfileChainKeepsComposedBoundaries(t *testing.T) {
 	// The composed boundaries survive profile selection (S1/S3): the ref's
 	// deny_paths ride into the final document — the profile does not declare
 	// boundaries, so they fall through the composed document.
-	if len(d.Boundaries.DenyPaths) != 1 || d.Boundaries.DenyPaths[0] != "base-secret/**" {
-		t.Fatalf("data.boundaries.deny_paths = %v, want [base-secret/**] (the composed boundary survives profile selection)", d.Boundaries.DenyPaths)
+	if len(d.Boundaries.DenyPaths) != 1 || d.Boundaries.DenyPaths[0] != "base-private/**" {
+		t.Fatalf("data.boundaries.deny_paths = %v, want [base-private/**] (the composed boundary survives profile selection)", d.Boundaries.DenyPaths)
 	}
 	// The profile's members override the composed document: the profile's
 	// commands member REPLACES the composed commands (the ref's build is
@@ -170,7 +170,7 @@ func TestShowProfileChainComposedYaml(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("show --composed-yaml --profile dev: exit = %d, want 0\n%s", code, stdout)
 	}
-	if !strings.Contains(stdout, "base-secret/**") {
+	if !strings.Contains(stdout, "base-private/**") {
 		t.Fatalf("composed YAML lacks the composed deny_paths:\n%s", stdout)
 	}
 	if !strings.Contains(stdout, "go vet ./...") {
