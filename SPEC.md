@@ -146,9 +146,14 @@ identity path (no `composition.refs`) included: it never aliases the inputs,
 so mutating it never changes an input. Resolution is
 deterministic: the canonical encoding has stable key order and no timestamps,
 so the composed fingerprint is stable across re-encodes. Composition is
-declarative knowledge: it never grants, never activates. Profiles (§8) are
-a separate resolution over the same merge: they compose inline manifest
-fragments over the base manifest and are not combined with `composition.refs`.
+declarative knowledge: it never grants, never activates. Profiles (§8) apply
+OVER the composed result: when a manifest declares both `composition.refs`
+and `profiles` and a profile is selected, the refs compose first into the
+effective document under the nearest-wins semantics above, and only then is
+the selected profile applied over that composed result — the composed
+boundaries and members survive profile selection. The resolution order is
+deterministic: `composition.refs` → effective document → profile selection
+→ final document.
 
 ## 8. Profiles
 
@@ -177,19 +182,29 @@ memory when the chain is judged).
 
 **Selection.** `--profile <name>` selects profiles on `show`, `session` and
 `validate`; `--profile a,b` (or repeated flags) combines selections in
-selection order. An empty selection is the identity: the base manifest,
-byte-identical — returned as a defensive deep copy, never the caller's own
-object. An unknown selection is `profile_not_found`. There is no
+selection order. An empty selection is the identity: the effective document
+(the composed document when `composition.refs` are present, otherwise the
+base manifest), byte-identical — returned as a defensive deep copy, never
+the caller's own object. An unknown selection is `profile_not_found`. There is no
 "current" profile — selection is explicit.
 
-**Composition over the base manifest.** Resolution reuses the §7 composition
-merge: the base manifest is the default bottom layer (the "standard") —
-every member a selected profile does not declare falls through to it. The
-selected profiles compose in selection order (combinatoria: later selections
-override earlier ones, last wins). Each selected profile is first resolved
-against its `inherits` chain (multiple inheritance): the inherited profiles
-compose in declaration order, last wins, each resolved recursively, and the
-profile's own members override all of them (nearest wins). LIST members are
+**Composition over the effective document.** Resolution reuses the §7
+composition merge. The bottom layer is the effective document: when the
+manifest declares `composition.refs`, the refs compose first into the
+effective document under the §7 nearest-wins semantics, and the selected
+profile is applied OVER that composed result — profile members override the
+composed document's members, and the composed boundaries and members survive
+profile selection. When there are no refs, the base manifest is the bottom
+layer (the "standard") — every member a selected profile does not declare
+falls through to it, and a manifest without `composition.refs` renders
+byte-identically to the profile-over-base behavior. The selected profiles
+compose in selection order (combinatoria: later selections override earlier
+ones, last wins). Each selected profile is first resolved against its
+`inherits` chain (multiple inheritance) — profile-to-profile `inherits`
+resolution is unchanged and happens before the profile is applied over the
+composed document: the inherited profiles compose in declaration order, last
+wins, each resolved recursively, and the profile's own members override all
+of them (nearest wins). LIST members are
 REPLACED wholesale by the nearest layer that declares them, never
 concatenated. A cycle in the inheritance chain is `composition_cycle`; a
 chain beyond the depth limit of 8 is `composition_depth` — both reuse the §7
@@ -202,25 +217,35 @@ profile's name is the effective manifest name. The composed result is ALWAYS
 a defensive deep copy — the empty-selection identity path included: it never
 aliases the inputs, so mutating it never changes an input.
 
-**Provenance and fingerprint.** The resolver's provenance variant returns,
+**Provenance and fingerprint.** Provenance and fingerprint reflect the
+final chain. The resolver's provenance variant returns,
 alongside the effective manifest, one record per selected profile in
 selection order (the additive `composition.profiles` face): each records the
 profile's name, its declared `inherits`, and the sorted top-level member
 names its fragment contributed — a member a later selected profile overrode
-is credited to that later profile. The result fingerprint is `sha256:` +
-lowercase hex SHA-256 of the canonical Faust YAML encoding of the composed
-effective manifest — the same composed-document identity as §6
-(`ComposedFingerprint`): the resolver encodes the composed document once and
-the fingerprint is the digest of those exact bytes, stable across
-re-encodes and re-parse round-trips.
+is credited to that later profile. The profile's contribution is visible in
+the composition provenance/sources (`composition.sources[]`): selecting a
+profile on a manifest with `composition.refs` no longer drops the composed
+sources to zero. The result fingerprint is `sha256:` +
+lowercase hex SHA-256 of the canonical Faust YAML encoding of the FINAL
+(composed + profiled) effective manifest — the same composed-document
+identity as §6 (`ComposedFingerprint`): the resolver encodes the final
+document once and the fingerprint is the digest of those exact bytes,
+stable across re-encodes and re-parse round-trips.
 
-**Relationship with `composition.refs`.** The two are separate resolutions
-and are not combined: `composition.refs` composes file layers (§7);
-profiles compose inline fragments over the base manifest. The profile-
-composed effective manifest does not carry the `composition` member — a
+**Relationship with `composition.refs`.** The two compose into one
+deterministic chain: `composition.refs` composes file layers first (§7) into
+the effective document, and THEN the selected profile is applied over the
+composed result — profile members override the composed document's members,
+and the composed boundaries and members survive profile selection. The
+profile-composed effective manifest does not carry the `composition` member
+(the composition is consumed by the chain) — a
 profile's `composition` member decodes and round-trips but is not consumed
-by profile resolution — so `composition.refs` does not layer on top of a
-profile selection.
+by profile resolution. Backward compatibility: a manifest without
+`composition.refs` renders byte-identically (profile over base is today's
+behavior), and a manifest with refs but no `--profile` renders
+byte-identically; only the combination of refs plus a selected profile
+changes.
 
 ## 9. Compatibility rules
 
