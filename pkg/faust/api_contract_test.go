@@ -1,16 +1,20 @@
 // Contract test for the public library surface (T5, S3+S4 of
-// odd/tasks/faust-external-review-consolidation.md): the exported API of
-// pkg/faust is a versioned contract (SPEC §15.6, additive-only inside a
-// major version). This test pins the EXACT exported surface — every exported
-// type alias, constant and function signature — by parsing the package's own
-// non-test sources. A future internal refactor that renames, removes or
-// re-signatures any exported identifier fails here instead of silently
-// breaking external consumers.
+// odd/tasks/faust-external-review-consolidation.md; extended by S3 of
+// odd/tasks/v2-lts-closure.md): the exported API of pkg/faust is a versioned
+// contract (SPEC §15.6, additive-only inside a major version). This test pins
+// the EXACT exported surface — every exported type alias, constant and
+// function signature — by parsing the package's own non-test sources, and
+// (v2-lts-closure S3) the exported field sets and exported methods of the
+// core types behind every public type alias: the aliases preserve identity,
+// so a field or method added, removed or re-typed on a core type changes the
+// surface external consumers see. A future internal refactor that renames,
+// removes or re-signatures any exported identifier fails here instead of
+// silently breaking external consumers.
 //
-// The golden list below IS the public contract: adding to it is an additive
-// change (allowed inside a major version); removing or changing an entry is
-// a breaking change and requires a new major version and a SPEC revision
-// first (§15.6).
+// The golden lists below ARE the public contract: adding to them is an
+// additive change (allowed inside a major version); removing or changing an
+// entry is a breaking change and requires a new major version and a SPEC
+// revision first (§15.6).
 package faust_test
 
 import (
@@ -40,6 +44,8 @@ var goldenSurface = []string{
 	"func ResolveAgentSpecs(agents []AgentDecl) ([]AgentDecl, []Issue)",
 	"func ResolveComposition(m *Manifest, manifestPath string) (*Manifest, []Issue)",
 	"func ResolveCompositionWithProvenance(m *Manifest, manifestPath string) (*Manifest, *CompositionProvenance, []Issue)",
+	"func ResolveProfiles(m *Manifest, profiles []string) (*Manifest, []Issue)",
+	"func ResolveProfilesWithProvenance(m *Manifest, profiles []string) (*Manifest, *CompositionProvenance, []Issue)",
 	"func Validate(opts ValidateOptions) (*ValidationResult)",
 	"type AgentDecl = manifest.AgentDecl",
 	"type AgentProfile = manifest.AgentProfile",
@@ -49,6 +55,7 @@ var goldenSurface = []string{
 	"type ExitCode = schema.ExitCode",
 	"type Issue = manifest.Issue",
 	"type Manifest = manifest.Manifest",
+	"type ProfileSource = manifest.ProfileSource",
 	"type ValidateOptions = validate.Options",
 	"type ValidationResult = validate.Result",
 }
@@ -161,6 +168,220 @@ func exprString(fset *token.FileSet, expr ast.Expr) string {
 		panic(err)
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// pinnedType pairs one exported type alias of pkg/faust with the core type
+// behind it. The alias preserves identity (the facade's types ARE the core
+// types), so pinning the core type's exported fields and methods pins the
+// public surface external consumers see through the alias.
+type pinnedType struct {
+	alias    string // the pkg/faust alias name (the public contract name)
+	pkgDir   string // the core package directory, relative to pkg/faust
+	typeName string // the core type name behind the alias
+}
+
+// pinnedTypes lists every exported type alias of pkg/faust and the core type
+// behind it. Adding an alias to faust.go requires adding it here: the type
+// surface contract covers the full public surface, aliases included.
+var pinnedTypes = []pinnedType{
+	{"AgentDecl", "../../internal/manifest", "AgentDecl"},
+	{"AgentProfile", "../../internal/manifest", "AgentProfile"},
+	{"CompositionProvenance", "../../internal/manifest", "CompositionProvenance"},
+	{"CompositionSource", "../../internal/manifest", "CompositionSource"},
+	{"ContractDocument", "../../internal/schema", "Document"},
+	{"ExitCode", "../../internal/schema", "ExitCode"},
+	{"Issue", "../../internal/manifest", "Issue"},
+	{"Manifest", "../../internal/manifest", "Manifest"},
+	{"ProfileSource", "../../internal/manifest", "ProfileSource"},
+	{"ValidateOptions", "../../internal/validate", "Options"},
+	{"ValidationResult", "../../internal/validate", "Result"},
+}
+
+// goldenTypeSurface pins the exported field sets and exported methods of the
+// core types behind the pkg/faust aliases, one canonical entry per field or
+// method, sorted. Field entries read "field <Alias>.<Name> <type>"; method
+// entries read "method <Alias>.<Name>(params) (results)". Like goldenSurface,
+// entries may be added (additive) but never removed or re-typed inside a
+// major version (SPEC §15.6).
+var goldenTypeSurface = []string{
+	"field AgentDecl.Capabilities []string",
+	"field AgentDecl.Cmd string",
+	"field AgentDecl.Constraints *AgentProfile",
+	"field AgentDecl.Cwd string",
+	"field AgentDecl.Description string",
+	"field AgentDecl.Env map[string]string",
+	"field AgentDecl.ID string",
+	"field AgentDecl.Inherits string",
+	"field AgentDecl.Name string",
+	"field AgentDecl.References []string",
+	"field AgentDecl.Version string",
+	"field AgentDecl.Why string",
+	"field AgentDecl.When string",
+	"field AgentProfile.DenyClasses []string",
+	"field AgentProfile.DenyCommands []string",
+	"field AgentProfile.DenyPaths []string",
+	"field AgentProfile.Why string",
+	"field CompositionProvenance.Fingerprint string",
+	"field CompositionProvenance.Profiles []ProfileSource",
+	"field CompositionProvenance.Sources []CompositionSource",
+	"field CompositionSource.Members []string",
+	"field CompositionSource.Path string",
+	"field CompositionSource.Ref string",
+	"field CompositionSource.Role string",
+	"field ContractDocument.Commands []Command",
+	"field ContractDocument.ContractGeneration string",
+	"field ContractDocument.ErrorCodes ErrorCodes",
+	"field ContractDocument.ExitCodes []ExitCode",
+	"field ContractDocument.GlobalFlags []GlobalFlag",
+	"field ContractDocument.ManifestSchema map[string]any",
+	"field ContractDocument.ManifestVersion int",
+	"field ContractDocument.ReceiptSchema map[string]any",
+	"field ExitCode.Code int",
+	"field ExitCode.Meaning string",
+	"field ExitCode.Name string",
+	"field Issue.Boundary string",
+	"field Issue.Code string",
+	"field Issue.Field string",
+	"field Issue.Input string",
+	"field Issue.Message string",
+	"field Issue.Pattern string",
+	"field Issue.Reason string",
+	"field Issue.Rule string",
+	"field Manifest.ACP *ACP",
+	"field Manifest.AgentProfile *AgentProfile",
+	"field Manifest.Audit *Audit",
+	"field Manifest.Boundaries *Boundaries",
+	"field Manifest.Budgets *Budgets",
+	"field Manifest.Commands map[string]*Command",
+	"field Manifest.Composition *Composition",
+	"field Manifest.Context *Context",
+	"field Manifest.Guard *Guard",
+	"field Manifest.Handoff *Handoff",
+	"field Manifest.Harness []HarnessStage",
+	"field Manifest.Hooks *Hooks",
+	"field Manifest.Jobs []Job",
+	"field Manifest.Memory *Memory",
+	"field Manifest.Name string",
+	"field Manifest.Path string",
+	"field Manifest.Prompts []Prompt",
+	"field Manifest.Procedures []Procedure",
+	"field Manifest.Profiles []Profile",
+	"field Manifest.Purpose string",
+	"field Manifest.RegistrySignature string",
+	"field Manifest.Services []Service",
+	"field Manifest.Setup *Setup",
+	"field Manifest.Short string",
+	"field Manifest.Stack []string",
+	"field Manifest.Tooling *Tooling",
+	"field Manifest.Tools *Tools",
+	"field Manifest.Version int",
+	"field Manifest.Verification *Verification",
+	"field ProfileSource.Inherits []string",
+	"field ProfileSource.Members []string",
+	"field ProfileSource.Name string",
+	"field ValidationResult.Manifest *manifest.Manifest",
+	"field ValidationResult.ManifestPath string",
+	"field ValidationResult.NotFound bool",
+	"field ValidationResult.Violations []manifest.Issue",
+	"field ValidationResult.Warnings []string",
+	"field ValidateOptions.ConfigPath string",
+	"field ValidateOptions.ManifestPath string",
+	"field ValidateOptions.Strict bool",
+	"method Manifest.MarshalYAML() (any, error)",
+}
+
+// TestPublicTypeSurfaceIsPinned parses the core packages behind every public
+// type alias of pkg/faust and compares the collected exported fields and
+// exported methods of the aliased types against goldenTypeSurface. It fails
+// on any addition, removal, rename or type change of a field or method on
+// the types the facade serves — the full public surface, aliases included
+// (v2-lts-closure S3).
+func TestPublicTypeSurfaceIsPinned(t *testing.T) {
+	fset := token.NewFileSet()
+	var got []string
+	for _, pt := range pinnedTypes {
+		entries, err := os.ReadDir(pt.pkgDir)
+		if err != nil {
+			t.Fatalf("cannot read core package dir %s: %v", pt.pkgDir, err)
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(fset, pt.pkgDir+"/"+name, nil, 0)
+			if err != nil {
+				t.Fatalf("cannot parse %s/%s: %v", pt.pkgDir, name, err)
+			}
+			for _, decl := range f.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					if d.Recv == nil || len(d.Recv.List) != 1 || !d.Name.IsExported() {
+						continue
+					}
+					if receiverTypeName(d.Recv.List[0].Type) != pt.typeName {
+						continue
+					}
+					got = append(got, "method "+pt.alias+"."+methodSig(fset, d))
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						s, ok := spec.(*ast.TypeSpec)
+						if !ok || s.Name.Name != pt.typeName {
+							continue
+						}
+						st, ok := s.Type.(*ast.StructType)
+						if !ok {
+							continue
+						}
+						for _, field := range st.Fields.List {
+							for _, n := range field.Names {
+								if !n.IsExported() {
+									continue
+								}
+								got = append(got, "field "+pt.alias+"."+n.Name+" "+exprString(fset, field.Type))
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	sort.Strings(got)
+	want := append([]string(nil), goldenTypeSurface...)
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("the exported type surface changed (fields/methods of the types behind the pkg/faust aliases); the public contract (SPEC §15.6, additive-only) is broken.\nwant:\n%s\ngot:\n%s",
+			strings.Join(want, "\n"), strings.Join(got, "\n"))
+	}
+}
+
+// receiverTypeName renders the base type name of a method receiver
+// expression (stripping the pointer star).
+func receiverTypeName(expr ast.Expr) string {
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+// methodSig renders a method declaration as its canonical contract string:
+// "Name(params) (results)" (the results paren always present when the method
+// returns anything), without the receiver.
+func methodSig(fset *token.FileSet, d *ast.FuncDecl) string {
+	var b strings.Builder
+	b.WriteString(d.Name.Name)
+	b.WriteString("(")
+	b.WriteString(fieldListString(fset, d.Type.Params))
+	b.WriteString(")")
+	if d.Type.Results != nil && len(d.Type.Results.List) > 0 {
+		b.WriteString(" (")
+		b.WriteString(fieldListString(fset, d.Type.Results))
+		b.WriteString(")")
+	}
+	return b.String()
 }
 
 // TestPackageDirHasNoStraySources guards the contract test itself: it only

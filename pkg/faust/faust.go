@@ -39,6 +39,13 @@ type CompositionProvenance = manifest.CompositionProvenance
 // path and the top-level members it contributed.
 type CompositionSource = manifest.CompositionSource
 
+// ProfileSource records one selected profile's contribution to a profile
+// resolution: the profile name, its declared inherits (declaration order)
+// and the top-level member names (the canonical YAML keys) the profile's
+// effective fragment contributed to the composed effective manifest, sorted.
+// Sources are emitted in selection order (the merge order).
+type ProfileSource = manifest.ProfileSource
+
 // AgentDecl is one tooling.agents declaration, carrying the Faust Agent Spec
 // surface: identity (ID, Version, Description), Capabilities, References,
 // Constraints (the restrict-only deny model) and Inherits (the parent agent
@@ -127,6 +134,41 @@ func ResolveCompositionWithProvenance(m *Manifest, manifestPath string) (*Manife
 // re-parses.
 func ComposedFingerprint(m *Manifest) (string, error) {
 	return manifest.ComposedFingerprint(m)
+}
+
+// ResolveProfiles composes the selected profiles over the base manifest and
+// returns the effective manifest the session faces compute from: profiles is
+// the ordered selection of profile names (the combinatoria — later selections
+// override earlier ones, last wins) and each selected profile is first
+// resolved against its inherits chain (multiple inheritance: the inherited
+// profiles compose in declaration order, last wins, and the profile's own
+// members override all of them). The base manifest is ALWAYS the bottom
+// layer: members a selected profile does not declare fall through to it. An
+// empty selection is the identity — the base manifest (the standard), the
+// caller's own document, no provenance, no issues.
+//
+// Every failure — an unknown selection, an inherits cycle, a chain beyond
+// CompositionMaxDepth — is returned as Issues, fail closed: no partial
+// effective manifest is ever returned alongside issues.
+//
+// The composed result is a defensive deep copy, exactly like
+// ResolveComposition's: the merge deep-copies every layer before it merges,
+// so the result never aliases m or any declared profile's fragment, and
+// mutating it never changes an input.
+func ResolveProfiles(m *Manifest, profiles []string) (*Manifest, []Issue) {
+	return manifest.ResolveProfiles(m, profiles)
+}
+
+// ResolveProfilesWithProvenance is ResolveProfiles plus the provenance
+// record: it returns the composed effective manifest, the per-profile
+// provenance (which profile contributed which top-level member, plus the
+// fingerprint of the composed document) and the issues. The resolution
+// semantics are exactly ResolveProfiles' — the provenance only observes the
+// merge. An empty selection is the identity: the base manifest is returned
+// unchanged with a nil provenance. The composed result is a defensive deep
+// copy that never aliases the inputs, exactly like ResolveProfiles'.
+func ResolveProfilesWithProvenance(m *Manifest, profiles []string) (*Manifest, *CompositionProvenance, []Issue) {
+	return manifest.ResolveProfilesWithProvenance(m, profiles)
 }
 
 // ResolveAgentSpecs resolves the Faust Agent Spec inheritance of a
