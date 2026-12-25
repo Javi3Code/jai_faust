@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [2.1.2](#212---2026-12-25) | 2026-12-25 | Resolve the LTS policy contradiction in SUPPORT.md and make `pkg/faust` resolution always return a defensive deep copy. |
 | [2.1.0](#210---2026-12-25) | 2026-12-25 | Complete the additive `pkg/faust` public API (profiles resolution, full pinned type surface, CLI↔API parity tests), SPEC §8 Profiles normative + section renumbering, README/SUPPORT stability and LTS clarifications, and the advisory follow-ups; release published with verified artifacts. |
 | [2.0.0](#200---2026-12-24) | 2026-12-24 | LTS release: SPEC.md frozen (§8 compatibility matrix + per-surface validation depth, §9 Agent Spec), `pkg/faust` declared stable public API, CLI↔API parity, MCP `guard_verdict` aligned to CLI validation depth, single-encode composition, and the 24-month LTS commitment in force. |
 | [1.9.0](#190---2026-12-24) | 2026-12-24 | Add the root SPEC.md normative contract, historical v1.0–v1.8 compatibility fixtures, composition and agent-spec defensive-copy fixes, and the composition property / non-aliasing tests. |
@@ -37,6 +38,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 No unreleased changes yet.
+
+## [2.1.2] - 2026-12-25
+
+Resolve the LTS policy contradiction in SUPPORT.md and make `pkg/faust` resolution always return a defensive deep copy.
+
+> **Highlight** — every `pkg/faust` resolution result is now a copy that never aliases the inputs: the identity paths of `ResolveComposition` and `ResolveProfiles` no longer hand back the caller's own document.
+
+### Changed
+
+- **support:** frame v2.1.0 as the initial LTS consolidation release — the LTS section said no feature minors would be cut during the 24-month window, yet v2.1.0/v2.1.1 shipped additive work the day after v2.0.0; SUPPORT.md now states that v2.1.0 is the initial consolidation release of the 2.x LTS line (it completed the public API and the Profiles formalization) and that from it onward the line receives fixes only (38bca16).
+
+### Fixed
+
+- **faust:** resolution always returns a defensive deep copy — the identity paths of `ResolveComposition` and `ResolveProfiles` returned the caller's own document while resolved paths returned a defensive copy, producing two mutability behaviors depending on the execution path; the facade now detects the core identity case (result pointer == input) and deep-copies before returning, so every resolution result is a copy that never aliases the inputs; `ResolveAgentSpecs` pinned as already allocating a fresh slice; doc comments and SPEC.md §7–§8 updated in the same unit; no exported signature changed (d32cebb).
+
+---
 
 ## [2.1.0] - 2026-12-25
 
