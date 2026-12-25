@@ -207,16 +207,34 @@ type CompositionSource struct {
 	Members []string `json:"members"`
 }
 
+// ProfileSource records one selected profile's contribution to the
+// resolution chain (odd/tasks/faust-composition-profiles-chain.md, S5): the
+// profile name, its declared inherits (declaration order) and the top-level
+// member names its fragment contributed, sorted. It is the session face of
+// the resolver's ProfileSource record (internal/manifest.ProfileSource); the
+// JSON shape is identical.
+type ProfileSource struct {
+	Name     string   `json:"name"`
+	Inherits []string `json:"inherits"`
+	Members  []string `json:"members"`
+}
+
 // Composition is the additive composition provenance + fingerprint of the
 // resolved session (T1/S2): present only when the nearest manifest declares
 // composition.refs. Fingerprint is the sha256 of the composed effective
 // manifest's canonical Faust YAML encoding; Sources are the contributing
 // layers in merge order (refs in declaration order, then the referring
-// manifest). It is the session face of the resolver's provenance record
-// (internal/manifest.CompositionProvenance); the JSON shape is identical.
+// manifest). Profiles is the additive profiles-resolution record
+// (faust-composition-profiles-chain S5): one entry per SELECTED profile, in
+// selection order — present only when a profile was selected and the
+// manifest declared composition.refs (the combination case), omitted
+// otherwise so every existing face is byte-identical. It is the session face
+// of the resolver's provenance record (internal/manifest.CompositionProvenance);
+// the JSON shape is identical.
 type Composition struct {
 	Fingerprint string              `json:"fingerprint"`
 	Sources     []CompositionSource `json:"sources"`
+	Profiles    []ProfileSource     `json:"profiles,omitempty"`
 }
 
 // Session is the resolved session document: the sections an agent session at
@@ -295,62 +313,43 @@ func resolveSession(opts Options) (*Session, *loadedManifest, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// faust-profiles T3 (S5 + the CLI surface of S2/S6): the optional profile
-	// selection composes over the nearest manifest (the base, the bottom layer)
-	// BEFORE any section is computed, through the one resolver —
-	// manifest.ResolveProfiles (combinatoria: later selections override earlier
-	// ones, last wins; each profile first resolved against its inherits chain;
-	// the base is ALWAYS the bottom layer, members a profile does not declare
-	// fall through to it). The composed effective manifest does not carry the
-	// profiles member (the selection is consumed) nor the composition member,
-	// so the composition block below is effectively skipped when a profile is
-	// selected (combining the two axes is a later unit). Every profile failure
-	// (profile_not_found, composition_cycle, composition_depth, decode errors)
-	// fails the resolve closed — the caller serves config_invalid, exit 2 —
-	// like an invalid manifest or a composition failure does. An empty
-	// selection is the identity: the nearest manifest is untouched and the
-	// output is byte-identical to before the field existed.
-	if len(opts.Profiles) > 0 {
-		composed, iss := manifest.ResolveProfiles(nearest.m, opts.Profiles)
-		if len(iss) > 0 {
-			msgs := make([]string, 0, len(iss))
-			for _, i := range iss {
-				msgs = append(msgs, i.Code+": "+i.Message)
-			}
-			return nil, nil, fmt.Errorf("session: manifest %s profiles: %s", nearest.path, strings.Join(msgs, "; "))
-		}
-		nearest.m = composed
-	}
-	// faust-composition-resolver T1/S3: the composed effective manifest. When
-	// the nearest manifest declares composition.refs, the refs are resolved
-	// and merged into the effective manifest BEFORE any section is computed,
-	// so the resolved session document — the face `jai_faust session` serves
-	// — reflects the composed config with no new face and no new command
-	// (SPEC §13 principle 5). The merge rule is the resolver's (S2): later
-	// refs override earlier refs, the referring manifest's own members
-	// override all refs (nearest wins), LIST members are REPLACED by the
-	// nearest layer that sets them, never concatenated. Every composition
-	// failure (an unreadable or invalid ref, composition_cycle,
-	// composition_depth) fails the resolve closed — the caller serves
-	// config_invalid, exit 2 — like an invalid manifest does. A manifest
-	// without the section is untouched: the resolver returns it unchanged.
-	// T1/S2: the composition provenance face. The resolver returns the per-ref
-	// provenance (which layer contributed which top-level member) and the
-	// fingerprint of the composed document alongside the composed manifest;
-	// the session face carries them additively. The resolution semantics are
-	// unchanged — the provenance only observes the merge.
+	// The composition→profiles resolution chain (odd/tasks/
+	// faust-composition-profiles-chain.md, S1-S5; SPEC §7-8 as revised): the
+	// refs compose FIRST into the effective document under the §7 nearest-wins
+	// semantics, and only THEN is the --profile selection applied OVER the
+	// composed result — profile members override the composed document's
+	// members and the composed boundaries and members survive profile
+	// selection. The chain reuses the two existing resolvers verbatim
+	// (manifest.ResolveCompositionProfiles sequences them): combinatoria
+	// (later selections override earlier ones, last wins), each profile first
+	// resolved against its inherits chain, the effective document always the
+	// bottom layer. Every failure — a composition failure (an unreadable or
+	// invalid ref, composition_cycle, composition_depth) or a profile failure
+	// (profile_not_found, an inherits cycle, a chain beyond the depth bound) —
+	// fails the resolve closed, the caller serves config_invalid, exit 2 —
+	// like an invalid manifest does. Backward compatibility (S4): a manifest
+	// without composition.refs resolves profile-over-base exactly as before,
+	// and a manifest with refs but no selection resolves exactly as before;
+	// only the combination changes. The additive composition face is present
+	// exactly when the nearest manifest declared composition.refs (the
+	// presence rule is unchanged); in the combination case it carries the
+	// composed sources AND the profile contribution, with the fingerprint of
+	// the final (composed + profiled) document (S5).
+	hasRefs := nearest.m.Composition != nil && len(nearest.m.Composition.Refs) > 0
 	var compositionFace *Composition
-	if nearest.m.Composition != nil && len(nearest.m.Composition.Refs) > 0 {
-		composed, prov, iss := manifest.ResolveCompositionWithProvenance(nearest.m, nearest.path)
+	if hasRefs || len(opts.Profiles) > 0 {
+		composed, prov, iss := manifest.ResolveCompositionProfilesWithProvenance(nearest.m, nearest.path, opts.Profiles)
 		if len(iss) > 0 {
 			msgs := make([]string, 0, len(iss))
 			for _, i := range iss {
 				msgs = append(msgs, i.Code+": "+i.Message)
 			}
-			return nil, nil, fmt.Errorf("session: manifest %s composition: %s", nearest.path, strings.Join(msgs, "; "))
+			return nil, nil, fmt.Errorf("session: manifest %s: %s", nearest.path, strings.Join(msgs, "; "))
 		}
 		nearest.m = composed
-		compositionFace = compositionFaceFrom(prov)
+		if hasRefs {
+			compositionFace = compositionFaceFrom(prov)
+		}
 	}
 	var parent *loadedManifest
 	if opts.ParentRoot != "" {
@@ -432,6 +431,13 @@ func compositionFaceFrom(prov *manifest.CompositionProvenance) *Composition {
 			Ref:     s.Ref,
 			Path:    s.Path,
 			Members: append([]string{}, s.Members...),
+		})
+	}
+	for _, p := range prov.Profiles {
+		face.Profiles = append(face.Profiles, ProfileSource{
+			Name:     p.Name,
+			Inherits: append([]string{}, p.Inherits...),
+			Members:  append([]string{}, p.Members...),
 		})
 	}
 	return face

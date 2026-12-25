@@ -351,69 +351,48 @@ func runShow(f flags, positional []string, stdout, stderr io.Writer) int {
 	if code := manifestFailure("show", f, res, stdout); code != 0 {
 		return code
 	}
-	// faust-profiles T3 (S5 + the CLI surface of S2/S6): the show face computes
-	// from the EFFECTIVE profile-composed config when --profile selects one. The
-	// selected profiles compose over the base manifest (the standard, the bottom
-	// layer) through the one resolver — manifest.ResolveProfilesWithProvenance
-	// (combinatoria: later selections override earlier ones, last wins; each
-	// profile first resolved against its inherits chain). The base is ALWAYS the
-	// bottom layer: members a selected profile does not declare fall through to
-	// it. No --profile = the base manifest, byte-identical. Every profile failure
-	// (profile_not_found, composition_cycle, composition_depth, decode errors)
-	// fails closed through the same manifestFailure path: the named
-	// config_invalid, exit 2, no new exit code. The composed effective manifest
-	// does not carry the profiles member (the selection is consumed) nor the
-	// composition member, so the composition block below is effectively skipped
-	// when a profile is selected (combining the two axes is a later unit); with
-	// no --profile the composition path is untouched. The DECLARED profiles are
-	// captured before resolution for the discovery face (the effective manifest
-	// drops the profiles member).
+	// The composition→profiles resolution chain (odd/tasks/
+	// faust-composition-profiles-chain.md, S1-S5; SPEC §7-8 as revised): the
+	// show face computes from the EFFECTIVE document the chain produces —
+	// when the manifest declares composition.refs, the refs compose first
+	// into the effective document under the §7 nearest-wins semantics and
+	// only THEN is the --profile selection applied OVER the composed result
+	// (the composed boundaries and members survive profile selection); with
+	// no refs the chain is the profiles resolution over the base manifest;
+	// with no --profile it is the composition resolution. The chain resolver
+	// (manifest.ResolveCompositionProfilesWithEncoding) sequences the two
+	// existing resolvers verbatim — combinatoria (later selections override
+	// earlier ones, last wins), each profile first resolved against its
+	// inherits chain, nearest-wins, LIST members replaced wholesale — and
+	// carries the canonical encoding of the FINAL document (faust-v2.0.0 Q6,
+	// gap 7): the bytes --composed-yaml re-emits and the fingerprint hashes.
+	// The provenance (data.composition) carries the composed sources AND the
+	// profile contribution, with the fingerprint of the final (composed +
+	// profiled) document (S5). Every failure — a composition failure or a
+	// profile failure (profile_not_found, composition_cycle,
+	// composition_depth) — fails closed through the same manifestFailure
+	// path: the named config_invalid, exit 2, no new exit code. Backward
+	// compatibility (S4): a manifest without composition.refs renders
+	// byte-identically (profile over base = today's behavior), and a manifest
+	// with refs but no --profile renders byte-identically; only the
+	// combination changes. The DECLARED profiles are captured before
+	// resolution for the discovery face (the effective manifest drops the
+	// profiles member).
 	declaredProfiles := res.Manifest.Profiles
+	// prov is the chain's provenance record (data.composition) and
+	// composedEncoding the canonical encoding of the final document the chain
+	// produced — both nil on the identity path (no refs, no selection), which
+	// encodes once, exactly as before.
 	var prov *manifest.CompositionProvenance
-	// composedEncoding is the canonical encoding of the composed effective
-	// manifest, carried out by the resolver that produced the final composed
-	// document (faust-v2.0.0 Q6, gap 7): the bytes the composition fingerprint
-	// hashes. --composed-yaml reuses them instead of encoding the composed
-	// document a second time; it stays nil on the identity paths (no
-	// composition.refs, no --profile), which encode once, exactly as before.
 	var composedEncoding []byte
-	if len(f.Profiles) > 0 {
-		composed, enc, p, iss := manifest.ResolveProfilesWithEncoding(res.Manifest, f.Profiles)
-		if len(iss) > 0 {
-			res.Violations = append(res.Violations, iss...)
-			return manifestFailure("show", f, res, stdout)
-		}
-		res.Manifest = composed
-		prov = p
-		composedEncoding = enc
+	composed, enc, p, iss := manifest.ResolveCompositionProfilesWithEncoding(res.Manifest, res.ManifestPath, f.Profiles)
+	if len(iss) > 0 {
+		res.Violations = append(res.Violations, iss...)
+		return manifestFailure("show", f, res, stdout)
 	}
-	// faust-composition-resolver L3(a): the show face computes from the
-	// EFFECTIVE composed config, exactly like the session faces
-	// (session.resolveSession): when the nearest manifest declares
-	// composition.refs, the refs are resolved and merged through the one
-	// resolver — manifest.ResolveComposition (later refs override earlier
-	// refs, the referring manifest's own members override all, LIST members
-	// replaced, never concatenated) — BEFORE any face renders, so show and
-	// session agree. Every composition failure (unreadable or invalid ref,
-	// composition_cycle, composition_depth) fails closed through the same
-	// manifestFailure path: the named config_invalid, exit 2, no new exit
-	// code. A manifest without the section is untouched — ResolveComposition
-	// returns it unchanged — so its render stays byte-identical.
-	// faust-external-review-consolidation T2/S2: the resolver call carries the
-	// provenance (which layer contributed which top-level member, plus the
-	// fingerprint of the composed document); the show face serves it
-	// additively as data.composition, the same record the session face
-	// serves, and --composed-yaml re-emits the composed document itself.
-	if res.Manifest.Composition != nil && len(res.Manifest.Composition.Refs) > 0 {
-		composed, enc, p, iss := manifest.ResolveCompositionWithEncoding(res.Manifest, res.ManifestPath)
-		if len(iss) > 0 {
-			res.Violations = append(res.Violations, iss...)
-			return manifestFailure("show", f, res, stdout)
-		}
-		res.Manifest = composed
-		prov = p
-		composedEncoding = enc
-	}
+	res.Manifest = composed
+	prov = p
+	composedEncoding = enc
 	m := res.Manifest
 	// faust-external-review-consolidation T2/S2: --composed-yaml re-emits the
 	// composed effective manifest as Faust YAML — the same document the

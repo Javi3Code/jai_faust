@@ -379,16 +379,18 @@ func nearestManifestAgentProfile(f flags, manifestPath string, stdout io.Writer)
 
 // nearestManifestEffective reads the nearest manifest the session was composed
 // from and returns the EFFECTIVE manifest the session faces compute from: the
-// base manifest, with the --profile selection composed over it when one is
-// given (faust-profiles T3, S5 + the CLI surface of S2/S6 — the same resolver
-// session.Resolve applies, so the additive nearest-manifest faces agree with
-// the resolved session document). Fail-closed (mirrors the R1-003 hooks fix):
+// composition→profiles resolution chain (odd/tasks/faust-composition-profiles-
+// chain.md, S1-S5; SPEC §7-8) — when a --profile selection is given, the
+// composition.refs compose first and the selection is applied OVER the
+// composed result (the chain resolver session.Resolve applies, so the
+// additive nearest-manifest faces agree with the resolved session document,
+// the combination case included). Fail-closed (mirrors the R1-003 hooks fix):
 // session.Resolve has already decoded the file successfully, so a re-read
 // failure or a decode issue is unreachable in practice — but it is never a
 // silent nil either: an I/O failure is config_invalid (2) classified as an
 // unreadable manifest, a re-read that decodes with issues is config_invalid
-// (2) carrying the violation text, and a profile resolution failure is
-// config_invalid (2) carrying the profile issue — the same classifications the
+// (2) carrying the violation text, and a chain resolution failure is
+// config_invalid (2) carrying the issue — the same classifications the
 // individual faces use. An empty selection is the identity: the base manifest
 // is returned unchanged, byte-identical to before the flag existed.
 func nearestManifestEffective(f flags, manifestPath string, stdout io.Writer) (*manifest.Manifest, int) {
@@ -409,11 +411,15 @@ func nearestManifestEffective(f flags, manifestPath string, stdout io.Writer) (*
 		return nil, sessionConfigInvalidFailure(f, strings.Join(msgs, "; "), manifestPath, manifestViolationNext(), stdout)
 	}
 	if len(f.Profiles) > 0 {
-		// faust-profiles T3: compose the --profile selection over the base
-		// manifest (the bottom layer) so the additive faces agree with the
-		// resolved session document. Fail-closed: a profile resolution failure
-		// is config_invalid (2), carrying the profile issue.
-		effective, iss := manifest.ResolveProfiles(m, f.Profiles)
+		// The composition→profiles resolution chain (odd/tasks/
+		// faust-composition-profiles-chain.md, S1-S5; SPEC §7-8 as revised):
+		// the refs compose FIRST and the --profile selection is applied OVER
+		// the composed result, through the one chain resolver — so the
+		// additive nearest-manifest faces agree with the resolved session
+		// document in the combination case too (the composed boundaries and
+		// members survive profile selection). Fail-closed: a chain resolution
+		// failure is config_invalid (2), carrying the issue.
+		effective, iss := manifest.ResolveCompositionProfiles(m, manifestPath, f.Profiles)
 		if len(iss) > 0 {
 			msgs := make([]string, 0, len(iss))
 			for _, i := range iss {

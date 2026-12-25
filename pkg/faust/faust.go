@@ -163,8 +163,13 @@ func ComposedFingerprint(m *Manifest) (string, error) {
 // resolved against its inherits chain (multiple inheritance: the inherited
 // profiles compose in declaration order, last wins, and the profile's own
 // members override all of them). The base manifest is ALWAYS the bottom
-// layer: members a selected profile does not declare fall through to it. An
-// empty selection is the identity: the effective manifest is content-
+// layer: members a selected profile does not declare fall through to it.
+// This resolver applies the selection over the RAW manifest: when the
+// manifest declares composition.refs AND a profile is selected, the full
+// chain — refs compose first, the profile applies OVER the composed result —
+// is ResolveCompositionProfiles (SPEC §7-8); this function remains the
+// profile-over-base resolution the chain sequences as its second step.
+// An empty selection is the identity: the effective manifest is content-
 // identical to the base manifest (the standard), with no provenance and no
 // issues.
 //
@@ -204,6 +209,81 @@ func ResolveProfilesWithProvenance(m *Manifest, profiles []string) (*Manifest, *
 		composed = deepCopyManifest(m)
 	}
 	return composed, prov, issues
+}
+
+// ResolveCompositionProfiles is the full composition→profiles resolution
+// chain (odd/tasks/faust-composition-profiles-chain.md, S1-S5; SPEC §7-8):
+// when the manifest declares composition.refs, the refs compose FIRST into
+// the effective document under the §7 nearest-wins semantics (the
+// ResolveComposition resolver, untouched) and only THEN is the selection
+// applied OVER the composed result (the ResolveProfiles resolver, untouched)
+// — profile members override the composed document's members, and the
+// composed boundaries and members survive profile selection. Without refs
+// the chain is ResolveProfiles over the base manifest; without a selection
+// it is ResolveComposition. The resolution order is deterministic:
+// composition.refs → effective document → profile selection → final document.
+//
+// Every failure — a composition failure (an unreadable or invalid ref, a
+// cycle, a chain beyond CompositionMaxDepth) or a profile failure (an
+// unknown selection, an inherits cycle, a chain beyond the depth bound) — is
+// returned as Issues, fail closed: no partial effective manifest is ever
+// returned alongside issues. Composition failures fire first (the refs
+// compose before the selection is judged).
+//
+// The result is ALWAYS a defensive deep copy on the non-identity paths —
+// exactly like the resolvers it sequences: it never aliases m or any ref's
+// manifest, so mutating it never changes an input. The identity path (no
+// refs AND no selection) is the caller's own document, deep-copied here
+// exactly like the other resolvers' identity paths.
+func ResolveCompositionProfiles(m *Manifest, manifestPath string, profiles []string) (*Manifest, []Issue) {
+	effective, issues := manifest.ResolveCompositionProfiles(m, manifestPath, profiles)
+	if effective == m {
+		// Identity path (no refs, no selection): the core hands back the
+		// caller's own document; the facade contract is that resolution
+		// always returns a defensive deep copy.
+		effective = deepCopyManifest(m)
+	}
+	return effective, issues
+}
+
+// ResolveCompositionProfilesWithProvenance is ResolveCompositionProfiles plus
+// the provenance record of the FINAL chain (S5): it returns the final
+// effective manifest, the provenance — the composed sources
+// (composition.sources[], no longer dropped to zero when a profile is
+// selected) AND the additive profiles face (one record per selected profile,
+// in selection order) — and the fingerprint of the final (composed +
+// profiled) document, plus the issues. The resolution semantics are exactly
+// ResolveCompositionProfiles' — the provenance only observes the chain.
+// The result is ALWAYS a defensive deep copy on the non-identity paths,
+// exactly like ResolveCompositionProfiles'.
+func ResolveCompositionProfilesWithProvenance(m *Manifest, manifestPath string, profiles []string) (*Manifest, *CompositionProvenance, []Issue) {
+	effective, prov, issues := manifest.ResolveCompositionProfilesWithProvenance(m, manifestPath, profiles)
+	if effective == m {
+		// Identity path (no refs, no selection): deep-copy so the result
+		// never aliases the caller's document.
+		effective = deepCopyManifest(m)
+	}
+	return effective, prov, issues
+}
+
+// ResolveCompositionProfilesWithEncoding is
+// ResolveCompositionProfilesWithProvenance plus the canonical encoding of the
+// final effective manifest: the exact bytes the fingerprint hashes. The chain
+// encodes the final document once to fingerprint it; this path carries those
+// same bytes out alongside the document and the provenance, so a caller that
+// re-emits the final document reuses the one encoding instead of encoding the
+// document a second time. The identity path (no refs AND no selection) carries
+// a nil encoding with the nil provenance, exactly like the underlying
+// resolvers' identity paths. The result is ALWAYS a defensive deep copy on
+// the non-identity paths, exactly like ResolveCompositionProfiles'.
+func ResolveCompositionProfilesWithEncoding(m *Manifest, manifestPath string, profiles []string) (*Manifest, []byte, *CompositionProvenance, []Issue) {
+	effective, enc, prov, issues := manifest.ResolveCompositionProfilesWithEncoding(m, manifestPath, profiles)
+	if effective == m {
+		// Identity path (no refs, no selection): deep-copy so the result
+		// never aliases the caller's document.
+		effective = deepCopyManifest(m)
+	}
+	return effective, enc, prov, issues
 }
 
 // ResolveAgentSpecs resolves the Faust Agent Spec inheritance of a

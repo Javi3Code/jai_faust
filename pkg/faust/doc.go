@@ -51,6 +51,22 @@
 //     result is ALWAYS a defensive deep copy, identity path (empty selection)
 //     included: it never aliases the input manifests, so mutating it never
 //     changes them.
+//   - The resolution chain: ResolveCompositionProfiles,
+//     ResolveCompositionProfilesWithProvenance and
+//     ResolveCompositionProfilesWithEncoding sequence the two resolvers into
+//     the one deterministic chain of SPEC §7-8 — composition.refs compose
+//     FIRST into the effective document under the nearest-wins semantics, and
+//     only THEN is the selected profile applied OVER the composed result
+//     (profile members override the composed document; the composed
+//     boundaries and members survive profile selection; profile-to-profile
+//     inherits resolution happens before the profile is applied). The
+//     provenance carries the composed sources AND the profile contribution,
+//     and the fingerprint is of the FINAL (composed + profiled) document.
+//     Backward compatible: a manifest without composition.refs renders
+//     byte-identically (profile over base), a manifest with refs but no
+//     selection renders byte-identically; only the combination changes. The
+//     result is ALWAYS a defensive deep copy on the non-identity paths,
+//     exactly like the resolvers it sequences.
 //   - Agent specs (Faust Agent Spec): ResolveAgentSpecs, the deterministic
 //     inheritance resolution of tooling.agents declarations.
 //   - The served contract: Contract, ContractGeneration and ExitCodes over
