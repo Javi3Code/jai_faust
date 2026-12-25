@@ -32,8 +32,10 @@ Open a GitHub issue with:
 ## LTS
 
 The 2.x line is the LTS line. v2.0.0 starts a 24-month support commitment
-that runs from its release date (2026-12-24) to 2028-12-24. Within that
-window:
+that runs from its release date (2026-12-24) to 2028-12-24. v2.1.0 is the
+initial consolidation release of the 2.x LTS line: it completed the public
+API and the Profiles formalization. From v2.1.0 onward, the 2.x line receives
+fixes only. Within that window:
 
 - Patches and security fixes are issued only against the latest 2.x minor
   version; earlier 2.x minors receive no backports.
