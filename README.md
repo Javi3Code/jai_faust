@@ -305,9 +305,10 @@ the `session` CLI command. A second Go surface,
 `github.com/Javi3Code/jai_faust/pkg/faust`, is a curated facade over the core
 — manifest parse/validate, composition resolution with provenance and
 fingerprint, agent-spec resolution, and the schema and exit-code registry —
-and is marked **EXPERIMENTAL**: subject to change without notice, not a
-stable public contract; `session/` remains the only stable public Go library
-boundary. jai_faust serves, never installs: it never writes
+and is the **stable public Go API** declared by v2.0.0: its exported surface
+is pinned by the API contract test and additive-only within a major version
+(SPEC §9 compatibility matrix). `session/` remains the integration layer.
+jai_faust serves, never installs: it never writes
 another harness's configuration, never grants, and spawns only under a
 matching machine grant. See [SECURITY.md](SECURITY.md) for the trust model.
 

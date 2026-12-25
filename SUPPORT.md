@@ -14,7 +14,7 @@ A **bug** is behavior that contradicts the normative contract in
 envelope that deviates from the served schema, or a fingerprint that is not
 stable across re-encodes.
 
-A **breaking change** is any change to the compatibility rules of SPEC §8:
+A **breaking change** is any change to the compatibility rules of SPEC §9:
 additive-only JSON within a major version, stable exit codes 0–5 whose meaning
 never changes in-major, and an additive-only manifest schema. Breaking changes
 require a new major version and a SPEC revision first — they are never shipped
@@ -31,7 +31,13 @@ Open a GitHub issue with:
 
 ## LTS
 
-v2.0.0 is the LTS line: a 24-month support commitment runs from its release
-date (2026-12-24) to 2028-12-24 — patches and security fixes for the 2.x line
-through that window. The commitment is **not** in force for 1.x: no
-long-term support window applies to any 1.x release.
+The 2.x line is the LTS line. v2.0.0 starts a 24-month support commitment
+that runs from its release date (2026-12-24) to 2028-12-24. Within that
+window:
+
+- Patches and security fixes are issued only against the latest 2.x minor
+  version; earlier 2.x minors receive no backports.
+- No new feature minor versions are cut during the window — the 2.x line
+  receives fixes only.
+- The commitment is **not** in force for 1.x: no backports to 1.x, and no
+  long-term support window applies to any 1.x release.

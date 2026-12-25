@@ -26,8 +26,8 @@ SPEC revision first.
 3. Atomic writes: temp file + `fsync` + re-read + validate + `rename`, serialized by a per-path advisory lock; the live file is never written in place.
 4. No `envsubst`: only `${NAME}` where `NAME` is in the machine whitelist or is `${REPO_ROOT}`; the manifest is data, not an expression.
 5. Idempotency: the same command twice against the same inputs leaves the observable state identical after the first run.
-6. Repo requests, machine grants: `jai_faust.yml` and `faust.lock` are committed requests; `grants.yml` is machine-owned, uncommitted, mode `0600`. The sole exception to machine-owned grants is `migrate apply --confirm` (§5, §8): an explicit human authorization act that re-keys existing grants across a canonicalization change; it never grants a new capability.
-7. Never auto-enable a capability from a cloned repo: no trust-on-first-use, no grant write triggered by reading a manifest; a mismatch means exit 5 and no spawn. The sole exception to the no-grant-write rule is `migrate apply --confirm` (§5, §8): an explicit human authorization act, never an automatic one; it never grants a new capability.
+6. Repo requests, machine grants: `jai_faust.yml` and `faust.lock` are committed requests; `grants.yml` is machine-owned, uncommitted, mode `0600`. The sole exception to machine-owned grants is `migrate apply --confirm` (§5, §9): an explicit human authorization act that re-keys existing grants across a canonicalization change; it never grants a new capability.
+7. Never auto-enable a capability from a cloned repo: no trust-on-first-use, no grant write triggered by reading a manifest; a mismatch means exit 5 and no spawn. The sole exception to the no-grant-write rule is `migrate apply --confirm` (§5, §9): an explicit human authorization act, never an automatic one; it never grants a new capability.
 8. Non-interactive core: no prompts, no TUI; flags in, JSON or text out.
 9. Reads never execute: `validate`, `ls`, `show`, `scan`, `plan`, `detect`, `suite plan`, `suite check` spawn nothing and make no network call from the manifest; `launch` and `job` spawn only under a matching machine grant.
 10. The index is a cache: `index.json` is rebuilt by `scan`, never committed, never the source of truth.
@@ -145,9 +145,82 @@ is ever returned. The composed result is a defensive deep copy: it never
 aliases the inputs, so mutating it never changes an input. Resolution is
 deterministic: the canonical encoding has stable key order and no timestamps,
 so the composed fingerprint is stable across re-encodes. Composition is
-declarative knowledge: it never grants, never activates.
+declarative knowledge: it never grants, never activates. Profiles (§8) are
+a separate resolution over the same merge: they compose inline manifest
+fragments over the base manifest and are not combined with `composition.refs`.
 
-## 8. Compatibility rules
+## 8. Profiles
+
+`profiles` is the optional top-level list of named faust-yaml fragments
+nested INLINE within the manifest — full manifest fragments declared in the
+same file, combinable ("combinatoria"), with optional multiple inheritance
+and no "current"/default marker. It follows the same additive recipe as
+`composition`: optional and `omitempty`, so a manifest without the section
+decodes and encodes byte-identically. Profiles never grant, never activate —
+no capability, no new exit code, no spawn — and resolution is a pure function
+of the decoded manifest (invariant 9).
+
+**Declaration shape.** Each profile carries every base manifest field inline
+(the same types and YAML keys as the manifest members they mirror) plus the
+one profile-only member `inherits` (an optional list of profile names).
+`name` is required and unique within the section: it is the profile's
+identity, its `--profile` selector and its effective manifest name when
+active (missing → `missing_field`; duplicate → `profile_name_dup`).
+`version` is not overridable: it stays the base `1`, and a profile declaring
+any other version is `decode_error`. The strict decoder applies at profile
+depth: an unknown member under a profile is `unknown_field`, a non-list
+`profiles` is `decode_error` — all exit 2, fail closed. An empty `inherits`
+entry is `decode_error`; an entry naming an undeclared profile is
+`profile_inherit_unknown` (forward references resolve: the whole list is in
+memory when the chain is judged).
+
+**Selection.** `--profile <name>` selects profiles on `show`, `session` and
+`validate`; `--profile a,b` (or repeated flags) combines selections in
+selection order. An empty selection is the identity: the base manifest,
+byte-identical. An unknown selection is `profile_not_found`. There is no
+"current" profile — selection is explicit.
+
+**Composition over the base manifest.** Resolution reuses the §7 composition
+merge: the base manifest is the default bottom layer (the "standard") —
+every member a selected profile does not declare falls through to it. The
+selected profiles compose in selection order (combinatoria: later selections
+override earlier ones, last wins). Each selected profile is first resolved
+against its `inherits` chain (multiple inheritance): the inherited profiles
+compose in declaration order, last wins, each resolved recursively, and the
+profile's own members override all of them (nearest wins). LIST members are
+REPLACED wholesale by the nearest layer that declares them, never
+concatenated. A cycle in the inheritance chain is `composition_cycle`; a
+chain beyond the depth limit of 8 is `composition_depth` — both reuse the §7
+codes, exit 2. Every failure fails closed: no partial effective manifest is
+ever returned alongside issues.
+
+**Result.** The composed effective manifest does not carry the `profiles`
+member (the selection is consumed) nor the `composition` member; the active
+profile's name is the effective manifest name. The composed result is a
+defensive deep copy: it never aliases the inputs, so mutating it never
+changes an input.
+
+**Provenance and fingerprint.** The resolver's provenance variant returns,
+alongside the effective manifest, one record per selected profile in
+selection order (the additive `composition.profiles` face): each records the
+profile's name, its declared `inherits`, and the sorted top-level member
+names its fragment contributed — a member a later selected profile overrode
+is credited to that later profile. The result fingerprint is `sha256:` +
+lowercase hex SHA-256 of the canonical Faust YAML encoding of the composed
+effective manifest — the same composed-document identity as §6
+(`ComposedFingerprint`): the resolver encodes the composed document once and
+the fingerprint is the digest of those exact bytes, stable across
+re-encodes and re-parse round-trips.
+
+**Relationship with `composition.refs`.** The two are separate resolutions
+and are not combined: `composition.refs` composes file layers (§7);
+profiles compose inline fragments over the base manifest. The profile-
+composed effective manifest does not carry the `composition` member — a
+profile's `composition` member decodes and round-trips but is not consumed
+by profile resolution — so `composition.refs` does not layer on top of a
+profile selection.
+
+## 9. Compatibility rules
 
 **Additive-only JSON.** Within a major version, new commands, flags, envelope
 members, tools, resources, event fields and error codes may be added; existing
@@ -221,7 +294,7 @@ above — referenced, not restated.
 | Schema (served contract) | Additive members; `manifest_version` bumps only for a breaking change; consumers program against the served schema | Changing a served member name/type/meaning without a version bump |
 | Go API (`pkg/faust`) | Additive-only surface pinned by the API contract test; type aliases preserve core identity | Removing or reinterpreting an exported member |
 | Fingerprints | The four identities (§6) and their canonicalization never change within a major | Any canonicalization or covered-field change — it invalidates grants (migration boundary above) |
-| Grants | `grants.yml` machine-owned, `0600`, keyed by capability fingerprint; drift fails closed; `migrate apply --confirm` re-keys values across canonicalization changes without changing the key scheme (still capability fingerprint), so it is not a key-scheme change (§8 migration boundary) | Changing the key scheme, ownership, or drift semantics |
+| Grants | `grants.yml` machine-owned, `0600`, keyed by capability fingerprint; drift fails closed; `migrate apply --confirm` re-keys values across canonicalization changes without changing the key scheme (still capability fingerprint), so it is not a key-scheme change (§9 migration boundary) | Changing the key scheme, ownership, or drift semantics |
 | Composition | §7 semantics frozen: nearest-wins, list replacement, `composition_cycle` / `composition_depth` (exit 2) | Changing merge order, the replacement rule, or the cycle/depth codes |
 
 **Per-surface validation depth.** Surfaces read the manifest at different
@@ -247,7 +320,7 @@ Pinned differentially by `cmd/jai_faust/surface_depth_test.go` and by
 `internal/mcpserver/guard_verdict_test.go` (valid-manifest verdict bytes stay
 byte-identical across the alignment).
 
-## 9. Agent Spec
+## 10. Agent Spec
 
 A Faust agent is a declarative entry of `tooling.agents[]` — identity,
 capabilities, references, a restrict-only constraint set and inheritance in
@@ -299,7 +372,12 @@ the tools/capabilities the agent works with — never a grant, never resolved
 to a binary path. `references` lists repo-relative paths in the
 `composition.refs` grammar or agent names declared in the same section;
 jai_faust never resolves them (unlike `composition.refs`, which the resolver
-consumes).
+consumes). `references` is declarative information, not resolved
+dependencies: jai_faust never resolves, fetches or materializes them as a
+dependency graph — they are knowledge the agent may read. Agent inheritance
+is same-section only: `inherits` names only agents declared in the same
+`tooling.agents` section (OQ3) — it never crosses manifests, sections or the
+`--parent` axis.
 
 **Constraints** reuse the `agent_profile` deny model verbatim — `deny_paths`,
 `deny_commands`, `deny_classes` (existing class ids only; an unknown id is
@@ -332,7 +410,7 @@ is a declared member (it wins in inheritance with an empty result) while an
 absent member inherits the parent's. A manifest without the agent-spec
 members is byte-identical to before the section existed.
 
-## 10. Pointers
+## 11. Pointers
 
 - Detailed local spec: `docs/ai/SPEC.md` — unversioned scaffolding, gitignored, not shipped with releases.
 - Machine-checkable contract: `jai_faust schema --json` — command tree, exit/error registries, manifest and receipt schemas, `contract_generation`.
