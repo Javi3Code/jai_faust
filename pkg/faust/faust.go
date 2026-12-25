@@ -1,6 +1,8 @@
 package faust
 
 import (
+	"reflect"
+
 	"github.com/Javi3Code/jai_faust/internal/manifest"
 	"github.com/Javi3Code/jai_faust/internal/schema"
 	"github.com/Javi3Code/jai_faust/internal/validate"
@@ -104,18 +106,25 @@ func Validate(opts ValidateOptions) *ValidationResult {
 // (the path of the referring manifest file), later refs override earlier
 // refs and the referring manifest's own members override all (nearest wins,
 // lists replaced). A manifest without the section, or with an empty refs
-// list, is returned unchanged (identity) — the caller's own document.
+// list, takes the identity path: the effective manifest is content-
+// identical to m (no composition happens), with no issues.
 // Every failure — an unreadable ref, a ref that does not parse, a cycle, a
 // chain beyond CompositionMaxDepth — is returned as Issues, fail closed: no
 // partial effective manifest is ever returned alongside issues.
 //
-// For a non-empty refs list the composed result is a defensive deep copy:
-// the merge deep-copies every layer before it merges, so the result never
-// aliases m or any ref's manifest, and mutating it never changes an input.
-// The identity path stated above is the exception: it returns the caller's
-// own document, so mutating that result does mutate the input.
+// The result is ALWAYS a defensive deep copy, identity path included: the
+// merge deep-copies every layer before it merges, and the identity path
+// deep-copies the input itself, so the result never aliases m or any ref's
+// manifest and mutating it never changes an input.
 func ResolveComposition(m *Manifest, manifestPath string) (*Manifest, []Issue) {
-	return manifest.ResolveComposition(m, manifestPath)
+	composed, issues := manifest.ResolveComposition(m, manifestPath)
+	if composed == m {
+		// Identity path (no composition.refs): the core hands back the
+		// caller's own document; the facade contract is that resolution
+		// always returns a defensive deep copy.
+		composed = deepCopyManifest(m)
+	}
+	return composed, issues
 }
 
 // ResolveCompositionWithProvenance is ResolveComposition plus the provenance
@@ -123,13 +132,19 @@ func ResolveComposition(m *Manifest, manifestPath string) (*Manifest, []Issue) {
 // (which layer contributed which top-level member, plus the fingerprint of
 // the composed document) and the issues. The resolution semantics are
 // exactly ResolveComposition's — the provenance only observes the merge. A
-// manifest without the section, or with an empty refs list, is returned
-// unchanged with a nil provenance. For a non-empty refs list the composed
-// result is a defensive deep copy that never aliases the inputs, exactly
-// like ResolveComposition's; the identity path returns the caller's own
-// document, so mutating it does mutate the input.
+// manifest without the section, or with an empty refs list, takes the
+// identity path (content-identical result, nil provenance, no issues).
+// The result is ALWAYS a defensive deep copy, identity path included —
+// exactly like ResolveComposition's: it never aliases the inputs and
+// mutating it never changes an input.
 func ResolveCompositionWithProvenance(m *Manifest, manifestPath string) (*Manifest, *CompositionProvenance, []Issue) {
-	return manifest.ResolveCompositionWithProvenance(m, manifestPath)
+	composed, prov, issues := manifest.ResolveCompositionWithProvenance(m, manifestPath)
+	if composed == m {
+		// Identity path (no composition.refs): deep-copy so the result
+		// never aliases the caller's document.
+		composed = deepCopyManifest(m)
+	}
+	return composed, prov, issues
 }
 
 // ComposedFingerprint returns the fingerprint of the composed effective
@@ -149,21 +164,27 @@ func ComposedFingerprint(m *Manifest) (string, error) {
 // profiles compose in declaration order, last wins, and the profile's own
 // members override all of them). The base manifest is ALWAYS the bottom
 // layer: members a selected profile does not declare fall through to it. An
-// empty selection is the identity — the base manifest (the standard), the
-// caller's own document, no provenance, no issues.
+// empty selection is the identity: the effective manifest is content-
+// identical to the base manifest (the standard), with no provenance and no
+// issues.
 //
 // Every failure — an unknown selection, an inherits cycle, a chain beyond
 // CompositionMaxDepth — is returned as Issues, fail closed: no partial
 // effective manifest is ever returned alongside issues.
 //
-// For a non-empty selection the composed result is a defensive deep copy,
-// exactly like ResolveComposition's: the merge deep-copies every layer
-// before it merges, so the result never aliases m or any declared profile's
-// fragment, and mutating it never changes an input. The empty-selection
-// identity path is the exception stated above: it returns the caller's own
-// document, so mutating that result does mutate the input.
+// The result is ALWAYS a defensive deep copy, identity path included: the
+// merge deep-copies every layer before it merges, and the empty-selection
+// path deep-copies the base manifest itself, so the result never aliases m
+// or any declared profile's fragment and mutating it never changes an input.
 func ResolveProfiles(m *Manifest, profiles []string) (*Manifest, []Issue) {
-	return manifest.ResolveProfiles(m, profiles)
+	composed, issues := manifest.ResolveProfiles(m, profiles)
+	if composed == m {
+		// Identity path (empty selection): the core hands back the
+		// caller's own document; the facade contract is that resolution
+		// always returns a defensive deep copy.
+		composed = deepCopyManifest(m)
+	}
+	return composed, issues
 }
 
 // ResolveProfilesWithProvenance is ResolveProfiles plus the provenance
@@ -171,13 +192,18 @@ func ResolveProfiles(m *Manifest, profiles []string) (*Manifest, []Issue) {
 // provenance (which profile contributed which top-level member, plus the
 // fingerprint of the composed document) and the issues. The resolution
 // semantics are exactly ResolveProfiles' — the provenance only observes the
-// merge. An empty selection is the identity: the base manifest is returned
-// unchanged with a nil provenance. For a non-empty selection the composed
-// result is a defensive deep copy that never aliases the inputs, exactly
-// like ResolveProfiles'; the empty-selection identity path returns the
-// caller's own document, so mutating it does mutate the input.
+// merge. An empty selection is the identity: content-identical result, nil
+// provenance, no issues. The result is ALWAYS a defensive deep copy,
+// identity path included — exactly like ResolveProfiles': it never aliases
+// the inputs and mutating it never changes an input.
 func ResolveProfilesWithProvenance(m *Manifest, profiles []string) (*Manifest, *CompositionProvenance, []Issue) {
-	return manifest.ResolveProfilesWithProvenance(m, profiles)
+	composed, prov, issues := manifest.ResolveProfilesWithProvenance(m, profiles)
+	if composed == m {
+		// Identity path (empty selection): deep-copy so the result
+		// never aliases the caller's document.
+		composed = deepCopyManifest(m)
+	}
+	return composed, prov, issues
 }
 
 // ResolveAgentSpecs resolves the Faust Agent Spec inheritance of a
@@ -188,9 +214,78 @@ func ResolveProfilesWithProvenance(m *Manifest, profiles []string) (*Manifest, *
 // never lift one its parent declared). The resolved declaration does not
 // carry the inherits member: the link is consumed by the resolution.
 // Inheritance failures (cycle, over-deep chain, unknown parent) fail closed
-// at decode, before this call.
+// at decode, before this call. There is no identity path: the resolved
+// declaration list is always freshly allocated, even for an empty (or nil)
+// input list — the caller's own slice is never returned.
 func ResolveAgentSpecs(agents []AgentDecl) ([]AgentDecl, []Issue) {
 	return manifest.ResolveAgentSpecs(agents)
+}
+
+// deepCopyManifest returns a deep copy of m: every slice, map, pointer and
+// nested section is a fresh value, so the copy never aliases m. A nil
+// manifest copies to nil. The copy is exhaustive by construction: it walks
+// the value's dynamic type graph, and the Manifest type graph carries no
+// unexported fields (the core decodes YAML into exported structs only), so
+// no member can be missed. The copy preserves the nil/empty distinction of
+// every slice and map, so it encodes byte-identically to its source.
+func deepCopyManifest(m *Manifest) *Manifest {
+	if m == nil {
+		return nil
+	}
+	return deepCopyValue(reflect.ValueOf(m)).Interface().(*Manifest)
+}
+
+// deepCopyValue returns a deep copy of v: pointers, maps, slices and
+// structs are rebuilt with copied contents, interface values are copied
+// through their dynamic value, and scalars pass through unchanged (they are
+// immutable). Nil pointers, maps and slices stay nil, preserving the
+// nil/empty distinction the canonical encoder's omitempty relies on.
+func deepCopyValue(v reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() {
+			return v
+		}
+		p := reflect.New(v.Type().Elem())
+		p.Elem().Set(deepCopyValue(v.Elem()))
+		return p
+	case reflect.Interface:
+		if v.IsNil() {
+			return v
+		}
+		out := reflect.New(v.Type()).Elem()
+		out.Set(deepCopyValue(v.Elem()))
+		return out
+	case reflect.Map:
+		if v.IsNil() {
+			return v
+		}
+		out := reflect.MakeMapWithSize(v.Type(), v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			out.SetMapIndex(deepCopyValue(iter.Key()), deepCopyValue(iter.Value()))
+		}
+		return out
+	case reflect.Slice:
+		if v.IsNil() {
+			return v
+		}
+		out := reflect.MakeSlice(v.Type(), v.Len(), v.Cap())
+		for i := range v.Len() {
+			out.Index(i).Set(deepCopyValue(v.Index(i)))
+		}
+		return out
+	case reflect.Struct:
+		out := reflect.New(v.Type()).Elem()
+		for i := range v.NumField() {
+			if out.Field(i).CanSet() {
+				out.Field(i).Set(deepCopyValue(v.Field(i)))
+			}
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // Contract returns the whole served contract document: the command tree with

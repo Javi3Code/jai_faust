@@ -182,16 +182,35 @@ func TestResolveCompositionWithProvenance(t *testing.T) {
 	}
 }
 
-// TestResolveCompositionIdentityAliasing pins the published identity-path
-// contract on the composition face (v2-lts-followups S6): a manifest
-// without composition.refs is returned unchanged — the caller's own
-// document — so mutating the result mutates the input, exactly as the
-// ResolveComposition/ResolveCompositionWithProvenance doc blocks state.
-func TestResolveCompositionIdentityAliasing(t *testing.T) {
-	dir := t.TempDir()
-	mp := writeFixture(t, dir, "jai_faust.yml", cleanManifest)
+// richIdentityManifest carries every reference-typed member shape the
+// identity-path copy must cover: a string slice (stack), a map of pointers
+// (commands) and a nested pointer section with a string slice inside
+// (boundaries.deny_paths).
+const richIdentityManifest = `version: 1
+name: demo
+short: demo
+purpose: A demo repository.
+path: "."
+stack:
+  - go
+commands:
+  build: go build ./...
+boundaries:
+  deny_paths:
+    - "secrets/**"
+`
 
-	m, issues := faust.ParseManifest([]byte(cleanManifest))
+// TestResolveCompositionIdentityAlwaysCopies pins the always-copy contract
+// on the composition face (external re-evaluation follow-up): a manifest
+// without composition.refs takes the identity path, and the result is a
+// content-identical defensive deep copy — never the caller's own document —
+// so mutating the result (including through its nested reference-typed
+// members) never changes the input.
+func TestResolveCompositionIdentityAlwaysCopies(t *testing.T) {
+	dir := t.TempDir()
+	mp := writeFixture(t, dir, "jai_faust.yml", richIdentityManifest)
+
+	m, issues := faust.ParseManifest([]byte(richIdentityManifest))
 	if len(issues) != 0 {
 		t.Fatalf("ParseManifest issues = %v, want none", issues)
 	}
@@ -199,15 +218,45 @@ func TestResolveCompositionIdentityAliasing(t *testing.T) {
 	if len(issues) != 0 {
 		t.Fatalf("ResolveComposition issues = %v, want none", issues)
 	}
-	if composed != m {
-		t.Fatalf("identity path returned a different document (%p vs %p): it must return the caller's own document", composed, m)
+	if composed == m {
+		t.Fatalf("identity path returned the caller's own document (%p): resolution must ALWAYS return a defensive deep copy, identity path included", composed)
 	}
-	composed.Name = "mutated-through-the-identity-path"
-	if m.Name != "mutated-through-the-identity-path" {
-		t.Errorf("mutating the identity-path result did not mutate the input (m.Name = %q): the published aliasing contract is broken", m.Name)
+	// Content-identical to the input: the identity result is the same
+	// document, just not the same object.
+	if composed.Name != m.Name || composed.Purpose != m.Purpose || len(composed.Stack) != 1 || composed.Stack[0] != "go" {
+		t.Fatalf("identity-path result is not content-identical to the input: %+v vs %+v", composed, m)
+	}
+	if composed.Boundaries == nil || len(composed.Boundaries.DenyPaths) != 1 || composed.Boundaries.DenyPaths[0] != "secrets/**" {
+		t.Fatalf("identity-path result lost the boundaries member: %+v", composed.Boundaries)
+	}
+	if composed.Commands["build"] == nil {
+		t.Fatal("identity-path result lost the commands member")
+	}
+	// Mutate the result through every reference-typed member it carries:
+	// scalars, the stack slice, the commands map and the nested boundaries
+	// section (pointer + slice inside).
+	composed.Name = "mutated"
+	composed.Stack[0] = "mutated"
+	composed.Boundaries.DenyPaths[0] = "mutated/**"
+	delete(composed.Commands, "build")
+	// The input must be untouched everywhere: a shallow or aliased copy
+	// would leak at least one of these mutations back into m.
+	if m.Name != "demo" {
+		t.Errorf("input name changed to %q: the identity-path result aliases the input", m.Name)
+	}
+	if m.Stack[0] != "go" {
+		t.Errorf("input stack changed to %v: the identity-path result aliases the input's stack slice", m.Stack)
+	}
+	if m.Boundaries == nil || m.Boundaries.DenyPaths[0] != "secrets/**" {
+		t.Errorf("input boundaries changed to %+v: the identity-path result aliases the input's nested sections", m.Boundaries)
+	}
+	if m.Commands["build"] == nil {
+		t.Error("input commands lost build: the identity-path result aliases the input's commands map")
 	}
 
-	m2, issues := faust.ParseManifest([]byte(cleanManifest))
+	// The provenance variant keeps the same contract: content-identical
+	// defensive deep copy on the identity path, nil provenance.
+	m2, issues := faust.ParseManifest([]byte(richIdentityManifest))
 	if len(issues) != 0 {
 		t.Fatalf("ParseManifest issues = %v, want none", issues)
 	}
@@ -215,12 +264,44 @@ func TestResolveCompositionIdentityAliasing(t *testing.T) {
 	if len(issues) != 0 || prov != nil {
 		t.Fatalf("ResolveCompositionWithProvenance identity = prov %+v, issues %+v, want nil/none", prov, issues)
 	}
-	if composed2 != m2 {
-		t.Fatalf("identity path returned a different document (%p vs %p): it must return the caller's own document", composed2, m2)
+	if composed2 == m2 {
+		t.Fatalf("identity path returned the caller's own document (%p): resolution must ALWAYS return a defensive deep copy, identity path included", composed2)
 	}
 	composed2.Name = "mutated-through-the-provenance-identity-path"
-	if m2.Name != "mutated-through-the-provenance-identity-path" {
-		t.Errorf("mutating the identity-path result did not mutate the input (m2.Name = %q): the published aliasing contract is broken", m2.Name)
+	composed2.Stack[0] = "mutated"
+	if m2.Name != "demo" || m2.Stack[0] != "go" {
+		t.Errorf("mutating the provenance identity-path result changed the input (name %q, stack %v): the result must never alias the input", m2.Name, m2.Stack)
+	}
+}
+
+// TestResolveAgentSpecsEmptyInputReturnsFreshSlice pins that ResolveAgentSpecs
+// has no identity path: even an empty (or nil) declaration list resolves to a
+// freshly allocated slice, never the caller's own slice object.
+func TestResolveAgentSpecsEmptyInputReturnsFreshSlice(t *testing.T) {
+	resolved, issues := faust.ResolveAgentSpecs(nil)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs(nil) issues = %v, want none", issues)
+	}
+	if resolved == nil {
+		t.Fatal("ResolveAgentSpecs(nil) returned the caller's own nil slice: it must return a freshly allocated slice")
+	}
+	if len(resolved) != 0 {
+		t.Fatalf("ResolveAgentSpecs(nil) resolved %d declarations, want 0", len(resolved))
+	}
+
+	empty := []faust.AgentDecl{}
+	resolved, issues = faust.ResolveAgentSpecs(empty)
+	if len(issues) != 0 {
+		t.Fatalf("ResolveAgentSpecs(empty) issues = %v, want none", issues)
+	}
+	if len(resolved) != 0 {
+		t.Fatalf("ResolveAgentSpecs(empty) resolved %d declarations, want 0", len(resolved))
+	}
+	// The resolved slice is a fresh object: appending to it must never
+	// write through to the caller's slice.
+	resolved = append(resolved, faust.AgentDecl{Name: "added"})
+	if len(empty) != 0 {
+		t.Fatalf("appending to the resolved slice changed the caller's input (len = %d): the resolved slice aliases the input", len(empty))
 	}
 }
 

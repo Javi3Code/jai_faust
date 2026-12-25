@@ -147,16 +147,20 @@ func TestResolveProfilesDefensiveDeepCopy(t *testing.T) {
 }
 
 // TestResolveProfilesIdentity pins the identity path: an empty selection is
-// the base manifest (the standard) — the caller's own document, returned
-// unchanged, with no provenance and no issues.
+// the base manifest (the standard) — content-identical, with no provenance
+// and no issues — returned as a defensive deep copy, never the caller's own
+// object.
 func TestResolveProfilesIdentity(t *testing.T) {
 	lib := parseProfilesFixture(t, profilesFixtureManifest)
 	composed, issues := faust.ResolveProfiles(lib, nil)
 	if len(issues) != 0 {
 		t.Fatalf("ResolveProfiles(nil selection) issues = %+v, want none", issues)
 	}
-	if composed != lib {
-		t.Error("empty selection must return the base manifest unchanged (identity), not a copy")
+	if composed == lib {
+		t.Fatal("empty selection returned the caller's own document: resolution must ALWAYS return a defensive deep copy, identity path included")
+	}
+	if composed.Name != lib.Name || len(composed.Profiles) != len(lib.Profiles) {
+		t.Errorf("identity-path result is not content-identical to the base manifest: %+v vs %+v", composed, lib)
 	}
 	_, prov, iss := faust.ResolveProfilesWithProvenance(lib, nil)
 	if len(iss) != 0 || prov != nil {
@@ -164,25 +168,42 @@ func TestResolveProfilesIdentity(t *testing.T) {
 	}
 }
 
-// TestResolveProfilesIdentityAliasing pins the published identity-path
-// contract (v2-lts-followups S6): an empty selection returns the caller's
-// own document, so mutating the result mutates the input. The guarantee is
-// stated in the ResolveProfiles/ResolveProfilesWithProvenance doc blocks;
-// a future change that deep-copies the identity path would silently
-// invalidate the published contract and fails here.
-func TestResolveProfilesIdentityAliasing(t *testing.T) {
+// TestResolveProfilesIdentityAlwaysCopies pins the always-copy contract
+// (external re-evaluation follow-up): an empty selection takes the identity
+// path, and the result is a content-identical defensive deep copy — never
+// the caller's own document — so mutating the result (including through its
+// nested reference-typed members) never changes the input.
+func TestResolveProfilesIdentityAlwaysCopies(t *testing.T) {
 	lib := parseProfilesFixture(t, profilesFixtureManifest)
 
 	composed, issues := faust.ResolveProfiles(lib, nil)
 	if len(issues) != 0 {
 		t.Fatalf("ResolveProfiles(nil selection) issues = %+v, want none", issues)
 	}
-	if composed != lib {
-		t.Fatalf("empty selection returned a different document (%p vs %p): the identity path must return the caller's own document", composed, lib)
+	if composed == lib {
+		t.Fatalf("empty selection returned the caller's own document (%p): resolution must ALWAYS return a defensive deep copy, identity path included", composed)
 	}
-	composed.Name = "mutated-through-the-identity-path"
-	if lib.Name != "mutated-through-the-identity-path" {
-		t.Errorf("mutating the identity-path result did not mutate the input (lib.Name = %q): the published aliasing contract is broken", lib.Name)
+	// Mutate the result through every reference-typed member the base
+	// manifest carries: scalars, the profiles slice (with a nested fragment
+	// section) and the commands map.
+	composed.Name = "mutated"
+	composed.Profiles[0].Name = "mutated"
+	if composed.Profiles[0].Boundaries != nil {
+		composed.Profiles[0].Boundaries.DenyPaths[0] = "mutated/**"
+	}
+	if composed.Commands != nil {
+		delete(composed.Commands, "build")
+	}
+	// The input must be untouched everywhere: a shallow or aliased copy
+	// would leak at least one of these mutations back into lib.
+	if lib.Name != "demo" {
+		t.Errorf("input name changed to %q: the identity-path result aliases the input", lib.Name)
+	}
+	if lib.Profiles[0].Name != "base" {
+		t.Errorf("input profiles[0] changed to %q: the identity-path result aliases the input's profiles slice", lib.Profiles[0].Name)
+	}
+	if lib.Profiles[0].Boundaries != nil && lib.Profiles[0].Boundaries.DenyPaths[0] != "secrets/**" {
+		t.Errorf("input base profile's boundaries changed to %+v: the identity-path result aliases the input's nested fragments", lib.Profiles[0].Boundaries)
 	}
 
 	lib2 := parseProfilesFixture(t, profilesFixtureManifest)
@@ -190,12 +211,12 @@ func TestResolveProfilesIdentityAliasing(t *testing.T) {
 	if len(iss) != 0 || prov != nil {
 		t.Fatalf("ResolveProfilesWithProvenance(empty selection) = prov %+v, iss %+v, want nil/none (identity path)", prov, iss)
 	}
-	if composed2 != lib2 {
-		t.Fatalf("empty selection returned a different document (%p vs %p): the identity path must return the caller's own document", composed2, lib2)
+	if composed2 == lib2 {
+		t.Fatalf("empty selection returned the caller's own document (%p): resolution must ALWAYS return a defensive deep copy, identity path included", composed2)
 	}
 	composed2.Name = "mutated-through-the-provenance-identity-path"
-	if lib2.Name != "mutated-through-the-provenance-identity-path" {
-		t.Errorf("mutating the identity-path result did not mutate the input (lib2.Name = %q): the published aliasing contract is broken", lib2.Name)
+	if lib2.Name != "demo" {
+		t.Errorf("mutating the provenance identity-path result changed the input (lib2.Name = %q): the result must never alias the input", lib2.Name)
 	}
 }
 

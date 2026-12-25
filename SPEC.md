@@ -141,8 +141,9 @@ services, stack — are REPLACED by the nearest layer that sets them, never
 concatenated. A ref resolving to a path already in the chain is
 `composition_cycle`; a chain beyond the depth limit of 8 is
 `composition_depth`; both exit 2, fail closed — no partial effective manifest
-is ever returned. The composed result is a defensive deep copy: it never
-aliases the inputs, so mutating it never changes an input. Resolution is
+is ever returned. The composed result is ALWAYS a defensive deep copy — the
+identity path (no `composition.refs`) included: it never aliases the inputs,
+so mutating it never changes an input. Resolution is
 deterministic: the canonical encoding has stable key order and no timestamps,
 so the composed fingerprint is stable across re-encodes. Composition is
 declarative knowledge: it never grants, never activates. Profiles (§8) are
@@ -177,7 +178,8 @@ memory when the chain is judged).
 **Selection.** `--profile <name>` selects profiles on `show`, `session` and
 `validate`; `--profile a,b` (or repeated flags) combines selections in
 selection order. An empty selection is the identity: the base manifest,
-byte-identical. An unknown selection is `profile_not_found`. There is no
+byte-identical — returned as a defensive deep copy, never the caller's own
+object. An unknown selection is `profile_not_found`. There is no
 "current" profile — selection is explicit.
 
 **Composition over the base manifest.** Resolution reuses the §7 composition
@@ -196,9 +198,9 @@ ever returned alongside issues.
 
 **Result.** The composed effective manifest does not carry the `profiles`
 member (the selection is consumed) nor the `composition` member; the active
-profile's name is the effective manifest name. The composed result is a
-defensive deep copy: it never aliases the inputs, so mutating it never
-changes an input.
+profile's name is the effective manifest name. The composed result is ALWAYS
+a defensive deep copy — the empty-selection identity path included: it never
+aliases the inputs, so mutating it never changes an input.
 
 **Provenance and fingerprint.** The resolver's provenance variant returns,
 alongside the effective manifest, one record per selected profile in

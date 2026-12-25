@@ -39,20 +39,18 @@
 //   - Composition: ResolveComposition and
 //     ResolveCompositionWithProvenance (deterministic composition with cycle
 //     detection, depth bound and per-member provenance) and
-//     ComposedFingerprint (the sha256 identity of a composed document). For
-//     a non-empty selection the composed result is a defensive deep copy: it
-//     never aliases the input manifests, so mutating it never changes them.
-//     The identity path (no selection) returns the caller's own document, so
-//     mutating that result does mutate the input.
+//     ComposedFingerprint (the sha256 identity of a composed document). The
+//     composed result is ALWAYS a defensive deep copy, identity path
+//     (no selection) included: it never aliases the input manifests, so
+//     mutating it never changes them.
 //   - Profiles: ResolveProfiles and
 //     ResolveProfilesWithProvenance (deterministic profile resolution: the
 //     ordered selection composes over the base manifest, inherits chains
 //     resolve with multiple inheritance, the base manifest is always the
-//     bottom layer and every failure fails closed with issues). For a
-//     non-empty selection the composed result is a defensive deep copy: it
-//     never aliases the input manifests, so mutating it never changes them.
-//     The identity path (empty selection) returns the caller's own document,
-//     so mutating that result does mutate the input.
+//     bottom layer and every failure fails closed with issues). The composed
+//     result is ALWAYS a defensive deep copy, identity path (empty selection)
+//     included: it never aliases the input manifests, so mutating it never
+//     changes them.
 //   - Agent specs (Faust Agent Spec): ResolveAgentSpecs, the deterministic
 //     inheritance resolution of tooling.agents declarations.
 //   - The served contract: Contract, ContractGeneration and ExitCodes over
