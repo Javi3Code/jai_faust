@@ -1,6 +1,8 @@
 // Package faust is the public, importable library surface of the Faust
-// standard (T5, S3+S4 of odd/tasks/faust-external-review-consolidation.md):
-// the parser, validator, resolver and composer of the core (internal/manifest,
+// standard (T5, S3+S4 of the faust-external-review-consolidation work;
+// context: SPEC.md §7 Composition and §8 Profiles and the CHANGELOG.md
+// v1.9.0/v2.0.0 entries): the parser, validator, resolver and composer of the
+// core (internal/manifest,
 // internal/validate, internal/schema) behind one curated, documented API that
 // any consumer can import without knowing the internals.
 //
@@ -13,8 +15,9 @@
 // # Stability: the stable public Go API of the Faust Core
 //
 // This package is the STABLE public Go API of the Faust Core (external
-// review item 3 / Fase 3 of odd/tasks/faust-v2.0.0.md). Consumers may build
-// on it as a supported contract within a major version.
+// review item 3 / Fase 3 of the faust-v2.0.0 work; the stability declaration
+// is the CHANGELOG.md v2.0.0 entry). Consumers may build on it as a
+// supported contract within a major version.
 //
 // The exported surface is pinned by the contract test in this package
 // (api_contract_test.go) and evolves ADDITIVELY ONLY within a major version
@@ -36,9 +39,11 @@
 //   - Composition: ResolveComposition and
 //     ResolveCompositionWithProvenance (deterministic composition with cycle
 //     detection, depth bound and per-member provenance) and
-//     ComposedFingerprint (the sha256 identity of a composed document). The
-//     composed result is a defensive deep copy: it never aliases the input
-//     manifests, so mutating it never changes them.
+//     ComposedFingerprint (the sha256 identity of a composed document). For
+//     a non-empty selection the composed result is a defensive deep copy: it
+//     never aliases the input manifests, so mutating it never changes them.
+//     The identity path (no selection) returns the caller's own document, so
+//     mutating that result does mutate the input.
 //   - Agent specs (Faust Agent Spec): ResolveAgentSpecs, the deterministic
 //     inheritance resolution of tooling.agents declarations.
 //   - The served contract: Contract, ContractGeneration and ExitCodes over

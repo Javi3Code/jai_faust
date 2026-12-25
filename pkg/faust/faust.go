@@ -103,14 +103,17 @@ func Validate(opts ValidateOptions) *ValidationResult {
 // and returns the effective manifest: refs resolve relative to manifestPath
 // (the path of the referring manifest file), later refs override earlier
 // refs and the referring manifest's own members override all (nearest wins,
-// lists replaced). A manifest without the section is returned unchanged.
+// lists replaced). A manifest without the section, or with an empty refs
+// list, is returned unchanged (identity) — the caller's own document.
 // Every failure — an unreadable ref, a ref that does not parse, a cycle, a
 // chain beyond CompositionMaxDepth — is returned as Issues, fail closed: no
 // partial effective manifest is ever returned alongside issues.
 //
-// The composed result is a defensive deep copy: it never aliases m or any
-// ref's manifest, so mutating it never changes an input. A manifest without
-// the section is returned unchanged (identity) — the caller's own document.
+// For a non-empty refs list the composed result is a defensive deep copy:
+// the merge deep-copies every layer before it merges, so the result never
+// aliases m or any ref's manifest, and mutating it never changes an input.
+// The identity path stated above is the exception: it returns the caller's
+// own document, so mutating that result does mutate the input.
 func ResolveComposition(m *Manifest, manifestPath string) (*Manifest, []Issue) {
 	return manifest.ResolveComposition(m, manifestPath)
 }
@@ -120,9 +123,11 @@ func ResolveComposition(m *Manifest, manifestPath string) (*Manifest, []Issue) {
 // (which layer contributed which top-level member, plus the fingerprint of
 // the composed document) and the issues. The resolution semantics are
 // exactly ResolveComposition's — the provenance only observes the merge. A
-// manifest without the section is returned unchanged with a nil provenance.
-// The composed result is a defensive deep copy that never aliases the inputs,
-// exactly like ResolveComposition's.
+// manifest without the section, or with an empty refs list, is returned
+// unchanged with a nil provenance. For a non-empty refs list the composed
+// result is a defensive deep copy that never aliases the inputs, exactly
+// like ResolveComposition's; the identity path returns the caller's own
+// document, so mutating it does mutate the input.
 func ResolveCompositionWithProvenance(m *Manifest, manifestPath string) (*Manifest, *CompositionProvenance, []Issue) {
 	return manifest.ResolveCompositionWithProvenance(m, manifestPath)
 }

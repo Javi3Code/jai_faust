@@ -1,5 +1,6 @@
-// Behavioral tests for the public library surface (T5, S3+S4 of
-// odd/tasks/faust-external-review-consolidation.md): they exercise the whole
+// Behavioral tests for the public library surface (T5, S3+S4 of the
+// faust-external-review-consolidation work; context: SPEC.md §7 Composition
+// and §8 Profiles and the CHANGELOG.md v1.9.0/v2.0.0 entries): they exercise the whole
 // curated API — parse, validate, composition with provenance + fingerprint,
 // agent-spec resolution and the served contract — through the PUBLIC API
 // only (this is the external test package faust_test, so nothing internal
