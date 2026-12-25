@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [2.1.3](#213---2026-12-25) | 2026-12-25 | Land the composition→profiles resolution chain — `composition.refs` compose first, then the selected profile applies over the composed result — with the additive `ResolveCompositionProfiles` facade family, chain-backed `show`/`session --profile` faces, and fail-closed hardening. |
 | [2.1.2](#212---2026-12-25) | 2026-12-25 | Resolve the LTS policy contradiction in SUPPORT.md and make `pkg/faust` resolution always return a defensive deep copy. |
 | [2.1.0](#210---2026-12-25) | 2026-12-25 | Complete the additive `pkg/faust` public API (profiles resolution, full pinned type surface, CLI↔API parity tests), SPEC §8 Profiles normative + section renumbering, README/SUPPORT stability and LTS clarifications, and the advisory follow-ups; release published with verified artifacts. |
 | [2.0.0](#200---2026-12-24) | 2026-12-24 | LTS release: SPEC.md frozen (§8 compatibility matrix + per-surface validation depth, §9 Agent Spec), `pkg/faust` declared stable public API, CLI↔API parity, MCP `guard_verdict` aligned to CLI validation depth, single-encode composition, and the 24-month LTS commitment in force. |
@@ -38,6 +39,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 No unreleased changes yet.
+
+## [2.1.3] - 2026-12-25
+
+Land the composition→profiles resolution chain: `composition.refs` compose first into the effective document, then the selected profile applies over the composed result, so composed boundaries survive profile selection.
+
+> **Highlight** — the composition→profiles resolution chain: `composition.refs` compose first under the existing nearest-wins semantics, then the selected profile applies over the composed result (SPEC sections 7-8), fixing the silent composition loss demonstrated by real-usage testing; provenance and fingerprint reflect the final composed+profiled document, and the no-refs and refs-without-profile cases render byte-identically.
+
+### Added
+
+- **faust:** additive `ResolveCompositionProfiles` facade family — the library face of the composition→profiles resolution chain, added alongside the pinned public type surface (f56f18c).
+- **cli:** the `show` and `session --profile` faces use the chain, and `session` gains an additive profiles provenance face (f56f18c).
+
+### Changed
+
+- **spec:** SPEC sections 7-8 define the deterministic resolution order the human approved — `composition.refs` compose first into the effective document under the existing nearest-wins semantics, then the selected profile is applied over the composed result; composed boundaries and members survive profile selection, provenance and fingerprint reflect the final composed+profiled document, and manifests without refs or without a profile render byte-identically (6f7b435).
+- **cli:** `show --profile` and `session --profile` semantics for the refs+profiles combination — the selected profile now applies over the composed result instead of the base manifest; `validate --profile` keeps its pre-existing no-composition contract (f56f18c).
+
+### Fixed
+
+- **manifest:** composed boundaries survive profile selection — the chain composes `composition.refs` first and applies the selected profile over the composed result, fixing the silent composition loss demonstrated by real-usage testing (f56f18c).
+- **manifest:** harden the chain — fail-closed nil-provenance guard (`profile_provenance_missing`) instead of a panic on a resolver contract violation, durable tests pinning the nil-manifest facade contract, and profiles-pool precedence documented and pinned (the referring manifest's pool wins, ref-only profiles fail closed) (3840937).
+- **session:** restore the `composition:`/`profiles:` axis qualifier on chain failure messages — the chain had unified the session resolution-failure message and dropped the qualifier the baseline carried; a `chainIssueAxis` classifier restores it (profile-specific codes, `profiles[...]` field, or `profiles:` message prefix; otherwise the composition axis), with both axes plus the chain-unique combination case pinned by tests (9600086).
+
+---
 
 ## [2.1.2] - 2026-12-25
 
