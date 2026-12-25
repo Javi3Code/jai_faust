@@ -21,7 +21,7 @@
 //
 // The exported surface is pinned by the contract test in this package
 // (api_contract_test.go) and evolves ADDITIVELY ONLY within a major version
-// (SPEC §15.6): new functions, new type aliases and new constants may be
+// (SPEC §9): new functions, new type aliases and new constants may be
 // added at any time; existing signatures, names, types and meanings never
 // change inside a major version. A breaking change requires a new major
 // version and a SPEC revision first.
@@ -34,8 +34,8 @@
 //
 //   - Manifest parsing and encoding: ParseManifest, EncodeManifest (the
 //     strict decoder and the canonical encoder of internal/manifest).
-//   - Validation: Validate (the SPEC §3.5 invariant checks of
-//     internal/validate on top of strict decode).
+//   - Validation: Validate (the semantic checks of internal/validate on
+//     top of strict decode).
 //   - Composition: ResolveComposition and
 //     ResolveCompositionWithProvenance (deterministic composition with cycle
 //     detection, depth bound and per-member provenance) and
@@ -44,24 +44,37 @@
 //     never aliases the input manifests, so mutating it never changes them.
 //     The identity path (no selection) returns the caller's own document, so
 //     mutating that result does mutate the input.
+//   - Profiles: ResolveProfiles and
+//     ResolveProfilesWithProvenance (deterministic profile resolution: the
+//     ordered selection composes over the base manifest, inherits chains
+//     resolve with multiple inheritance, the base manifest is always the
+//     bottom layer and every failure fails closed with issues). For a
+//     non-empty selection the composed result is a defensive deep copy: it
+//     never aliases the input manifests, so mutating it never changes them.
+//     The identity path (empty selection) returns the caller's own document,
+//     so mutating that result does mutate the input.
 //   - Agent specs (Faust Agent Spec): ResolveAgentSpecs, the deterministic
 //     inheritance resolution of tooling.agents declarations.
 //   - The served contract: Contract, ContractGeneration and ExitCodes over
 //     internal/schema — the command tree, the exit-code and error-code
 //     registries, the manifest and receipt JSON Schemas and the computed
 //     contract-generation identifier.
+//   - Depth limits: CompositionMaxDepth and AgentInheritMaxDepth, the
+//     documented composition and agent-inheritance depth limits: a chain of
+//     exactly the limit resolves clean and the next link fails closed with
+//     composition_depth / agent_inherit_depth.
 //
 // The data types (Manifest, Issue, AgentDecl, CompositionProvenance,
-// CompositionSource, AgentProfile, ContractDocument, ExitCode,
-// ValidateOptions, ValidationResult) are type ALIASES of the core types:
-// identity is preserved, so values cross the facade in both directions and
-// the JSON shapes stay exactly the core's.
+// CompositionSource, ProfileSource, AgentProfile, ContractDocument,
+// ExitCode, ValidateOptions, ValidationResult) are type ALIASES of the core
+// types: identity is preserved, so values cross the facade in both
+// directions and the JSON shapes stay exactly the core's.
 //
 // # Bounds
 //
 // This package is declarative knowledge only, like the core it exposes: it
 // parses, validates, resolves, composes and serves contracts. It never
-// executes, never spawns, never grants and never activates (SPEC §9
+// executes, never spawns, never grants and never activates (SPEC §2
 // invariants 6-7, 9); the runtime (launch, jobs, processes) is a separate,
 // optional consumer of the same standard (S5).
 package faust

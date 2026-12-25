@@ -62,7 +62,7 @@ type AgentProfile = manifest.AgentProfile
 // and the computed contract-generation identifier.
 type ContractDocument = schema.Document
 
-// ExitCode is one entry of the exit-code registry (SPEC §4.4).
+// ExitCode is one entry of the exit-code registry (SPEC §4).
 type ExitCode = schema.ExitCode
 
 // CompositionMaxDepth is the documented composition depth limit: the
@@ -78,7 +78,7 @@ const AgentInheritMaxDepth = manifest.AgentInheritMaxDepth
 
 // ParseManifest strictly decodes a Faust manifest document (the core parser:
 // unknown fields are errors, version is enforced, the ${VAR} whitelist
-// grammar of SPEC §3.4 is checked). Issues are the decode problems; a nil
+// grammar of SPEC §2 invariant 4 is checked). Issues are the decode problems; a nil
 // manifest with issues means the document did not decode.
 func ParseManifest(data []byte) (*Manifest, []Issue) {
 	return manifest.Parse(data)
@@ -91,10 +91,10 @@ func EncodeManifest(m *Manifest) ([]byte, error) {
 	return manifest.Encode(m)
 }
 
-// Validate runs the SPEC §3.5 invariant checks on top of strict decode: the
-// required scalars, the ${VAR} grammar against the machine whitelist, path
-// resolution and containment, boundaries, commands, services and the rest of
-// the validator's rule set. It is the library face of `jai_faust validate`.
+// Validate runs the validator's semantic checks on top of strict decode:
+// the required scalars, the ${VAR} grammar against the machine whitelist,
+// path resolution and containment, boundaries, commands, services and the
+// rest of its rule set. It is the library face of `jai_faust validate`.
 func Validate(opts ValidateOptions) *ValidationResult {
 	return validate.Run(opts)
 }
@@ -210,7 +210,7 @@ func ContractGeneration() string {
 	return schema.ContractGeneration()
 }
 
-// ExitCodes returns the exit-code registry (SPEC §4.4): codes 0-5 never
+// ExitCodes returns the exit-code registry (SPEC §4): codes 0-5 never
 // change meaning inside a major version and none is ever added inside 0-5.
 func ExitCodes() []ExitCode {
 	return schema.ExitCodes()

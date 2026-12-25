@@ -1,8 +1,8 @@
 // Contract test for the public library surface (T5, S3+S4 of the
 // faust-external-review-consolidation work, extended by S3 of the
-// v2-lts-closure work; context: SPEC.md §15.6 and the CHANGELOG.md
+// v2-lts-closure work; context: SPEC.md §9 and the CHANGELOG.md
 // v1.9.0/v2.0.0 entries): the exported API of pkg/faust is a versioned
-// contract (SPEC §15.6, additive-only inside a major version). This test pins
+// contract (SPEC §9, additive-only inside a major version). This test pins
 // the EXACT exported surface — every exported type alias, constant and
 // function signature — by parsing the package's own non-test sources, and
 // (v2-lts-closure S3) the exported field sets and exported methods of the
@@ -15,7 +15,7 @@
 // The golden lists below ARE the public contract: adding to them is an
 // additive change (allowed inside a major version); removing or changing an
 // entry is a breaking change and requires a new major version and a SPEC
-// revision first (§15.6).
+// revision first (§9).
 package faust_test
 
 import (
@@ -111,7 +111,7 @@ func TestExportedSurfaceIsPinned(t *testing.T) {
 	want := append([]string(nil), goldenSurface...)
 	sort.Strings(want)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("the exported API surface changed; the public contract (SPEC §15.6, additive-only) is broken.\nwant:\n%s\ngot:\n%s",
+		t.Errorf("the exported API surface changed; the public contract (SPEC §9, additive-only) is broken.\nwant:\n%s\ngot:\n%s",
 			strings.Join(want, "\n"), strings.Join(got, "\n"))
 	}
 }
@@ -297,7 +297,7 @@ func normalizeTypeSpelling(s string, rewrites map[string]aliasRewrite) string {
 // the pin tracks the public surface instead of how each core package happens
 // to spell its own field types. Like goldenSurface, entries may be added
 // (additive) but never removed or re-typed inside a major version
-// (SPEC §15.6).
+// (SPEC §9).
 var goldenTypeSurface = []string{
 	"field AgentDecl.Capabilities []string",
 	"field AgentDecl.Cmd string",
@@ -434,7 +434,7 @@ func TestPublicTypeSurfaceIsPinned(t *testing.T) {
 	want := append([]string(nil), goldenTypeSurface...)
 	sort.Strings(want)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("the exported type surface changed (fields/methods of the types behind the pkg/faust aliases); the public contract (SPEC §15.6, additive-only) is broken.\nwant:\n%s\ngot:\n%s",
+		t.Errorf("the exported type surface changed (fields/methods of the types behind the pkg/faust aliases); the public contract (SPEC §9, additive-only) is broken.\nwant:\n%s\ngot:\n%s",
 			strings.Join(want, "\n"), strings.Join(got, "\n"))
 	}
 }
