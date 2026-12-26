@@ -22,9 +22,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/receipt"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/receipt"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 // receiptProofRow is one proof entry of the receipt contract plus the additive

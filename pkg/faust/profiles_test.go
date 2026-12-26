@@ -12,7 +12,7 @@ package faust_test
 import (
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/pkg/faust"
+	"github.com/Javi3Code/jai_faust/v2/pkg/faust"
 )
 
 // profilesFixtureManifest declares three profiles over a valid base: "base"

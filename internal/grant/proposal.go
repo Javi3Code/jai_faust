@@ -15,7 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Javi3Code/jai_faust/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/v2/internal/atomicfs"
 )
 
 // FileName is the pending-proposal file inside the state dir.

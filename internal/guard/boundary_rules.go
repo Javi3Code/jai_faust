@@ -1,7 +1,7 @@
 package guard
 
 import (
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 // RulesFromBoundaries converts a manifest's boundaries section into the guard

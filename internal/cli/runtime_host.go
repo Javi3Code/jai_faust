@@ -13,11 +13,11 @@ import (
 	"errors"
 	"io"
 
-	"github.com/Javi3Code/jai_faust/internal/grant"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/runtime"
-	"github.com/Javi3Code/jai_faust/internal/suite"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/grant"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/runtime"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 type runtimeHost struct {

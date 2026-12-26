@@ -510,7 +510,7 @@ func TestSessionImportBoundary(t *testing.T) {
 	repoRoot := faustRepoRoot(t)
 	// Built from parts so this test file itself does not carry the literal
 	// import path (the boundary scan below would flag it).
-	const importPath = "\"github.com/Javi3Code/jai_faust/" + "session\""
+	const importPath = "\"github.com/Javi3Code/jai_faust/v2/" + "session\""
 
 	// internal/cli owns the one import.
 	cliFile := filepath.Join(repoRoot, "internal", "cli", "session.go")

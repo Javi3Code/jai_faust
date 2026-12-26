@@ -43,8 +43,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Javi3Code/jai_faust/internal/baseline"
-	"github.com/Javi3Code/jai_faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/v2/internal/baseline"
+	"github.com/Javi3Code/jai_faust/v2/internal/schema"
 )
 
 // data.base values (S27.1): which of the three things this run did with the

@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/v2/internal/schema"
 )
 
 // planFixtureManifest declares one service, two MCP servers, a skill, a

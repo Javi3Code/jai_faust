@@ -35,11 +35,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/grant"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/schema"
-	"github.com/Javi3Code/jai_faust/internal/suite"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/grant"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/schema"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 // planCapability is one declared capability with its grant state. The status

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/guard"
-	"github.com/Javi3Code/jai_faust/internal/receipt"
+	"github.com/Javi3Code/jai_faust/v2/internal/guard"
+	"github.com/Javi3Code/jai_faust/v2/internal/receipt"
 )
 
 // TestProvenanceVocabularyExact pins the three emittable class strings.

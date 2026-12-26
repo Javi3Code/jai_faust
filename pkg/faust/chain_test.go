@@ -19,7 +19,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/pkg/faust"
+	"github.com/Javi3Code/jai_faust/v2/pkg/faust"
 )
 
 // chainFacadeNearest declares BOTH axes: composition.refs (the ref carries

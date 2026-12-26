@@ -19,8 +19,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/schema"
 )
 
 // orientationPrompt is the converged, product-agnostic self-orientation

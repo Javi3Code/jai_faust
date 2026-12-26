@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	faust "github.com/Javi3Code/jai_faust/pkg/faust"
+	faust "github.com/Javi3Code/jai_faust/v2/pkg/faust"
 )
 
 const cleanManifest = `version: 1

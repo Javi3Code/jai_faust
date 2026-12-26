@@ -35,8 +35,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/pkg/faust"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/pkg/faust"
 )
 
 // depthManifest is the VALID fixture: it passes validate.Run (name/short/

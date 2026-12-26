@@ -11,7 +11,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 // Envelope is the faust/v1 document. Every member is always present; the

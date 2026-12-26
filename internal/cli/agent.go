@@ -20,8 +20,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/agent"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/agent"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 // runAgent resolves and validates the manifest, derives the companion

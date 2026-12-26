@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 func props(t *testing.T, node any) map[string]any {

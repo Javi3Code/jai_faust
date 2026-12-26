@@ -39,7 +39,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/v2/internal/atomicfs"
 )
 
 const (

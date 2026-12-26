@@ -42,8 +42,8 @@ func TestDetectSourceHasNoWritePath(t *testing.T) {
 		"path/filepath": true,
 		"sort":          true,
 		"strings":       true,
-		"github.com/Javi3Code/jai_faust/internal/manifest": true,
-		"github.com/Javi3Code/jai_faust/internal/validate": true,
+		"github.com/Javi3Code/jai_faust/v2/internal/manifest": true,
+		"github.com/Javi3Code/jai_faust/v2/internal/validate": true,
 	}
 	open := strings.Index(text, "import (")
 	if open < 0 {

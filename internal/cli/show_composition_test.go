@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 // showCompNearest is the nearest manifest: it declares composition.refs and

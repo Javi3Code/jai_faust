@@ -57,8 +57,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"gopkg.in/yaml.v3"
 
-	"github.com/Javi3Code/jai_faust/internal/grant"
-	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/grant"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
 )
 
 // SkillsExtensionID is the MCP Skills extension (SEP-2640) jai_faust declares in

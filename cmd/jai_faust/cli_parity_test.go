@@ -48,8 +48,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/pkg/faust"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/pkg/faust"
 )
 
 // parityManifest is one manifest under parity comparison.

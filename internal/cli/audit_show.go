@@ -40,7 +40,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/audit"
+	"github.com/Javi3Code/jai_faust/v2/internal/audit"
 )
 
 // auditShowData is the data payload of `audit show`: the events plus the

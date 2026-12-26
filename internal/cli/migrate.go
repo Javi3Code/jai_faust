@@ -34,10 +34,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Javi3Code/jai_faust/internal/atomicfs"
-	"github.com/Javi3Code/jai_faust/internal/grant"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/v2/internal/grant"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
 )
 
 // runMigrate dispatches the migrate subcommand. positional[0] is "migrate".

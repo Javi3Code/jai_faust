@@ -79,13 +79,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Javi3Code/jai_faust/internal/audit"
-	"github.com/Javi3Code/jai_faust/internal/guard"
-	"github.com/Javi3Code/jai_faust/internal/hook"
-	"github.com/Javi3Code/jai_faust/internal/index"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/schema"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/audit"
+	"github.com/Javi3Code/jai_faust/v2/internal/guard"
+	"github.com/Javi3Code/jai_faust/v2/internal/hook"
+	"github.com/Javi3Code/jai_faust/v2/internal/index"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/schema"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 // guardData is the data payload of the guard envelope.

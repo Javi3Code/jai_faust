@@ -24,10 +24,10 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/acp"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/memory"
-	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/acp"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/memory"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
 )
 
 func parseExecManifest(t *testing.T, body string) *manifest.Manifest {

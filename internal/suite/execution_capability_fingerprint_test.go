@@ -27,10 +27,10 @@ package suite_test
 import (
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/acp"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/memory"
-	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/acp"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/memory"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
 )
 
 // fpEndpoint is the declared acp endpoint of the fingerprint-pin manifests.

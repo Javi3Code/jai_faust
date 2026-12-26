@@ -29,9 +29,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Javi3Code/jai_faust/internal/atomicfs"
-	"github.com/Javi3Code/jai_faust/internal/baseline"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/v2/internal/baseline"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 // FileName is the lockfile name at the repository root (SPEC §1.3).

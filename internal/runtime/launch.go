@@ -41,10 +41,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/grant"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/runtime/service"
-	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/grant"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/runtime/service"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
 )
 
 // ── data shapes ───────────────────────────────────────────────────────────

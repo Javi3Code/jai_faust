@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 func TestContextTasksSchema(t *testing.T) {

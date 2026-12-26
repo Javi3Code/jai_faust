@@ -9,7 +9,7 @@ package cli
 import (
 	"io"
 
-	"github.com/Javi3Code/jai_faust/internal/runtime"
+	"github.com/Javi3Code/jai_faust/v2/internal/runtime"
 )
 
 func runUp(f flags, prog string, stdout, stderr io.Writer, positional []string) int {

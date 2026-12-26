@@ -18,8 +18,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/pkg/faust"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/pkg/faust"
 )
 
 // TestTrimPinComposedYAMLBytes pins the `show --composed-yaml` face against

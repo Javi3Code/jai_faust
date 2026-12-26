@@ -41,7 +41,7 @@ type baselineIdentityJSON struct {
 func buildFaustBinary(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "jai_faust")
-	cmd := exec.Command("go", "build", "-o", bin, "github.com/Javi3Code/jai_faust/cmd/jai_faust")
+	cmd := exec.Command("go", "build", "-o", bin, "github.com/Javi3Code/jai_faust/v2/cmd/jai_faust")
 	cmd.Dir = ".."
 	// GOTOOLCHAIN=local: build with the toolchain already installed, never with
 	// one fetched from the network.

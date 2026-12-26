@@ -19,7 +19,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/Javi3Code/jai_faust/internal/grant"
+	"github.com/Javi3Code/jai_faust/v2/internal/grant"
 )
 
 // migrateManifestV1/V2 differ only in the service cmd, so the services/api

@@ -36,9 +36,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/atomicfs"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
 )
 
 // Backend names v1 ships and the documented no-op. The backend string is

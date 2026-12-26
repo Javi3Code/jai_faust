@@ -12,8 +12,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/Javi3Code/jai_faust/internal/index"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/index"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 // scanData is the data payload of the scan envelope.

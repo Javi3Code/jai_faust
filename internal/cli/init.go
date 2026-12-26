@@ -24,10 +24,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Javi3Code/jai_faust/internal/atomicfs"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/pack"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/atomicfs"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/pack"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 // Flag-value grammar mirrors internal/validate's manifest rules (the regexes

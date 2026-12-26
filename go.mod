@@ -1,4 +1,4 @@
-module github.com/Javi3Code/jai_faust
+module github.com/Javi3Code/jai_faust/v2
 
 go 1.27.4
 

@@ -35,9 +35,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/guard"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/guard"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 // diffCheckData is the data payload of the diff check envelope: the manifest

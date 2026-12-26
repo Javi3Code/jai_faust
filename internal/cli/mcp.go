@@ -24,10 +24,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Javi3Code/jai_faust/internal/grant"
-	"github.com/Javi3Code/jai_faust/internal/mcpserver"
-	"github.com/Javi3Code/jai_faust/internal/suite"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/grant"
+	"github.com/Javi3Code/jai_faust/v2/internal/mcpserver"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 // mcpGrantsLoadError reports the grants-file load failures SPEC §5.1 makes hard

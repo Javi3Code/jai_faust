@@ -3,7 +3,7 @@ package schema
 import (
 	"fmt"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 // manifestSchema is the JSON Schema (draft 2020-12) of jai_faust.yml. It describes

@@ -13,10 +13,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/runtime"
-	"github.com/Javi3Code/jai_faust/internal/schema"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/runtime"
+	"github.com/Javi3Code/jai_faust/v2/internal/schema"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 // The faust/v1 envelope contract lives in internal/runtime (the runtime

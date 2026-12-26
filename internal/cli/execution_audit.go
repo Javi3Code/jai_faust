@@ -42,10 +42,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Javi3Code/jai_faust/internal/audit"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/runtime"
-	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/audit"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/runtime"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
 )
 
 // auditAbortExit is the exit code a fail_closed audit-write failure serves:

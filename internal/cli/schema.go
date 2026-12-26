@@ -3,7 +3,7 @@ package cli
 import (
 	"io"
 
-	"github.com/Javi3Code/jai_faust/internal/schema"
+	"github.com/Javi3Code/jai_faust/v2/internal/schema"
 )
 
 // runSchema serves the whole contract as exactly one faust/v1 envelope on

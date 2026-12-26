@@ -30,7 +30,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 const (

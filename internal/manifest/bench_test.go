@@ -25,7 +25,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/testgen"
+	"github.com/Javi3Code/jai_faust/v2/internal/testgen"
 )
 
 // benchSink keeps the benchmark results observable so the compiler cannot

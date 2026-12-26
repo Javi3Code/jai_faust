@@ -47,10 +47,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/grant"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/schema"
-	"github.com/Javi3Code/jai_faust/internal/suite"
+	"github.com/Javi3Code/jai_faust/v2/internal/grant"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/schema"
+	"github.com/Javi3Code/jai_faust/v2/internal/suite"
 )
 
 // ManifestFileName is the manifest file name at a repository root, the same

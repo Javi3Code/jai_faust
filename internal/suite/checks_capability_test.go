@@ -19,8 +19,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/baseline"
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/baseline"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 const checksCapabilityManifest = `version: 1

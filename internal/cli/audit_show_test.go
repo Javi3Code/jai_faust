@@ -31,7 +31,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/audit"
+	"github.com/Javi3Code/jai_faust/v2/internal/audit"
 )
 
 // auditShowEvent is the pre-tool event the tests append: the same shape the

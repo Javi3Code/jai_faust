@@ -38,8 +38,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/Javi3Code/jai_faust/internal/guard"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/guard"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 // GuardVerdictToolName is the name of the read-only guard verdict tool.

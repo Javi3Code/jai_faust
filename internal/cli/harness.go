@@ -17,7 +17,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 // harnessStageFace is the JSON face of one harness[] stage: the declaration

@@ -336,9 +336,9 @@ full harness-side (PEP) contract lives in
 `guard --hook git|ci` prints the integration scripts for git and CI.
 
 Builders of agents consume the session layer either as the library
-`github.com/Javi3Code/jai_faust/session` (`Resolve`, `SelectPrompts`) or via
+`github.com/Javi3Code/jai_faust/v2/session` (`Resolve`, `SelectPrompts`) or via
 the `session` CLI command. A second Go surface,
-`github.com/Javi3Code/jai_faust/pkg/faust`, is a curated facade over the core
+`github.com/Javi3Code/jai_faust/v2/pkg/faust`, is a curated facade over the core
 — manifest parse/validate, composition resolution with provenance and
 fingerprint, agent-spec resolution, and the schema and exit-code registry —
 and is the **stable public Go API** declared by v2.0.0: its exported surface

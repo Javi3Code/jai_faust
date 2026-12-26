@@ -3,9 +3,9 @@ package faust
 import (
 	"reflect"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
-	"github.com/Javi3Code/jai_faust/internal/schema"
-	"github.com/Javi3Code/jai_faust/internal/validate"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/schema"
+	"github.com/Javi3Code/jai_faust/v2/internal/validate"
 )
 
 // The data types of the surface are type aliases of the core types: identity

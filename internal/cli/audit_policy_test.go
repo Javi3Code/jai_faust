@@ -18,7 +18,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/audit"
+	"github.com/Javi3Code/jai_faust/v2/internal/audit"
 )
 
 const auditPolicyRepoManifest = `version: 1

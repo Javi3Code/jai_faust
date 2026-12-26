@@ -8,7 +8,7 @@ package main
 import (
 	"os"
 
-	"github.com/Javi3Code/jai_faust/bench"
+	"github.com/Javi3Code/jai_faust/v2/bench"
 )
 
 func main() {

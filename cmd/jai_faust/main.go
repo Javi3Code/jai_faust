@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Javi3Code/jai_faust/internal/cli"
+	"github.com/Javi3Code/jai_faust/v2/internal/cli"
 )
 
 // version is overridden at build time: -ldflags "-X main.version=<tag>".

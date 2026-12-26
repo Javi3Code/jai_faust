@@ -24,7 +24,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/internal/manifest"
+	"github.com/Javi3Code/jai_faust/v2/internal/manifest"
 )
 
 // benchEndpoint is a fixed synthetic http endpoint (never dialed: nothing

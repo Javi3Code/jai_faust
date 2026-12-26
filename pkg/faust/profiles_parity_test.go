@@ -44,7 +44,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Javi3Code/jai_faust/pkg/faust"
+	"github.com/Javi3Code/jai_faust/v2/pkg/faust"
 )
 
 var (
@@ -64,7 +64,7 @@ func parityBin(t *testing.T) string {
 			return
 		}
 		parityBinPath = filepath.Join(dir, "jai_faust")
-		out, err := exec.Command("go", "build", "-o", parityBinPath, "github.com/Javi3Code/jai_faust/cmd/jai_faust").CombinedOutput()
+		out, err := exec.Command("go", "build", "-o", parityBinPath, "github.com/Javi3Code/jai_faust/v2/cmd/jai_faust").CombinedOutput()
 		if err != nil {
 			// Surface the compiler diagnostics: the build output is the only
 			// evidence of why the binary failed to build, and every parity
