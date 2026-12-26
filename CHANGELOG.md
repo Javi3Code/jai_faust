@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 | Release | Date | One-liner |
 | --- | --- | --- |
-| [Unreleased](#unreleased) | — | Make the stability contract visible: README stability tiers separating the frozen LTS 2.x surfaces from the newer/evolving ones. |
+| [Unreleased](#unreleased) | — | — |
+| [2.1.4](#214---2026-12-26) | 2026-12-26 | Make the stability contract visible: README stability tiers separating the frozen LTS 2.x surfaces from the newer/evolving ones. |
 | [2.1.3](#213---2026-12-25) | 2026-12-25 | Land the composition→profiles resolution chain — `composition.refs` compose first, then the selected profile applies over the composed result — with the additive `ResolveCompositionProfiles` facade family, chain-backed `show`/`session --profile` faces, and fail-closed hardening. |
 | [2.1.2](#212---2026-12-25) | 2026-12-25 | Resolve the LTS policy contradiction in SUPPORT.md and make `pkg/faust` resolution always return a defensive deep copy. |
 | [2.1.0](#210---2026-12-25) | 2026-12-25 | Complete the additive `pkg/faust` public API (profiles resolution, full pinned type surface, CLI↔API parity tests), SPEC §8 Profiles normative + section renumbering, README/SUPPORT stability and LTS clarifications, and the advisory follow-ups; release published with verified artifacts. |
@@ -37,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | [1.0.0](#100---2026-12-20) | 2026-12-20 | First public release of the machine-checkable contract layer. |
 
 ## [Unreleased]
+
+No unreleased changes yet.
+
+## [2.1.4] - 2026-12-26
 
 Make the stability contract visible to consumers of the standard.
 
