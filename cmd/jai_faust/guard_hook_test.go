@@ -398,6 +398,12 @@ func withPath(env []string, path string) []string {
 
 // runHookScript runs a generated script with `sh` in repo, with stubbed git
 // output and the real jai_faust on PATH. Returns the run result.
+//
+// The child PATH is hermetic: only the stub dir (stubbed git; every other
+// command the hook script runs is a POSIX shell builtin) plus, when
+// includeFaust is set, the dir holding the real jai_faust binary. The ambient
+// PATH is deliberately excluded so the outcome never depends on whether
+// jai_faust happens to be installed on the host (e.g. ~/.local/bin).
 func runHookScript(t *testing.T, bin, repo, script, gitOutput string, includeFaust bool) runResult {
 	t.Helper()
 	stubDir := t.TempDir()
@@ -406,7 +412,6 @@ func runHookScript(t *testing.T, bin, repo, script, gitOutput string, includeFau
 	if includeFaust {
 		path += ":" + filepath.Dir(bin)
 	}
-	path += ":" + os.Getenv("PATH")
 	cmd := exec.Command("sh", script)
 	cmd.Dir = repo
 	cmd.Env = withPath(runtimeEnv(t), path)
