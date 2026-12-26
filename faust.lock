@@ -1,0 +1,59 @@
+version: 1
+short: jai-faust
+capabilities:
+    - id: checks/declared
+      type: checks
+      name: declared
+      fingerprint: sha256:5b57399f3cbaffa124e1d58112f71b47e60e20d51c8eb4d0e5350e68cba26ac8
+      doc:
+        checks:
+            - cmd: go build ./...
+              cwd: ""
+              env: {}
+              kind: verification
+              max_output_bytes: 4194304
+              name: verification.checks[0]
+              stdin_mode: ""
+              timeout_s: 300
+            - cmd: go vet ./...
+              cwd: ""
+              env: {}
+              kind: verification
+              max_output_bytes: 4194304
+              name: verification.checks[1]
+              stdin_mode: ""
+              timeout_s: 300
+            - cmd: go test ./... -count=1
+              cwd: ""
+              env: {}
+              kind: verification
+              max_output_bytes: 4194304
+              name: verification.checks[2]
+              stdin_mode: ""
+              timeout_s: 300
+            - cmd: go build ./...
+              cwd: ""
+              env: {}
+              kind: command
+              max_output_bytes: 4194304
+              name: commands.build
+              stdin_mode: ""
+              timeout_s: 300
+            - cmd: go test ./... -count=1
+              cwd: ""
+              env: {}
+              kind: command
+              max_output_bytes: 4194304
+              name: commands.test
+              stdin_mode: ""
+              timeout_s: 300
+            - cmd: go vet ./...
+              cwd: ""
+              env: {}
+              kind: command
+              max_output_bytes: 4194304
+              name: commands.x-vet
+              stdin_mode: ""
+              timeout_s: 300
+        name: declared
+        type: checks
