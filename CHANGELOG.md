@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 | Release | Date | One-liner |
 | --- | --- | --- |
-| [Unreleased](#unreleased) | — | — |
+| [Unreleased](#unreleased) | — | Make the stability contract visible: README stability tiers separating the frozen LTS 2.x surfaces from the newer/evolving ones. |
 | [2.1.3](#213---2026-12-25) | 2026-12-25 | Land the composition→profiles resolution chain — `composition.refs` compose first, then the selected profile applies over the composed result — with the additive `ResolveCompositionProfiles` facade family, chain-backed `show`/`session --profile` faces, and fail-closed hardening. |
 | [2.1.2](#212---2026-12-25) | 2026-12-25 | Resolve the LTS policy contradiction in SUPPORT.md and make `pkg/faust` resolution always return a defensive deep copy. |
 | [2.1.0](#210---2026-12-25) | 2026-12-25 | Complete the additive `pkg/faust` public API (profiles resolution, full pinned type surface, CLI↔API parity tests), SPEC §8 Profiles normative + section renumbering, README/SUPPORT stability and LTS clarifications, and the advisory follow-ups; release published with verified artifacts. |
@@ -38,7 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-No unreleased changes yet.
+Make the stability contract visible to consumers of the standard.
+
+> **Highlight** — README stability tiers: the Capability map gains a "Stability" subsection that separates the surfaces covered by the frozen compatibility matrix (SPEC §9, stable under the 2.x LTS commitment) from the newer/evolving ones added after the core contract, so a reader can see at a glance which contract is frozen and which is still moving.
+
+### Docs
+
+- **readme:** stability tiers — every shipped surface is labeled Stable (LTS 2.x commitment) or Newer / evolving, each label backed by the frozen compatibility matrix, the CHANGELOG version where it shipped, or the bench evidence; no surface is labeled experimental because none is (26d9bb9).
 
 ## [2.1.3] - 2026-12-25
 
