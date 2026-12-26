@@ -158,6 +158,42 @@ execution     memory put | get | list   acp connect  (v1.5; stdio transport main
   event; the guarantees and their limits live in
   [SECURITY.md](SECURITY.md#audit-log-guarantees).
 
+### Stability
+
+The 2.x line is the LTS line: v2.0.0 starts a 24-month support commitment
+(2026-12-24 to 2028-12-24), and from v2.1.0 onward the line receives fixes
+only (SUPPORT.md). The surfaces above fall in two tiers, derived from the
+frozen compatibility matrix (SPEC §9, frozen at v2.0.0):
+
+**Stable (LTS 2.x commitment).** Covered by the frozen compatibility matrix:
+additive-only within a major version; a breaking change requires a new major
+version and a SPEC revision first.
+
+- guard verdicts — every stage, plus the MCP `guard_verdict` tool, which must
+  agree with the CLI verdict surface (SPEC §9 validation depth).
+- `show` and `session` — the composition faces; `session/` is the stable
+  public Go library boundary.
+- the grants flow and `migrate` — grants key scheme, drift semantics and the
+  migration boundary (SPEC §9).
+- `audit show` — the append-only decision log and its hash chain (SPEC §3).
+- the `pkg/faust` public Go API — declared stable at v2.0.0, its exported
+  surface pinned by the API contract test.
+- exit codes 0–5 and the error-code registry (SPEC §4).
+- the four fingerprints and their canonicalization (SPEC §6).
+- composition and profiles resolution — semantics frozen (SPEC §7, §8).
+
+**Newer / evolving.** Shipped surfaces added after the core contract (v1.3
+through v1.5, and v5). They are covered by the additive-only manifest and CLI
+commitments, but carry no frozen matrix row of their own, and the capability
+map names their limits inline:
+
+- `acp` and `memory` execution halves (v1.5) — the `acp` stdio transport and
+  `env_policy` are main-only, not in the published v1.5.0 binary.
+- `agent`, `harness` stages, `hooks` and `budgets` (v1.3) — declarative
+  surfaces: validated and rendered, never executed or enforced.
+- provisioning v5 (`launch`, `job`, `plan`) — a capability with compliance
+  value only, no claim of operational benefit (`bench/results.md`).
+
 ## Invariants that make it trustworthy
 
 These are enforced by tests, not by documentation:
