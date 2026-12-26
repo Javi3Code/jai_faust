@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [2.1.5](#215---2026-12-26) | 2026-12-26 | Move the module path to the /v2 major-version path so the go command resolves v2.x tags, commit faust.lock pinning the declared suite fingerprint, and finish the test vocabulary and hermeticity cleanup. |
 | [2.1.4](#214---2026-12-26) | 2026-12-26 | Make the stability contract visible: README stability tiers separating the frozen LTS 2.x surfaces from the newer/evolving ones. |
 | [2.1.3](#213---2026-12-25) | 2026-12-25 | Land the composition→profiles resolution chain — `composition.refs` compose first, then the selected profile applies over the composed result — with the additive `ResolveCompositionProfiles` facade family, chain-backed `show`/`session --profile` faces, and fail-closed hardening. |
 | [2.1.2](#212---2026-12-25) | 2026-12-25 | Resolve the LTS policy contradiction in SUPPORT.md and make `pkg/faust` resolution always return a defensive deep copy. |
@@ -40,6 +41,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 No unreleased changes yet.
+
+## [2.1.5] - 2026-12-26
+
+Move the module path to the /v2 major-version path, commit faust.lock as contract state, and finish the test vocabulary and hermeticity cleanup.
+
+> **Highlight** — the module path moves to `github.com/Javi3Code/jai_faust/v2` (Go semantic import versioning): v2.x tags become resolvable by the go command, so external consumers can import the session layer and the `pkg/faust` facade under the v2 path. Mechanical path move only (111 Go files + go.mod + README guidance) — no behavior, flag, exit code, fingerprint or schema change — and the external consumer probe re-verified 3/3 under the new path.
+
+### Added
+
+- **faust.lock** — committed as contract state pinning the declared suite fingerprint (`checks/declared` capability, sha256 fingerprint), so `migrate check` reports no drift; `jai_faust.yml` and `faust.lock` are the committed requests of SPEC invariant 6 (723b49a).
+- **module path** — the module moves to `github.com/Javi3Code/jai_faust/v2` under Go semantic import versioning, so v2.x tags become resolvable by the go command; mechanical path move only, no behavior, flag, exit code, fingerprint or schema change, with the external consumer probe re-verified 3/3 under the new path (9b7cb50).
+
+### Tests
+
+- **fixtures** — finish the base-secret → base-private vocabulary cleanup in the composition, profiles and session chain tests (657b99a).
+- **guard hook** — the fail-closed hook test now runs with a hermetic child PATH (the stub dir plus, when enabled, the dir holding the real binary only), so the outcome never depends on whether jai_faust happens to be installed on the host (2751dcc).
+
+---
 
 ## [2.1.4] - 2026-12-26
 
