@@ -40,7 +40,7 @@ purpose: The base contract.
 path: "."
 boundaries:
   deny_paths:
-    - "base-secret/**"
+    - "base-private/**"
 commands:
   build: go build ./...
 `
@@ -62,8 +62,8 @@ func TestResolveChainKeepsComposedBoundaries(t *testing.T) {
 		t.Fatalf("Resolve with Profiles=[dev]: %v", err)
 	}
 	// The composed boundaries survive profile selection (S1/S3).
-	if len(s.Rules.DenyPaths) != 1 || s.Rules.DenyPaths[0].Pattern != "base-secret/**" {
-		t.Fatalf("rules.deny_paths = %+v, want [base-secret/**] (the composed boundary survives profile selection)", s.Rules.DenyPaths)
+	if len(s.Rules.DenyPaths) != 1 || s.Rules.DenyPaths[0].Pattern != "base-private/**" {
+		t.Fatalf("rules.deny_paths = %+v, want [base-private/**] (the composed boundary survives profile selection)", s.Rules.DenyPaths)
 	}
 	// Provenance (S5): the composed sources AND the profile contribution.
 	if s.Composition == nil {
@@ -98,8 +98,8 @@ func TestResolveChainRefsWithoutProfileIsUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve without Profiles: %v", err)
 	}
-	if len(s.Rules.DenyPaths) != 1 || s.Rules.DenyPaths[0].Pattern != "base-secret/**" {
-		t.Fatalf("rules.deny_paths = %+v, want [base-secret/**] (the composed boundary, as today)", s.Rules.DenyPaths)
+	if len(s.Rules.DenyPaths) != 1 || s.Rules.DenyPaths[0].Pattern != "base-private/**" {
+		t.Fatalf("rules.deny_paths = %+v, want [base-private/**] (the composed boundary, as today)", s.Rules.DenyPaths)
 	}
 	if s.Composition == nil {
 		t.Fatal("session.Composition missing on a refs manifest (as today)")

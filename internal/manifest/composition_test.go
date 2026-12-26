@@ -197,7 +197,7 @@ purpose: The base contract.
 path: "."
 boundaries:
   deny_paths:
-    - "base-secret/**"
+    - "base-private/**"
   deny_commands:
     - "rm -rf /"
 tools:

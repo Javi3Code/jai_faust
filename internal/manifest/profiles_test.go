@@ -476,7 +476,7 @@ func TestResolveProfilesListMembersReplacedWholesale(t *testing.T) {
       port: 5432
 boundaries:
   deny_paths:
-    - "base-secret/**"
+    - "base-private/**"
 profiles:
   - name: dev
     services:
