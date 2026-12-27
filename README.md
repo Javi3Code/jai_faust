@@ -1,13 +1,24 @@
 # jai_faust
 
-**a declarative, dependency-minimal standard and control plane for defining, configuring, governing and composing AI agents, exposing public interfaces so any runtime or harness can consume it — not a harness and not an adapter ecosystem**
+**a hyper-light harness skeleton — a single static Go binary, two direct dependencies, no daemon, no interpreter, no prompts — that gives a repository and its agents the bones to build a harness on. It is not a prebuilt full harness: you add the meat, the muscles and the movement — the repo's own commands, services, tools, agents, prompts and workflow — on top**
 
-A repository, when cloned, is untrusted input: it may *declare* that it needs
-an MCP server, a skill, a service, a boundary — and it may never cause any of
-those to become active. `jai_faust` is a single static Go binary that makes
-that declaration a committed, reviewable artifact (`jai_faust.yml`) and makes
-activation a separate, explicit, machine-owned decision: the repo requests,
-the machine grants.
+The bones are the committed contract (`jai_faust.yml`), the lexical guard,
+session composition (`session`), the machine-owned grant boundary (`grant`,
+`grants.yml`, MCP) and the v5 provisioning surfaces (`launch`, `prompts[]`,
+`jobs[]`, `agents/<name>`, `jobs/<name>`). The minimalism is deliberate: the
+repository grows the harness on those bones with its own commands, services,
+tools, agents, prompts and workflow. jai_faust is the skeleton, not a
+prebuilt full harness and not an adapter ecosystem.
+
+Trust is one bone of the skeleton, not its whole identity. A repository, when
+cloned, is untrusted input: it may *declare* that it needs an MCP server, a
+skill, a service, a boundary — and it may never cause any of those to become
+active. `jai_faust` makes that declaration a committed, reviewable artifact
+(`jai_faust.yml`) and makes activation a separate, explicit, machine-owned
+decision: the repo requests, the machine grants. The repo-requests /
+machine-grants model, the always-blocked guard tier and the fail-closed
+lexical gate are core invariants of the skeleton; they hold exactly as
+stated in this document and in SPEC.md.
 
 `jai_faust` is the machine-checkable contract layer between **any repo and any
 agent harness** — Pi, Claude Code, or anything else that can run a command and

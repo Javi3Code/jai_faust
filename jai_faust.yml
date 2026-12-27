@@ -2,14 +2,16 @@ version: 1
 name: jai_faust
 short: jai-faust
 purpose: >
-  jai_faust is a single static Go binary that gives a repository a
-  machine-checkable contract with its agents: the committed jai_faust.yml
-  declares what the repo is, how to build and test it, what is off limits
-  and which capabilities it wants, while activation stays a separate,
-  explicit, machine-owned decision — the repo requests, the machine grants.
-  This manifest is that contract for this repository itself. It declares no
-  capability that auto-enables anything, and validating or showing it needs
-  no grant.
+  jai_faust is a hyper-light harness skeleton: a single static Go binary
+  that gives a repository and its agents the bones to build a harness on.
+  The committed jai_faust.yml declares what the repo is, how to build and
+  test it, what is off limits and which capabilities it wants, while
+  activation stays a separate, explicit, machine-owned decision — the repo
+  requests, the machine grants; trust is one bone of the skeleton, not its
+  whole identity. The repo's own commands, services, tools, agents, prompts
+  and workflow are added on top of the bones. This manifest is that contract
+  for this repository itself. It declares no capability that auto-enables
+  anything, and validating or showing it needs no grant.
 path: "."
 
 commands:
