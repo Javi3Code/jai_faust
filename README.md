@@ -445,6 +445,34 @@ The trust flow, step by step:
    `grant --allow <cap> --from-proposal`. The agent never grants itself
    anything, on any path.
 
+## Building a harness on Faust
+
+Faust resolves the repository contract and checks policy. Your harness chooses
+the model, schedules work and decides what to do with each verdict.
+
+- **In Go**, import `github.com/Javi3Code/jai_faust/v2/pkg/faust` to resolve the
+  contract in process, without launching the CLI or pulling in the MCP SDK.
+- **From any language**, read `jai_faust schema --json` for commands, flags and
+  exit codes. Cache that information by `contract_generation`, not by a copied
+  list of commands. Use `jai_faust show --task "<task>" --json` for task context.
+
+For example, a harness can discover `guard --suite [path]` and run the project's
+policy tests. If it needs a capability, `grant --propose` records a request;
+[only the owner can grant it](#asking-for-a-capability-the-grant-flow).
+
+**Measuring the footprint.** The facade's lightness is guarded and measured
+by tests in `pkg/faust`:
+
+```bash
+go test ./pkg/faust -count=1
+go test ./pkg/faust -run '^$' -bench Footprint -benchmem -benchtime=100ms -count=1
+```
+
+The first pins the public facade's dependency closure and the two-direct-module
+ceiling; the second reports allocation counts for consumer initialization and
+composition/profile resolution on small and large manifests. They are
+reproducible measurements, not promises about any machine.
+
 ## Is this failure mine?
 
 Three commands attribute a failure against the checks `jai_faust.yml` **already**
