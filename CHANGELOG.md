@@ -14,10 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [2.1.6](#216---2026-12-28) | 2026-12-28 | Discover existing guard and grant options and resolve layered profiles with less allocation. |
 | [2.1.5](#215---2026-12-26) | 2026-12-26 | Move the module path to the /v2 major-version path so the go command resolves v2.x tags, commit faust.lock pinning the declared suite fingerprint, and finish the test vocabulary and hermeticity cleanup. |
 | [2.1.4](#214---2026-12-26) | 2026-12-26 | Make the stability contract visible: README stability tiers separating the frozen LTS 2.x surfaces from the newer/evolving ones. |
 | [2.1.3](#213---2026-12-25) | 2026-12-25 | Land the composition→profiles resolution chain — `composition.refs` compose first, then the selected profile applies over the composed result — with the additive `ResolveCompositionProfiles` facade family, chain-backed `show`/`session --profile` faces, and fail-closed hardening. |
 | [2.1.2](#212---2026-12-25) | 2026-12-25 | Resolve the LTS policy contradiction in SUPPORT.md and make `pkg/faust` resolution always return a defensive deep copy. |
+| [2.1.1](#211---2026-12-25) | 2026-12-25 | Clarify the Go API documentation and improve parity checks. |
 | [2.1.0](#210---2026-12-25) | 2026-12-25 | Complete the additive `pkg/faust` public API (profiles resolution, full pinned type surface, CLI↔API parity tests), SPEC §8 Profiles normative + section renumbering, README/SUPPORT stability and LTS clarifications, and the advisory follow-ups; release published with verified artifacts. |
 | [2.0.0](#200---2026-12-24) | 2026-12-24 | LTS release: SPEC.md frozen (§8 compatibility matrix + per-surface validation depth, §9 Agent Spec), `pkg/faust` declared stable public API, CLI↔API parity, MCP `guard_verdict` aligned to CLI validation depth, single-encode composition, and the 24-month LTS commitment in force. |
 | [1.9.0](#190---2026-12-24) | 2026-12-24 | Add the root SPEC.md normative contract, historical v1.0–v1.8 compatibility fixtures, composition and agent-spec defensive-copy fixes, and the composition property / non-aliasing tests. |
@@ -41,6 +43,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 No unreleased changes yet.
+
+## [2.1.6] - 2026-12-28
+
+Harnesses can discover more of the existing CLI contract and resolve profiles without encoding an intermediate document.
+
+> **Highlight** — When a profile is selected over `composition.refs`, Faust skips the discarded top-level YAML encoding. The final bytes, fingerprint and source provenance stay the same.
+
+### Fixed
+
+- **Command discovery** — `schema --json` lists `guard --suite` and seven grant options, including the distinction between proposing a capability and granting it (5596f50).
+- **Profile resolution** — Avoid redundant encoding and hashing before applying profiles, while preserving standalone and recursive composition (314e119).
+
+### Tests
+
+- **Contract and footprint** — Check command registry parity and dependency boundaries, and benchmark the public Go API on small and large manifests (5596f50, fc4ac63).
+
+### Docs
+
+- **Harness integration** — Explain what Faust supplies, what the host controls and how to consume the contract through Go or the CLI (aa522c4, fc4ac63).
+
+---
 
 ## [2.1.5] - 2026-12-26
 
@@ -107,6 +130,22 @@ Resolve the LTS policy contradiction in SUPPORT.md and make `pkg/faust` resoluti
 ### Fixed
 
 - **faust:** resolution always returns a defensive deep copy — the identity paths of `ResolveComposition` and `ResolveProfiles` returned the caller's own document while resolved paths returned a defensive copy, producing two mutability behaviors depending on the execution path; the facade now detects the core identity case (result pointer == input) and deep-copies before returning, so every resolution result is a copy that never aliases the inputs; `ResolveAgentSpecs` pinned as already allocating a fresh slice; doc comments and SPEC.md §7–§8 updated in the same unit; no exported signature changed (d32cebb).
+
+---
+
+## [2.1.1] - 2026-12-25
+
+This patch updated the Go API reference and its tests without changing public signatures or runtime behavior.
+
+> **Highlight** — API parity failures now show each difference separately in a stable order.
+
+### Docs
+
+- **Go API** — Document profile resolution and depth limits, and correct references to the public SPEC (ae36836).
+
+### Tests
+
+- **API parity** — Consolidate source inspection and check both resolvers on inputs that need no composition or profile selection (e8808e4).
 
 ---
 
