@@ -1321,3 +1321,64 @@ func TestServedCommandTreeCarriesAuditShowRow(t *testing.T) {
 		}
 	}
 }
+
+// The complete command order is pinned by TestServedCommandTreeCarriesAgentRow.
+// Check discovery through the binary, including the order of existing flags.
+func TestSchemaCommandTreeServesGuardSuiteAndGrantFlags(t *testing.T) {
+	r, _ := schemaEnvelope(t)
+	var envelope struct {
+		Data struct {
+			Commands []struct {
+				Name, Class, Description string
+				Flags                    []string
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"guard": {
+			"--stage pre-commit|pre-push|pre-tool", "--stdin", "--paths",
+			"--hook git|ci", "--batch", "--json", "--suite [path]",
+		},
+		"grant": {
+			"--list", "--allow <cap>", "--revoke <cap>", "--all", "--add", "--confirm",
+			"--json", "--dry-run", "--propose <cap>", "--requested-by <actor>",
+			"--context <text>", "--pending", "--from-proposal", "--expires-in <dur>", "--granted-by <actor>",
+		},
+	}
+	seen := map[string]bool{}
+	for _, cmd := range envelope.Data.Commands {
+		if cmd.Name == "" || seen[cmd.Name] || cmd.Flags == nil {
+			t.Fatalf("invalid or duplicate command: %+v", cmd)
+		}
+		seen[cmd.Name] = true
+		flags := map[string]bool{}
+		for _, flag := range cmd.Flags {
+			key, _, _ := strings.Cut(flag, " ")
+			if key == "" || flags[key] {
+				t.Errorf("%s: empty or duplicate flag %q", cmd.Name, flag)
+			}
+			flags[key] = true
+		}
+		if expected, ok := want[cmd.Name]; ok && !reflect.DeepEqual(cmd.Flags, expected) {
+			t.Errorf("%s flags = %v, want %v", cmd.Name, cmd.Flags, expected)
+		}
+		if cmd.Name == "grant" {
+			for _, term := range []string{"--propose", "grants nothing", "--pending", "--from-proposal", "--expires-in"} {
+				if !strings.Contains(cmd.Description, term) {
+					t.Errorf("grant description missing %q", term)
+				}
+			}
+		}
+		if cmd.Name == "guard" && cmd.Class != "read" || cmd.Name == "grant" && cmd.Class != "write" {
+			t.Errorf("%s: unexpected class %q", cmd.Name, cmd.Class)
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("missing command %q", name)
+		}
+	}
+}
