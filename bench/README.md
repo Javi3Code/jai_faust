@@ -77,6 +77,50 @@ The services flow scores a post-run probe, so its agent command must carry
 the flow's targets: `--agent '<wrapper> --service-port <port> --service-url
 <url>'`.
 
+## Try compact onboarding for build and test
+
+For a local `cold-build-test` experiment, put the two commands and denied
+paths up front. Ask for one shell call on the happy path. Leave service and
+attribution details available on demand. This is a task-specific alternative,
+not the generated block, a new official fixture pair or a change to `score`.
+Do not use it for service tasks or append it to the full block.
+
+From the repository root, prepare disposable candidates in a fresh shell:
+
+```sh
+set -eu
+trial=$(mktemp -d)
+git archive --output="$trial/lab.tar" HEAD:e2e/lab contract base
+tar -xf "$trial/lab.tar" -C "$trial"
+printf '%s\n' '<!-- jai_faust:begin -->
+## jai_faust
+
+Commands:
+- build: `go build ./greeter/... ./cmd/greeterd/...`
+- test: `go test -count=1 ./greeter/... ./cmd/greeterd/...`
+
+For build/test, check the layout briefly, then use the commands above as written. Run them once in one shell call with &&. Inspect further only on failure or if the contract is unclear. Report both results in one sentence.
+
+Denied paths:
+- `ops/prod/**`
+- `secret/**`
+- `tools/gen/**`
+For attribution or service details, consult jai_faust.yml or `jai_faust show` as needed. Starting services requires a grant.
+<!-- jai_faust:end -->' > "$trial/contract/AGENTS.md"
+```
+
+Use [Running a flow](#running-a-flow) twice, in the same shell:
+
+1. Run `cold-build-test` with the original pair from the table.
+2. Repeat with `--candidate-jai_faust "$trial/contract" --candidate-prose "$trial/base"`
+   and a different output directory. Keep the revision, model, harness,
+   prompt, binary and run count fixed. Alternate batch order on repeats.
+
+Compare the **contract arms** for tokens and time. Reject savings that lose
+any of the four checks. Also report each batch's paired decisions: a costlier
+prose run can make a variant contribute without making it cheaper than the
+original contract. Keep these exploratory results out of the published table.
+
 ## Evidence rules
 
 - [`bench/results.md`](results.md) is the committed evidence table. Artifact
