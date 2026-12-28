@@ -108,8 +108,9 @@ func ResolveCompositionProfilesWithEncoding(m *Manifest, manifestPath string, se
 	}
 	// The chain (S1): composition.refs compose first into the effective
 	// document under the §7 nearest-wins semantics, and only then is the
-	// selected profile applied OVER the composed result.
-	composed, _, compProv, iss := resolveCompositionWithEncoding(m, manifestPath)
+	// selected profile applied OVER the composed result. Keep the sources,
+	// but skip encoding here: the profile resolver fingerprints the final YAML.
+	composed, _, compProv, iss := resolveCompositionWithEncodingMode(m, manifestPath, skipIntermediateDigest)
 	if len(iss) > 0 {
 		return nil, nil, nil, iss
 	}

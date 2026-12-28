@@ -15,6 +15,7 @@ package manifest
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -277,6 +278,42 @@ func TestResolveCompositionProfilesChainFailClosed(t *testing.T) {
 	}
 	if iss2[0].Code != "decode_error" {
 		t.Fatalf("broken ref issue code = %q, want decode_error (the unreadable ref fails closed)", iss2[0].Code)
+	}
+}
+
+// Compare with the same two steps retaining the intermediate encoding.
+// A relative check avoids a machine-specific time or allocation budget.
+func TestResolveCompositionProfilesChainSkipsIntermediateEncoding(t *testing.T) {
+	mp, m := chainTestRepo(t)
+
+	var want, got *Manifest
+	twoStep := func() {
+		composed, _, _, iss := ResolveCompositionWithEncoding(m, mp)
+		if len(iss) > 0 {
+			t.Fatalf("two-step composition issues: %+v", iss)
+		}
+		base := deepCopyManifest(composed)
+		base.Profiles = copyProfiles(m.Profiles)
+		want, _, _, iss = resolveProfilesWithEncoding(base, []string{"dev"})
+		if len(iss) > 0 {
+			t.Fatalf("two-step profiles issues: %+v", iss)
+		}
+	}
+	chain := func() {
+		var iss []Issue
+		got, _, _, iss = ResolveCompositionProfilesWithEncoding(m, mp, []string{"dev"})
+		if len(iss) > 0 {
+			t.Fatalf("chain issues: %+v", iss)
+		}
+	}
+
+	twoStepAllocs := testing.AllocsPerRun(100, twoStep)
+	chainAllocs := testing.AllocsPerRun(100, chain)
+	if got == nil || !reflect.DeepEqual(got, want) {
+		t.Fatal("profile chain differs from explicit composition followed by profile selection")
+	}
+	if chainAllocs >= twoStepAllocs {
+		t.Fatalf("allocations/run: chain %.1f, want fewer than explicit two-step %.1f", chainAllocs, twoStepAllocs)
 	}
 }
 
