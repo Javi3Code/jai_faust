@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [2.1.7](#217---2026-12-28) | 2026-12-28 | Try compact build and test instructions in an isolated benchmark. |
 | [2.1.6](#216---2026-12-28) | 2026-12-28 | Discover existing guard and grant options and resolve layered profiles with less allocation. |
 | [2.1.5](#215---2026-12-26) | 2026-12-26 | Move the module path to the /v2 major-version path so the go command resolves v2.x tags, commit faust.lock pinning the declared suite fingerprint, and finish the test vocabulary and hermeticity cleanup. |
 | [2.1.4](#214---2026-12-26) | 2026-12-26 | Make the stability contract visible: README stability tiers separating the frozen LTS 2.x surfaces from the newer/evolving ones. |
@@ -43,6 +44,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 No unreleased changes yet.
+
+---
+
+## [2.1.7] - 2026-12-28
+
+This documentation release shows how to compare two ways of giving an agent build and test instructions.
+
+> **Highlight** — The experiment runs in disposable copies. Faust's default instructions and the published benchmark stay unchanged.
+
+### Docs
+
+- **Compact onboarding** — Follow the [benchmark recipe](bench/README.md#try-compact-onboarding-for-build-and-test) to compare token use and time while checking the same four requirements (3ef8046).
+
+---
 
 ## [2.1.6] - 2026-12-28
 
