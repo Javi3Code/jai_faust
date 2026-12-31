@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | Release | Date | One-liner |
 | --- | --- | --- |
 | [Unreleased](#unreleased) | — | — |
+| [2.1.8](#218---2026-12-31) | 2026-12-31 | Review the four updated official-document references so the scheduled doc-refs refresh passes again. |
 | [2.1.7](#217---2026-12-28) | 2026-12-28 | Try compact build and test instructions in an isolated benchmark. |
 | [2.1.6](#216---2026-12-28) | 2026-12-28 | Discover existing guard and grant options and resolve layered profiles with less allocation. |
 | [2.1.5](#215---2026-12-26) | 2026-12-26 | Move the module path to the /v2 major-version path so the go command resolves v2.x tags, commit faust.lock pinning the declared suite fingerprint, and finish the test vocabulary and hermeticity cleanup. |
@@ -44,6 +45,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 No unreleased changes yet.
+
+---
+
+## [2.1.8] - 2026-12-31
+
+The scheduled document-reference refresh works again after four official documents changed.
+
+> **Highlight** — Only the four sha256 and fetched_at entries for the changed official documents were updated, and the refresh now exits 0 with 7 cache hits.
+
+### Fixed
+
+- **Doc refs lock** — Reviewed the four changed official-doc claims and updated their lock entries, so the scheduled refresh now exits 0 with 7 cache hits (a9f5542).
 
 ---
 
