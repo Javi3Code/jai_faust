@@ -10,26 +10,26 @@
     },
     "owasp-ai-agent-security": {
       "url": "https://cheatsheetseries.owasp.org/cheatsheets/AI_Agent_Security_Cheat_Sheet.html",
-      "sha256": "b66633c0556b39cda89866f404c39cd6f0777590d351956777b15a60b37dc44e",
-      "fetched_at": "2026-12-20T18:35:15Z",
+      "sha256": "aeab705653b828a98061a6957704f4e712df2103e82d03a53233fecd2ad650b3",
+      "fetched_at": "2026-12-28T17:06:29Z",
       "status": "ok"
     },
     "owasp-mcp-security": {
       "url": "https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html",
-      "sha256": "e09f02c4371afbb72627b241298091b37ee5f0847b658f12e1da9ee0a4867572",
-      "fetched_at": "2026-12-20T18:35:15Z",
+      "sha256": "efc3b65b47e6e3275943512da4add9215f8a0abfd7f39bb910a3919776648042",
+      "fetched_at": "2026-12-28T17:06:29Z",
       "status": "ok"
     },
     "github-oidc": {
       "url": "https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect",
-      "sha256": "4653abb4ccda0989dd8e23b26736bebf23e5eb0b9667bdce5838da6ffc4dfbef",
-      "fetched_at": "2026-12-22T08:34:28Z",
+      "sha256": "709300ab4a40da77a9a0e92398c668a11d884aa68f7113d9dfc02f70dddf85a2",
+      "fetched_at": "2026-12-28T17:06:29Z",
       "status": "ok"
     },
     "github-attestations": {
       "url": "https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations",
-      "sha256": "192087d77ea51fcd13e0fcd858424764c4b2e95b85d95a36b51533bf9705ee7e",
-      "fetched_at": "2026-12-22T08:34:28Z",
+      "sha256": "64a3bde3770d0b5a7a3cbe2bd5d1d16f74d855d46c31e78f609e0b0188929b69",
+      "fetched_at": "2026-12-28T17:06:29Z",
       "status": "ok"
     },
     "sigstore-cosign": {
